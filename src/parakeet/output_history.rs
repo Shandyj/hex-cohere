@@ -42,12 +42,17 @@ pub(super) fn deliver_completed(
         last_transcript,
         history,
         pending,
+        handed_to_paste_at: None,
         text_paste_ms: None,
         inserted_at: None,
         history_ms: None,
     };
     let outcome = deliver(input, history, &mut adapter)?;
-    let (text_paste_ms, history_ms) = (adapter.text_paste_ms, adapter.history_ms);
+    let (handed_to_paste_at, text_paste_ms, history_ms) = (
+        adapter.handed_to_paste_at,
+        adapter.text_paste_ms,
+        adapter.history_ms,
+    );
     let text = match outcome {
         DeliveryOutcome::VoicePromptNothing | DeliveryOutcome::EmptyOutput => String::new(),
         DeliveryOutcome::Delivered { text, recorded, .. } => {
@@ -55,12 +60,18 @@ pub(super) fn deliver_completed(
             text
         }
     };
+    let model = timings.model.as_str();
+    let runtime = runtime_label(timings.model);
+    let release_to_text_ms = release_to_text_ms(timings.released_at, handed_to_paste_at);
     // `paste_ms` covers the whole output step, as it always has; it no longer
     // includes a YOLO Return's Escape window (`yolo_wait_ms` on "YOLO mode
     // pressed Return"). `text_paste_ms` is the insertion alone, and
     // `history_ms` the History record after it.
     tracing::info!(
+        model,
+        runtime,
         audio_ms = timings.audio_ms,
+        release_to_text_ms,
         queue_ms = timings.queue_ms,
         prepare_ms = timings.prepare_ms,
         inference_ms = timings.inference_ms,
@@ -73,6 +84,23 @@ pub(super) fn deliver_completed(
     Ok(text)
 }
 
+fn runtime_label(model: TranscriptionModelId) -> &'static str {
+    match crate::transcription::models::definition(model).runtime {
+        crate::transcription::models::ModelRuntime::Gguf(_) => "gguf",
+        crate::transcription::models::ModelRuntime::AppleSpeech => "apple_speech",
+        crate::transcription::models::ModelRuntime::CohereMetal => "cohere_metal",
+    }
+}
+
+fn release_to_text_ms(
+    released_at: Option<Instant>,
+    handed_to_paste_at: Option<Instant>,
+) -> Option<u128> {
+    let released_at = released_at?;
+    let handed_at = handed_to_paste_at?;
+    Some(handed_at.saturating_duration_since(released_at).as_millis())
+}
+
 struct MacOutputAdapter<'a, F> {
     target: TranscriptionTarget,
     return_to: Option<i32>,
@@ -81,6 +109,7 @@ struct MacOutputAdapter<'a, F> {
     last_transcript: &'a mut Option<LastDictation>,
     history: Option<&'a History>,
     pending: &'a mut PendingSend,
+    handed_to_paste_at: Option<Instant>,
     text_paste_ms: Option<u128>,
     inserted_at: Option<Instant>,
     history_ms: Option<u128>,
@@ -125,6 +154,7 @@ impl<F: FnMut(&str, PasteMode) -> Result<String>> OutputAdapter for MacOutputAda
             return Err(error.to_string());
         }
         let started = Instant::now();
+        self.handed_to_paste_at = Some(started);
         let pasted = (self.paste)(text, mode).map_err(|error| error.to_string())?;
         // The paste returns once ⌘V went, so this is when Return's settle
         // starts, counted once.
@@ -211,4 +241,41 @@ pub(super) fn paste_last(
     };
     paste(last.text(), mode).map_err(|error| error.to_string())?;
     Ok(last.text().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn release_to_text_ms_measures_release_to_paste_handoff() {
+        let released = Instant::now();
+        let handed = released + Duration::from_millis(52);
+        assert_eq!(release_to_text_ms(Some(released), Some(handed)), Some(52));
+        assert_eq!(release_to_text_ms(None, Some(handed)), None);
+        assert_eq!(release_to_text_ms(Some(released), None), None);
+        assert_eq!(
+            release_to_text_ms(Some(handed), Some(released)),
+            Some(0),
+            "clock skew saturates instead of underflowing"
+        );
+    }
+
+    #[test]
+    fn runtime_label_identifies_each_runtime() {
+        assert_eq!(
+            runtime_label(TranscriptionModelId::CohereTranscribe2NanoMetal),
+            "cohere_metal"
+        );
+        assert_eq!(
+            runtime_label(TranscriptionModelId::CohereTranscribe2Nano),
+            "gguf"
+        );
+        assert_eq!(
+            runtime_label(TranscriptionModelId::AppleSpeech),
+            "apple_speech"
+        );
+    }
 }

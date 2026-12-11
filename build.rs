@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+#[path = "native/cohere_metal/build.rs"]
+mod cohere_metal_build;
+
 fn main() {
     check_windows_split();
     x86_baseline();
@@ -105,6 +108,7 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=CoreML");
     compile_swift_bridge("calendar", "HEXCalendarBridge", &[], None);
     println!("cargo:rustc-link-lib=framework=EventKit");
+    cohere_metal_build::compile();
     compile_permission_guide();
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     for runtime in ["swift-5.5/macosx", "swift/macosx"] {

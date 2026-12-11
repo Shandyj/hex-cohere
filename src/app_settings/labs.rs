@@ -144,6 +144,8 @@ pub struct LabsSettings {
     /// the microphone named, leaving the saved one as it is (macOS; Labs ›
     /// Pick the microphone from the CLI).
     pub dictation_mic: bool,
+    /// fork: long dictations skip pause chunks (Labs › Transcribe in one go).
+    pub whole_dictation: bool,
     /// When the saved microphone opens but delivers only silence, such as a
     /// wireless receiver whose transmitter is off, that dictation records
     /// from `backup_microphone_device` instead (macOS; Labs › Backup
@@ -662,6 +664,7 @@ impl Default for LabsSettings {
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
             keep_bluetooth_mic_warm: false,
             dictation_mic: false,
+            whole_dictation: false,
             backup_microphone: false,
             backup_microphone_device: None,
             airpods_direct_capture: false,

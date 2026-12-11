@@ -100,6 +100,8 @@ impl ModelSlot {
                 #[cfg(target_os = "macos")]
                 let backend = None;
                 let selection = model.gguf_selection().cloned();
+                #[cfg(target_os = "macos")] // fork: share a held cohere-metal model too.
+                let selection = selection.or_else(|| model.cohere_metal_selection().cloned());
                 let model_streams = selection
                     .as_ref()
                     .is_some_and(|selection| streams_somewhere(model, selection));

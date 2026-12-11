@@ -859,6 +859,16 @@ impl ModelReport {
     /// The saved `selection`, and the fallback Hex runs while it can't run;
     /// no preparation.
     pub fn saved(selection: &crate::transcription::models::TranscriptionSelection) -> Self {
+        Self::saved_with_reason(
+            selection,
+            crate::transcription::custom_models::fallback_reason(selection),
+        )
+    }
+
+    fn saved_with_reason(
+        selection: &crate::transcription::models::TranscriptionSelection,
+        reason: Option<crate::transcription::custom_models::FallbackReason>,
+    ) -> Self {
         use crate::transcription::{custom_models, models, readiness};
         let definition = models::definition(selection.model);
         let status = readiness::readiness(&definition, &selection.language);
@@ -867,8 +877,8 @@ impl ModelReport {
             name: definition.name.to_string(),
             language: selection.language.clone(),
             installed: status.installed,
-            fallback: custom_models::fallback_reason(selection).map(|reason| {
-                let running = custom_models::fallback();
+            fallback: reason.map(|reason| {
+                let running = custom_models::runnable_for_reason(selection, Some(reason));
                 FallbackReport {
                     id: running.model.as_str().into(),
                     name: models::definition(running.model).name.to_string(),
@@ -2178,5 +2188,27 @@ mod tests {
             microphone_unavailable: true,
         });
         assert_eq!(report.state, CaptureState::Transcribing);
+    }
+
+    #[test]
+    fn model_report_fallback_matches_runnable_for_unsupported_cohere_metal() {
+        use crate::transcription::custom_models::FallbackReason;
+        use crate::transcription::models::{TranscriptionModelId as Id, TranscriptionSelection};
+
+        let saved = TranscriptionSelection {
+            model: Id::CohereTranscribe2NanoMetal,
+            language: "de".into(),
+        };
+        let report = ModelReport::saved_with_reason(&saved, Some(FallbackReason::Unsupported));
+        let fallback = report
+            .fallback
+            .expect("unsupported cohere-metal reports fallback");
+        assert_eq!(fallback.id, "cohere_transcribe_2_nano");
+        assert_eq!(fallback.name, "Cohere Transcribe 2 Nano");
+        assert_eq!(fallback.language, "de");
+        assert_eq!(fallback.reason, FallbackReason::Unsupported);
+
+        let supported = ModelReport::saved_with_reason(&saved, None);
+        assert!(supported.fallback.is_none());
     }
 }

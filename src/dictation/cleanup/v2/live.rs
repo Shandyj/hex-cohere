@@ -64,7 +64,8 @@ pub(super) fn schema_at(folder: &Path) -> Result<u64, String> {
     }
 }
 
-/// Non-Parakeet recognizers use the conservative punctuated-ASR policy.
+/// Non-Parakeet recognizers use the conservative punctuated-ASR policy,
+/// except cohere-metal in this fork.
 pub(super) fn asr(model: crate::transcription::models::TranscriptionModelId) -> v3::config::Asr {
     use crate::transcription::models::{ModelRuntime, definition};
     match &definition(model).runtime {
@@ -72,6 +73,9 @@ pub(super) fn asr(model: crate::transcription::models::TranscriptionModelId) -> 
         ModelRuntime::Gguf(artifact) if artifact.architecture == "parakeet" => {
             v3::config::Asr::Parakeet
         }
+        // fork: Parakeet's profile writes dates and ordinals as digits and
+        // drops repeated words on cohere-metal's text too.
+        ModelRuntime::CohereMetal => v3::config::Asr::Parakeet,
         _ => v3::config::Asr::Qwen3,
     }
 }
@@ -173,6 +177,8 @@ mod tests {
             (UnderdogBark3Clean, "parakeet"),
             (Nemotron35Asr, "parakeet"),
             (AppleSpeech, "apple"),
+            (CohereTranscribe2NanoMetal, "parakeet"), // fork
+            (CohereTranscribe2Nano, "qwen3"),
         ] {
             assert_eq!(asr(model).name(), family);
         }

@@ -1,0 +1,186 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const MODULE_NAME: &str = "HEXCohereMetalBridge";
+const KERNELS_DIR_NAME: &str = "CohereMetalKernels";
+
+pub fn compile() {
+    let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let bridge_dir = manifest_dir.join("native/cohere_metal");
+    let sources_dir = bridge_dir.join("cohere-metal/Sources/CohereMetal");
+
+    assert!(
+        sources_dir.is_dir(),
+        "cohere-metal submodule is missing at {}; initialize submodules first",
+        sources_dir.display()
+    );
+
+    let build_script = bridge_dir.join("build.rs");
+    let bundle_module_swift = bridge_dir.join("bundle_module.swift");
+    let bridge_swift = bridge_dir.join("bridge.swift");
+    let header = bridge_dir.join("hex_cohere_metal.h");
+
+    for path in [
+        &build_script,
+        &bundle_module_swift,
+        &bridge_swift,
+        &header,
+        &sources_dir,
+    ] {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+
+    let mut swift_sources = vec![bundle_module_swift, bridge_swift];
+    let mut metal_sources = Vec::new();
+    let mut submodule_entries: Vec<PathBuf> = fs::read_dir(&sources_dir)
+        .expect("read cohere-metal Sources/CohereMetal")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    submodule_entries.sort();
+
+    for path in submodule_entries {
+        if !path.is_file() {
+            continue;
+        }
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("swift") => {
+                println!("cargo:rerun-if-changed={}", path.display());
+                swift_sources.push(path);
+            }
+            Some("metal") => {
+                println!("cargo:rerun-if-changed={}", path.display());
+                metal_sources.push(path);
+            }
+            _ => {}
+        }
+    }
+
+    assert!(
+        metal_sources
+            .iter()
+            .any(|path| path.file_name().is_some_and(|name| name == "Kernels.metal")),
+        "Kernels.metal not found in {}",
+        sources_dir.display()
+    );
+
+    let sdk_output = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .expect("xcrun is required to compile the cohere-metal Swift bridge");
+    assert!(
+        sdk_output.status.success(),
+        "could not locate the macOS SDK"
+    );
+    let sdk = String::from_utf8_lossy(&sdk_output.stdout)
+        .trim()
+        .to_owned();
+
+    let target = match std::env::var("TARGET").as_deref() {
+        Ok("aarch64-apple-darwin") => "arm64-apple-macosx15.0",
+        Ok("x86_64-apple-darwin") => "x86_64-apple-macosx15.0",
+        Ok(target) => panic!("unsupported macOS target for {MODULE_NAME}: {target}"),
+        Err(error) => panic!("TARGET is unavailable: {error}"),
+    };
+
+    let object = out_dir.join("cohere_metal.o");
+    let stamp_path = out_dir.join("cohere_metal.stamp");
+    let mut stamp_inputs = swift_sources.clone();
+    stamp_inputs.push(build_script);
+    let expected_stamp = build_stamp(target, &sdk, &stamp_inputs);
+
+    let up_to_date = object.is_file()
+        && fs::read_to_string(&stamp_path).is_ok_and(|stamp| stamp == expected_stamp);
+    if !up_to_date {
+        let _ = fs::remove_file(&stamp_path);
+        let status = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-O",
+                "-wmo",
+                "-swift-version",
+                "5",
+                "-parse-as-library",
+                "-emit-object",
+                "-module-name",
+                MODULE_NAME,
+                "-sdk",
+                &sdk,
+                "-target",
+                target,
+            ])
+            .args(&swift_sources)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("xcrun swiftc is required to compile the cohere-metal Swift bridge");
+        assert!(status.success(), "{MODULE_NAME} compilation failed");
+        fs::write(&stamp_path, expected_stamp).expect("write cohere_metal build stamp");
+    }
+
+    sync_kernels(&out_dir, &metal_sources);
+
+    println!("cargo:rustc-link-arg={}", object.display());
+    for framework in [
+        "Accelerate",
+        "AVFoundation",
+        "CoreML",
+        "Foundation",
+        "IOKit",
+        "Metal",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+}
+
+/// Target, SDK, and a hash of every input's path and contents, so any edit
+/// (or a checkout that moves mtimes backwards) recompiles the object.
+fn build_stamp(target: &str, sdk: &str, inputs: &[PathBuf]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for path in inputs {
+        path.hash(&mut hasher);
+        fs::read(path)
+            .expect("read cohere-metal bridge input")
+            .hash(&mut hasher);
+    }
+    format!("{target}\n{sdk}\n{:016x}\n", hasher.finish())
+}
+
+fn sync_kernels(out_dir: &Path, metal_sources: &[PathBuf]) {
+    // The profile directory is the parent of Cargo's `build` directory in every
+    // OUT_DIR layout, including 1.100's `build/<pkg>/<hash>/out`.
+    let profile_dir = out_dir
+        .ancestors()
+        .find(|path| path.ends_with("build"))
+        .and_then(|path| path.parent())
+        .expect("OUT_DIR is not inside a Cargo build directory");
+    let kernels_dir = profile_dir.join(KERNELS_DIR_NAME);
+    fs::create_dir_all(&kernels_dir).expect("create CohereMetalKernels directory");
+
+    let pid = std::process::id();
+    for source in metal_sources {
+        let name = source.file_name().expect("metal source file name");
+        let dest = kernels_dir.join(name);
+        let bytes = fs::read(source).expect("read Metal kernel source");
+        if fs::read(&dest).is_ok_and(|existing| existing == bytes) {
+            continue;
+        }
+        let temp = kernels_dir.join(format!(".{}.{pid}.tmp", name.to_string_lossy()));
+        fs::write(&temp, &bytes).expect("write temporary Metal kernel source");
+        fs::rename(&temp, &dest).expect("install Metal kernel source");
+    }
+    // Drop kernels the pinned submodule no longer ships (never another
+    // build's temporary file).
+    for entry in fs::read_dir(&kernels_dir).expect("read CohereMetalKernels directory") {
+        let path = entry.expect("CohereMetalKernels entry").path();
+        let stale = path.extension().is_some_and(|ext| ext == "metal")
+            && !metal_sources
+                .iter()
+                .any(|source| source.file_name() == path.file_name());
+        if stale {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}

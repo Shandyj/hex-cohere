@@ -100,6 +100,7 @@ pub enum ModelRuntime {
     /// A GGUF file: the catalog's pinned artifact, or an import's own.
     Gguf(Cow<'static, GgufArtifact>),
     AppleSpeech,
+    CohereMetal,
 }
 
 impl From<transcribe_cpp::AllowedLanguages> for AutoLanguages {
@@ -115,6 +116,13 @@ impl From<transcribe_cpp::AllowedLanguages> for AutoLanguages {
 impl ModelRuntime {
     pub fn is_gguf(&self) -> bool {
         matches!(self, Self::Gguf(_))
+    }
+
+    /// Whether Hex manages this model's files on disk (a GGUF file or a
+    /// cohere-metal bundle folder), as opposed to an OS-managed engine like
+    /// Apple Speech.
+    pub fn is_hex_managed(&self) -> bool {
+        matches!(self, Self::Gguf(_) | Self::CohereMetal)
     }
 }
 
@@ -168,8 +176,31 @@ impl ModelDefinition {
     /// process's Labs switches (Smaller model files, Parakeet Ultra), so a
     /// test or `hex settings apply` can decide them from settings.
     pub(crate) fn available_where(&self, k_quants: bool, parakeet_ultra: bool) -> bool {
+        #[cfg(target_os = "macos")]
+        let cohere_unsupported = matches!(self.runtime, ModelRuntime::CohereMetal)
+            .then(crate::cohere_metal::unsupported_reason)
+            .flatten();
+        #[cfg(not(target_os = "macos"))]
+        let cohere_unsupported: Option<String> = None;
+        self.available_with_cohere_metal(k_quants, parakeet_ultra, cohere_unsupported.as_deref())
+    }
+
+    /// [`available_where`] with cohere-metal's unsupported reason injected so
+    /// tests can exercise both supported and unsupported hosts without a GPU.
+    pub(crate) fn available_with_cohere_metal(
+        &self,
+        k_quants: bool,
+        parakeet_ultra: bool,
+        cohere_metal_unsupported: Option<&str>,
+    ) -> bool {
         match (&self.runtime, self.id) {
             (ModelRuntime::AppleSpeech, _) => false,
+            // fork: cohere-metal is offered as a normal catalog model on
+            // supported Macs (not gated behind Labs), and hidden whenever
+            // `unsupported_reason()` reports an unsupported host.
+            (ModelRuntime::CohereMetal, _) => {
+                cfg!(target_os = "macos") && cohere_metal_unsupported.is_none()
+            }
             (ModelRuntime::Gguf(_), TranscriptionModelId::Custom(id)) => {
                 super::custom_models::usable(id)
                     && (!super::custom_models::uses_k_quants(id) || k_quants)
@@ -298,10 +329,13 @@ impl ModelDefinition {
     pub fn size_label(&self) -> String {
         match &self.runtime {
             ModelRuntime::AppleSpeech => "Managed".into(),
-            ModelRuntime::Gguf(artifact) if artifact.bytes >= 1_000_000_000 => {
-                format!("{:.1} GB", artifact.bytes as f64 / 1_000_000_000.0)
-            }
-            ModelRuntime::Gguf(artifact) => format!("{} MB", artifact.bytes / 1_000_000),
+            ModelRuntime::Gguf(_) | ModelRuntime::CohereMetal => match self.download_bytes() {
+                Some(bytes) if bytes >= 1_000_000_000 => {
+                    format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
+                }
+                Some(bytes) => format!("{} MB", bytes / 1_000_000),
+                None => "Managed".into(),
+            },
         }
     }
 
@@ -313,7 +347,7 @@ impl ModelDefinition {
             ModelRuntime::Gguf(artifact) => {
                 super::readiness::vocabulary_use_for_architecture(artifact.architecture)
             }
-            ModelRuntime::AppleSpeech => VocabularyUse::None,
+            ModelRuntime::AppleSpeech | ModelRuntime::CohereMetal => VocabularyUse::None,
         }
     }
 
@@ -375,6 +409,10 @@ impl ModelDefinition {
         match &self.runtime {
             ModelRuntime::Gguf(artifact) => Some(artifact.bytes),
             ModelRuntime::AppleSpeech => None,
+            #[cfg(target_os = "macos")]
+            ModelRuntime::CohereMetal => Some(crate::cohere_metal::bundle::TOTAL_BYTES),
+            #[cfg(not(target_os = "macos"))]
+            ModelRuntime::CohereMetal => None,
         }
     }
 }
@@ -571,6 +609,17 @@ pub const MODELS: &[ModelDefinition] = &[
         languages: languages(COHERE_LANGUAGES),
         accepts_language_hint: true,
         supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2NanoMetal,
+        name: text("Cohere Transcribe 2 Nano (cohere-metal, 8-bit)"),
+        realtime: "On device",
+        word_error_rate: None,
+        streams: false,
+        runtime: ModelRuntime::CohereMetal,
+        languages: languages(COHERE_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: false,
     },
     ModelDefinition {
         id: TranscriptionModelId::UnderdogBark3Pro,

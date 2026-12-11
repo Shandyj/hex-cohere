@@ -665,6 +665,9 @@ impl TranscriptionEngine {
     /// parked). Sends zero commands until a long dictation crosses a natural
     /// pause, so short dictations take the single-clip path untouched.
     pub fn begin_pause_chunks(&self) -> Option<PauseChunks> {
+        if crate::labs::whole_dictation() {
+            return None; // fork: Labs › Transcribe in one go
+        }
         let selection = self.held_selection()?;
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
         Some(PauseChunks::new(

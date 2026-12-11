@@ -812,7 +812,9 @@ impl ChunkModel {
 #[cfg(target_os = "macos")]
 fn engine_model(model: &mut crate::transcription::engine::Model) -> Option<&mut Transcriber> {
     match model.active() {
-        Some(transcriber @ Transcriber::Gguf(_)) => Some(transcriber),
+        Some(transcriber @ (Transcriber::Gguf(_) | Transcriber::CohereMetal(_))) => {
+            Some(transcriber)
+        }
         _ => None,
     }
 }

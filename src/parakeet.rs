@@ -90,6 +90,8 @@ struct InferenceJob {
     job_id: DictationJobId,
     control: Arc<JobControl>,
     submitted_at: Instant,
+    released_at: Option<Instant>,
+    model: TranscriptionModelId,
     transcript: PendingTranscript,
     audio_ms: u64,
     prepare_ms: u128,
@@ -126,6 +128,8 @@ struct ProcessorJob {
 #[derive(Clone, Copy)]
 struct JobTimings {
     total_started: Instant,
+    released_at: Option<Instant>,
+    model: TranscriptionModelId,
     queue_ms: u128,
     audio_ms: u64,
     prepare_ms: u128,
@@ -453,6 +457,7 @@ impl DictationWorker {
             print: Mutex::new(print),
         });
         let (_, selection) = crate::app_settings::transcription_selection();
+        let model = selection.model;
         let language = selection.language.clone();
         let submitted_at = Instant::now();
         let audio_ms = clip.duration_ms();
@@ -530,6 +535,8 @@ impl DictationWorker {
             job_id,
             control,
             submitted_at,
+            released_at,
+            model,
             transcript,
             audio_ms,
             prepare_ms,
@@ -939,6 +946,8 @@ fn run_inference_worker(
         });
         let timings = JobTimings {
             total_started,
+            released_at: job.released_at,
+            model: job.context.transcription_model.unwrap_or(job.model),
             queue_ms,
             audio_ms,
             prepare_ms: job.prepare_ms,
@@ -1457,6 +1466,8 @@ mod tests {
             language: "en".into(),
             timings: JobTimings {
                 total_started: Instant::now(),
+                released_at: None,
+                model: TranscriptionModelId::default(),
                 queue_ms: 0,
                 audio_ms: 1000,
                 prepare_ms: 0,
@@ -1652,6 +1663,8 @@ mod tests {
                     return_to: None,
                     timings: JobTimings {
                         total_started: Instant::now(),
+                        released_at: None,
+                        model: TranscriptionModelId::default(),
                         queue_ms: 0,
                         audio_ms: 2_000,
                         prepare_ms: 0,
@@ -1747,6 +1760,8 @@ mod tests {
                         return_to: None,
                         timings: JobTimings {
                             total_started: Instant::now(),
+                            released_at: None,
+                            model: TranscriptionModelId::default(),
                             queue_ms: 0,
                             audio_ms: 4_000,
                             prepare_ms: 0,
@@ -1818,6 +1833,8 @@ mod tests {
                 return_to: None,
                 timings: JobTimings {
                     total_started: Instant::now(),
+                    released_at: None,
+                    model: TranscriptionModelId::default(),
                     queue_ms: 0,
                     audio_ms: 3_000,
                     prepare_ms: 0,

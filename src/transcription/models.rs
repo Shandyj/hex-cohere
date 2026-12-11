@@ -43,6 +43,7 @@ pub enum TranscriptionModelId {
     CohereTranscribe,
     CohereTranscribe2,
     CohereTranscribe2Nano,
+    CohereTranscribe2NanoMetal,
     UnderdogBark3Pro,
     UnderdogBark3Clean,
     ParakeetUltra,
@@ -84,6 +85,7 @@ impl TranscriptionModelId {
             Self::CohereTranscribe => "cohere_transcribe",
             Self::CohereTranscribe2 => "cohere_transcribe_2",
             Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
+            Self::CohereTranscribe2NanoMetal => "cohere_transcribe_2_nano_metal",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
             Self::UnderdogBark3Clean => "underdog_bark_3_clean",
             Self::ParakeetUltra => "parakeet_ultra",
@@ -107,6 +109,13 @@ impl TranscriptionModelId {
     pub const fn is_labs_gated(self) -> bool {
         matches!(self, Self::Custom(_) | Self::ParakeetUltra)
     }
+
+    /// Whether a saved choice of this model stays saved while it can't run on
+    /// this host (a Labs-gated model, or a hardware-gated runtime like
+    /// cohere-metal), while the listener runs [`super::custom_models::runnable`].
+    pub const fn keeps_saved_when_unavailable(self) -> bool {
+        self.is_labs_gated() || matches!(self, Self::CohereTranscribe2NanoMetal)
+    }
 }
 
 impl FromStr for TranscriptionModelId {
@@ -127,6 +136,7 @@ impl FromStr for TranscriptionModelId {
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
             "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
             "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
+            "cohere_transcribe_2_nano_metal" => Ok(Self::CohereTranscribe2NanoMetal),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
             "underdog_bark_3_clean" => Ok(Self::UnderdogBark3Clean),
             "parakeet_ultra" => Ok(Self::ParakeetUltra),
@@ -387,13 +397,28 @@ pub(crate) fn known_language(language: &str) -> Option<&'static str> {
         .find(|code| *code == language)
 }
 
-/// Whether a saved selection stays saved: one `validate` accepts, or an
-/// import with a known language, kept while it is missing, changed, or off
-/// so the choice survives until it is fixed ([`super::custom_models::runnable`]).
+/// Whether a saved selection stays saved: one `validate` accepts, or a
+/// Labs-gated or hardware-gated model with a valid language, kept while it is
+/// missing, changed, off, or unsupported so the choice survives until it can
+/// run again ([`super::custom_models::runnable`]).
 pub fn validate_saved(selection: &TranscriptionSelection) -> Result<()> {
     if selection.model.is_labs_gated() {
         if !is_known_language(&selection.language) {
             bail!("unsupported transcription language: {}", selection.language);
+        }
+        return Ok(());
+    }
+    if selection.model == TranscriptionModelId::CohereTranscribe2NanoMetal {
+        if !is_known_language(&selection.language) {
+            bail!("unsupported transcription language: {}", selection.language);
+        }
+        let model = definition(selection.model);
+        if !model.supports_language(&selection.language) {
+            bail!(
+                "{} does not support {}",
+                model.name,
+                language_name(&selection.language)
+            );
         }
         return Ok(());
     }
@@ -508,6 +533,10 @@ pub fn is_installed(model: &ModelDefinition, language: &str) -> bool {
         ModelRuntime::AppleSpeech => crate::apple_speech::AppleSpeech::is_ready(language),
         #[cfg(not(target_os = "macos"))]
         ModelRuntime::AppleSpeech => false,
+        #[cfg(target_os = "macos")]
+        ModelRuntime::CohereMetal => crate::cohere_metal::bundle::is_installed(),
+        #[cfg(not(target_os = "macos"))]
+        ModelRuntime::CohereMetal => false,
     }
 }
 
@@ -565,15 +594,25 @@ pub fn remove_installed(model: &ModelDefinition) -> Result<()> {
     if let TranscriptionModelId::Custom(id) = model.id {
         return super::custom_models::remove(id);
     }
-    if !model.runtime.is_gguf() {
-        bail!("{} is managed by macOS and cannot be deleted", model.name);
+    match &model.runtime {
+        ModelRuntime::Gguf(_) => {
+            let path = model_path(model)?;
+            // A found file is only forgotten.
+            if in_place(&path) {
+                return super::found_models::forget_catalog(model);
+            }
+            remove_installed_at(&path)
+        }
+        #[cfg(target_os = "macos")]
+        ModelRuntime::CohereMetal => crate::cohere_metal::bundle::remove(),
+        #[cfg(not(target_os = "macos"))]
+        ModelRuntime::CohereMetal => {
+            bail!("{} is only available on macOS", model.name)
+        }
+        ModelRuntime::AppleSpeech => {
+            bail!("{} is managed by macOS and cannot be deleted", model.name)
+        }
     }
-    let path = model_path(model)?;
-    // A found file is only forgotten.
-    if in_place(&path) {
-        return super::found_models::forget_catalog(model);
-    }
-    remove_installed_at(&path)
 }
 
 pub(crate) fn remove_installed_at(path: &Path) -> Result<()> {
@@ -679,7 +718,11 @@ fn delete_set_aside_in(directory: &Path) {
 /// Takes the models folder's download lock. While another process holds it
 /// (`hex model install` in a terminal, or another Hex), `waiting` hears every
 /// attempt, so a caller can report that process's progress.
-fn lock_downloads(directory: &Path, canceled: &AtomicBool, waiting: impl Fn()) -> Result<File> {
+pub(crate) fn lock_downloads(
+    directory: &Path,
+    canceled: &AtomicBool,
+    waiting: impl Fn(),
+) -> Result<File> {
     let lock = File::create(directory.join(".download.lock"))?;
     loop {
         check_canceled(canceled)?;
@@ -737,8 +780,19 @@ pub fn download_with_stage_progress(
     downloaded_bytes: &AtomicU64,
     stage: &AtomicU8,
 ) -> Result<PathBuf> {
-    let ModelRuntime::Gguf(artifact) = &model.runtime else {
-        bail!("{} is installed and managed by macOS", model.name);
+    let artifact = match &model.runtime {
+        ModelRuntime::Gguf(artifact) => artifact,
+        ModelRuntime::AppleSpeech => {
+            bail!("{} is installed and managed by macOS", model.name);
+        }
+        #[cfg(target_os = "macos")]
+        ModelRuntime::CohereMetal => {
+            return crate::cohere_metal::bundle::install(canceled, downloaded_bytes, stage);
+        }
+        #[cfg(not(target_os = "macos"))]
+        ModelRuntime::CohereMetal => {
+            bail!("{} is only available on macOS", model.name);
+        }
     };
     // An import has nothing to download: Hex checks its own copy. A catalog
     // model another app already downloaded is checked and used where it is.
@@ -999,7 +1053,7 @@ fn write_artifact_receipt(path: &Path, artifact: &GgufArtifact) -> Result<()> {
     write_json_atomically(&verification_receipt_path(path), &receipt)
 }
 
-fn check_canceled(canceled: &AtomicBool) -> Result<()> {
+pub(crate) fn check_canceled(canceled: &AtomicBool) -> Result<()> {
     if canceled.load(Ordering::Relaxed) {
         bail!("model download canceled");
     }
@@ -1399,7 +1453,7 @@ mod tests {
             .iter()
             .filter_map(|model| match &model.runtime {
                 ModelRuntime::Gguf(artifact) => Some(artifact.as_ref()),
-                ModelRuntime::AppleSpeech => None,
+                ModelRuntime::AppleSpeech | ModelRuntime::CohereMetal => None,
             })
             .chain([&SPEECH_DETECTOR_ARTIFACT]);
         for artifact in artifacts {
@@ -1438,7 +1492,7 @@ mod tests {
             .iter()
             .filter_map(|model| match &model.runtime {
                 ModelRuntime::Gguf(artifact) => Some(artifact.as_ref()),
-                ModelRuntime::AppleSpeech => None,
+                ModelRuntime::AppleSpeech | ModelRuntime::CohereMetal => None,
             })
             .chain([&SPEECH_DETECTOR_ARTIFACT]);
         for artifact in artifacts {
@@ -1466,7 +1520,9 @@ mod tests {
             .filter(|model| model.streams)
             .map(|model| match &model.runtime {
                 ModelRuntime::Gguf(artifact) => artifact.variant.to_string(),
-                ModelRuntime::AppleSpeech => panic!("a streaming model has a GGUF artifact"),
+                ModelRuntime::AppleSpeech | ModelRuntime::CohereMetal => {
+                    panic!("a streaming model has a GGUF artifact")
+                }
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -1528,6 +1584,10 @@ mod tests {
             (
                 TranscriptionModelId::CohereTranscribe2Nano,
                 "cohere_transcribe_2_nano",
+            ),
+            (
+                TranscriptionModelId::CohereTranscribe2NanoMetal,
+                "cohere_transcribe_2_nano_metal",
             ),
             (
                 TranscriptionModelId::UnderdogBark3Pro,
@@ -2404,5 +2464,69 @@ mod tests {
         assert_eq!(max_audio_chunk_samples("whisper", 30_000), Some(480_000));
         assert_eq!(max_audio_chunk_samples("whisper", 45_000), Some(480_000));
         assert_eq!(max_audio_chunk_samples("whisper", 20_000), Some(320_000));
+    }
+
+    #[test]
+    fn cohere_metal_availability_follows_reason_and_saved_choice_survives() {
+        let metal = definition(TranscriptionModelId::CohereTranscribe2NanoMetal);
+        assert!(matches!(metal.runtime, ModelRuntime::CohereMetal));
+        assert!(metal.runtime.is_hex_managed());
+        assert!(!metal.runtime.is_gguf());
+        assert!(!metal.id.is_labs_gated());
+        assert!(metal.id.keeps_saved_when_unavailable());
+
+        assert_eq!(
+            metal.available_with_cohere_metal(false, false, None),
+            cfg!(target_os = "macos")
+        );
+        assert!(!metal.available_with_cohere_metal(false, false, Some("requires macOS 26")));
+        assert!(!metal.available_with_cohere_metal(true, true, Some("requires Apple9/M3 GPU")));
+
+        for language in [AUTO_LANGUAGE, "en", "fr", "de", "es"] {
+            assert!(
+                choices_for_runtime(language)
+                    .iter()
+                    .all(|choice| choice.model.id != metal.id),
+                "cohere-metal is never recommended ({language})"
+            );
+        }
+
+        let saved_fr = TranscriptionSelection {
+            model: metal.id,
+            language: "fr".into(),
+        };
+        assert!(validate_saved(&saved_fr).is_ok());
+        assert!(
+            validate_saved(&TranscriptionSelection {
+                model: metal.id,
+                language: "ru".into(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_saved(&TranscriptionSelection {
+                model: metal.id,
+                language: AUTO_LANGUAGE.into(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_saved(&TranscriptionSelection {
+                model: metal.id,
+                language: "unknown".into(),
+            })
+            .is_err()
+        );
+
+        let choice_ok = crate::app_settings::KeyboardModelChoice {
+            model: metal.id,
+            language: "en".into(),
+        };
+        assert!(choice_ok.validate().is_ok());
+        let choice_bad = crate::app_settings::KeyboardModelChoice {
+            model: metal.id,
+            language: "ru".into(),
+        };
+        assert!(choice_bad.validate().is_err());
     }
 }

@@ -1,0 +1,3 @@
+[submodule "native/cohere_metal/cohere-metal"]
+	path = native/cohere_metal/cohere-metal
+	url = https://github.com/BradleyFarquharson/cohere-metal.git

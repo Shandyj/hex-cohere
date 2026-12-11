@@ -516,6 +516,13 @@ pub fn dictation_mic() -> bool {
     feature_on(Feature::DictationMic)
 }
 
+/// fork: a long dictation is transcribed as one whole clip after release,
+/// never in pause-separated chunks while recording (read as each capture
+/// starts).
+pub fn whole_dictation() -> bool {
+    feature_on(Feature::WholeDictation)
+}
+
 /// Labs › Backup microphone: a saved microphone that opens but delivers only
 /// silence hands that dictation to [`backup_microphone_device`] (macOS; read
 /// as each dictation stream opens).

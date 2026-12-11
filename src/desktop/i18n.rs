@@ -77,6 +77,7 @@ mod unified_capture;
 mod vocabulary_spellings;
 mod voice_isolation;
 mod voice_remote;
+mod whole_dictation; // fork
 mod window_refresh;
 
 pub(crate) use clock::{clock_time, twelve_hour_clock};
@@ -495,6 +496,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(compositor_shortcuts::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)
         .chain(start_in_menu_bar::TRANSLATIONS)
+        .chain(whole_dictation::TRANSLATIONS)
         .chain(speaker_diarization::TRANSLATIONS)
         .chain(cleanup_language::TRANSLATIONS)
 }

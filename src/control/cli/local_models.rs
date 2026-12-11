@@ -51,6 +51,12 @@ pub(super) fn remove(model: &str) -> color_eyre::Result<()> {
     let settings = crate::app_settings::AppSettings::load().unwrap_or_default();
     refuse_selected(&settings, id)?;
     let definition = models::definition(id);
+    #[cfg(target_os = "macos")]
+    if matches!(definition.runtime, models::ModelRuntime::CohereMetal)
+        && !crate::cohere_metal::bundle::on_disk()
+    {
+        bail!("{} is not downloaded; run `hex model list`", id.as_str());
+    }
     if !id.is_custom() && definition.runtime.is_gguf() {
         // A catalog file found in the Hugging Face cache counts as installed.
         let _ = crate::transcription::found_models::scan();

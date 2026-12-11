@@ -1097,6 +1097,19 @@
       "title": "Pick the microphone from the CLI"
     },
     {
+      "added": "2026-12-11",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "whole-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Long dictations are transcribed in one go when you stop, not piece by piece at each pause. It can be more accurate, and the text arrives a little later.",
+      "title": "Transcribe in one go"
+    },
+    {
       "added": "2026-12-10",
       "group": "dictation",
       "groupTitle": "Dictation",

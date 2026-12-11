@@ -197,7 +197,7 @@ pub(super) fn reads_vocabulary(ui: &Ui, def: &ModelDefinition) -> bool {
 pub(super) fn size_text(def: &ModelDefinition) -> String {
     match def.runtime {
         ModelRuntime::AppleSpeech => tr("Managed by macOS").into(),
-        ModelRuntime::Gguf(_) => def.size_label(),
+        ModelRuntime::Gguf(_) | ModelRuntime::CohereMetal => def.size_label(),
     }
 }
 
@@ -215,7 +215,9 @@ pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
         }
         M::CohereTranscribe => tr("The 14-language Cohere model before Cohere 2.0. A big download"),
         M::CohereTranscribe2 => tr("Cohere 2.0 in 14 languages, with auto-detect and word timing"),
-        M::CohereTranscribe2Nano => tr("Smaller, faster Cohere 2.0 in 14 languages"),
+        M::CohereTranscribe2Nano | M::CohereTranscribe2NanoMetal => {
+            tr("Smaller, faster Cohere 2.0 in 14 languages")
+        }
         M::WhisperLargeV3Turbo => tr("Almost any language, and it reads your vocabulary"),
         M::ParakeetV2 => tr("The English model before Parakeet Unified"),
         M::ParakeetV3 => tr("25 European languages, and it hears which one you speak"),

@@ -765,7 +765,7 @@ pub(super) fn preparation(ui: &Ui, model: &ModelDefinition) -> Option<(String, O
             });
             (
                 tr_fill("Downloading {}%", &format!("{:.0}", fraction * 100.0)),
-                model.runtime.is_gguf().then_some(fraction),
+                model.runtime.is_hex_managed().then_some(fraction),
             )
         }
     })
@@ -1284,5 +1284,20 @@ mod tests {
                     }] if language == "zh"
                 )
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cohere_metal_download_reports_progress_fraction() {
+        let mut ui = super::super::scenes::portal_fixture();
+        let model =
+            transcription_models::definition(TranscriptionModelId::CohereTranscribe2NanoMetal);
+        fixture(&mut ui, Some(model.id));
+        let (label, fraction) = preparation(&ui, &model).expect("preparing cohere-metal");
+        assert!(label.contains("37%"), "unexpected label: {label}");
+        assert!(
+            fraction.is_some_and(|value| (value - 0.37).abs() < 0.01),
+            "expected ~0.37 fraction, got {fraction:?}"
+        );
     }
 }

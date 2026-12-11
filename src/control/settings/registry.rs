@@ -495,6 +495,11 @@ pub(super) const KEYS: &[Key] = &[
          named, without changing the saved microphone (macOS)",
     ),
     key(
+        "labs.whole_dictation",
+        Kind::Bool,
+        "Labs: transcribe a long dictation as one whole clip after release instead of in pause-separated chunks while recording",
+    ),
+    key(
         "labs.backup_microphone",
         Kind::Bool,
         "Labs: when the saved microphone opens but delivers only silence, that dictation records \

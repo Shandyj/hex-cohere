@@ -468,7 +468,7 @@ pub fn imported() -> Vec<Imported> {
             definition: ModelRef::Custom(Arc::clone(&entry.definition)),
             architecture: match &entry.definition.runtime {
                 ModelRuntime::Gguf(artifact) => artifact.architecture,
-                ModelRuntime::AppleSpeech => "",
+                ModelRuntime::AppleSpeech | ModelRuntime::CohereMetal => "",
             },
             sha256: entry.manifest.sha256.clone(),
             source: entry.manifest.source.clone(),
@@ -487,7 +487,7 @@ pub fn uses_k_quants(id: CustomModelId) -> bool {
         .is_some_and(|entry| entry.manifest.k_quants)
 }
 
-/// Why the listener runs [`fallback`] in place of a saved selection.
+/// Why the listener runs a fallback in place of a saved selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FallbackReason {
@@ -498,6 +498,20 @@ pub enum FallbackReason {
     /// Parakeet Ultra, or an import with K-quant weights, with its Labs
     /// toggle off.
     LabsOff,
+    /// The model's runtime is not supported on this computer (for example
+    /// cohere-metal on macOS < 26 or a GPU older than Apple9/M3).
+    Unsupported,
+}
+
+fn cohere_metal_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::cohere_metal::unsupported_reason().is_none()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 /// Why `selection` can't run now, if it can't.
@@ -521,18 +535,46 @@ fn fallback_reason_where(
         TranscriptionModelId::ParakeetUltra => {
             (!crate::labs::parakeet_ultra()).then_some(FallbackReason::LabsOff)
         }
+        // fork
+        TranscriptionModelId::CohereTranscribe2NanoMetal => {
+            (!cohere_metal_supported()).then_some(FallbackReason::Unsupported)
+        }
         _ => None,
     }
 }
 
 /// The selection the listener runs for `selection`: the same one, unless it
-/// can't run ([`fallback_reason`]), when it is a downloaded fallback. The
-/// saved choice stays as it is until the person fixes it or picks another.
+/// can't run ([`fallback_reason`]), when it runs the closest substitute
+/// (GGUF `CohereTranscribe2Nano` in the same language for an unsupported
+/// cohere-metal selection, or [`fallback`] otherwise). The saved choice stays
+/// as it is until the person fixes it or picks another.
 pub fn runnable(selection: &TranscriptionSelection) -> TranscriptionSelection {
-    if fallback_reason(selection).is_some() {
-        fallback()
-    } else {
-        selection.clone()
+    runnable_for_reason(selection, fallback_reason(selection))
+}
+
+/// fork: what to download for `selection`: the GGUF stand-in for a
+/// cohere-metal selection this Mac can't run, else `selection` itself.
+pub fn download_target(selection: &TranscriptionSelection) -> TranscriptionSelection {
+    match fallback_reason(selection) {
+        reason @ Some(FallbackReason::Unsupported) => runnable_for_reason(selection, reason),
+        _ => selection.clone(),
+    }
+}
+
+pub(crate) fn runnable_for_reason(
+    selection: &TranscriptionSelection,
+    reason: Option<FallbackReason>,
+) -> TranscriptionSelection {
+    match (selection.model, reason) {
+        (_, None) => selection.clone(),
+        (TranscriptionModelId::CohereTranscribe2NanoMetal, Some(FallbackReason::Unsupported)) => {
+            let nano = super::models::definition(TranscriptionModelId::CohereTranscribe2Nano);
+            TranscriptionSelection {
+                model: TranscriptionModelId::CohereTranscribe2Nano,
+                language: nano.language_for(&selection.language).to_owned(),
+            }
+        }
+        (_, Some(_)) => fallback(),
     }
 }
 
@@ -1975,5 +2017,34 @@ mod tests {
         let engine = k_quant_hint(false, false, true);
         assert!(!engine.contains("Labs"), "{engine}");
         assert!(engine.contains("set the speech engine to CPU"), "{engine}");
+    }
+
+    #[test]
+    fn cohere_metal_fallback_runs_cohere_nano_gguf_with_same_language() {
+        let saved_fr = TranscriptionSelection {
+            model: TranscriptionModelId::CohereTranscribe2NanoMetal,
+            language: "fr".into(),
+        };
+        assert_eq!(
+            fallback_reason(&saved_fr),
+            (!cohere_metal_supported()).then_some(FallbackReason::Unsupported)
+        );
+
+        let running = runnable_for_reason(&saved_fr, Some(FallbackReason::Unsupported));
+        assert_eq!(
+            running,
+            TranscriptionSelection {
+                model: TranscriptionModelId::CohereTranscribe2Nano,
+                language: "fr".into(),
+            }
+        );
+        assert_eq!(runnable_for_reason(&saved_fr, None), saved_fr);
+
+        let serialized = serde_json::to_value(FallbackReason::Unsupported).unwrap();
+        assert_eq!(serialized, serde_json::json!("unsupported"));
+        assert_eq!(
+            serde_json::from_value::<FallbackReason>(serialized).unwrap(),
+            FallbackReason::Unsupported
+        );
     }
 }

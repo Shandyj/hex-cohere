@@ -185,7 +185,9 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
                         tr("Download"),
                         ButtonKind::Secondary,
                         |ui: &mut Ui, _| {
-                            let selection = ui.settings.transcription.clone();
+                            let selection = crate::transcription::custom_models::download_target(
+                                &ui.settings.transcription,
+                            );
                             ui.send(Request::ChooseModel {
                                 model: selection.model,
                                 language: selection.language,
@@ -245,10 +247,14 @@ pub(super) fn missing_model(ui: &Ui) -> Option<crate::desktop::onboarding::Model
     }
     // A saved import that is missing or changed: Hex listens with a
     // downloaded model in its place, and the row's notice says how to fix it.
-    if ui.settings.transcription.model.is_labs_gated()
-        && super::model_import::selection_notice(ui).is_some()
+    // fork: or a saved cohere-metal selection this Mac can't run.
+    let selection = &ui.settings.transcription;
+    if (selection.model.is_labs_gated() && super::model_import::selection_notice(ui).is_some())
+        || (selection.model
+            == crate::transcription::models::TranscriptionModelId::CohereTranscribe2NanoMetal
+            && crate::transcription::custom_models::fallback_reason(selection).is_some())
     {
-        let fallback = crate::transcription::custom_models::fallback();
+        let fallback = crate::transcription::custom_models::runnable(selection);
         let model = transcription_models::definition(fallback.model);
         if ui.picker.installed(&model, &fallback.language) {
             return None;

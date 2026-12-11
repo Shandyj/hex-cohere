@@ -342,6 +342,7 @@ pub(super) fn human_status(report: &StatusReport) -> String {
                 ),
                 crate::labs::k_quants_need_cpu(),
             ),
+            FallbackReason::Unsupported => "it is not supported on this computer",
         };
         model_line.push_str(&format!(
             "; using {} ({}) because {reason}",

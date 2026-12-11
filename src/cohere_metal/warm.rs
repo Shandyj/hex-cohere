@@ -1,0 +1,467 @@
+//! Keep-warm ticker while the dictation hotkey is held, and one-shot re-warm
+//! after the Mac wakes from sleep.
+//!
+//! Metal shader pipelines and GPU clocks cool down after ~20 s of idle time,
+//! adding ~35–45 ms to the first dictation. Ticking `keep_warm_async()` every
+//! 200 ms while the person speaks keeps the GPU warm without blocking capture,
+//! and a single pass on wake warms it back up after sleep.
+
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// Cadence of keep-warm ticks while the dictation shortcut is held.
+const TICK_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Step {
+    /// Not held: park until notified.
+    Park,
+    /// Held, next tick due after this delay.
+    Wait(Duration),
+    /// Held and due now: run one keep-warm pass.
+    Tick,
+}
+
+/// Pure scheduling state for the keep-warm ticker.
+#[derive(Debug)]
+struct WarmState {
+    interval: Duration,
+    held: bool,
+    next_tick: Option<Instant>,
+}
+
+impl WarmState {
+    const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            held: false,
+            next_tick: None,
+        }
+    }
+
+    /// Marks the shortcut as held. Returns `true` when transitioning from
+    /// idle to held (scheduling an immediate tick at `now`). Repeated calls
+    /// while already held are idempotent and return `false`.
+    fn hold_started(&mut self, now: Instant) -> bool {
+        if self.held {
+            return false;
+        }
+        self.held = true;
+        self.next_tick = Some(now);
+        true
+    }
+
+    /// Marks the shortcut as released. Returns `true` when transitioning from
+    /// held to idle. Repeated calls while idle are no-ops and return `false`.
+    fn hold_ended(&mut self) -> bool {
+        if !self.held {
+            return false;
+        }
+        self.held = false;
+        self.next_tick = None;
+        true
+    }
+
+    /// Decides the worker's next action at `now`.
+    fn step(&mut self, now: Instant) -> Step {
+        if !self.held {
+            return Step::Park;
+        }
+        let due = self.next_tick.unwrap_or(now);
+        if now < due {
+            return Step::Wait(due.duration_since(now));
+        }
+        self.next_tick = Some(now + self.interval);
+        Step::Tick
+    }
+}
+
+struct SharedState {
+    warm: WarmState,
+    stopped: bool,
+}
+
+struct Ticker {
+    state: Mutex<SharedState>,
+    wake: Condvar,
+}
+
+impl Ticker {
+    fn new(interval: Duration) -> Self {
+        Self {
+            state: Mutex::new(SharedState {
+                warm: WarmState::new(interval),
+                stopped: false,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn hold_started(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if guard.warm.hold_started(Instant::now()) {
+            self.wake.notify_one();
+        }
+    }
+
+    fn hold_ended(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if guard.warm.hold_ended() {
+            self.wake.notify_one();
+        }
+    }
+
+    #[cfg(test)]
+    fn stop(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.stopped = true;
+        guard.warm.hold_ended();
+        self.wake.notify_one();
+    }
+
+    fn run(self: Arc<Self>, is_loaded: impl Fn() -> bool, keep_warm: impl Fn() -> bool) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        loop {
+            if guard.stopped {
+                break;
+            }
+            match guard.warm.step(Instant::now()) {
+                Step::Park => {
+                    guard = self
+                        .wake
+                        .wait(guard)
+                        .unwrap_or_else(|error| error.into_inner());
+                }
+                Step::Wait(duration) => {
+                    let (next, _) = self
+                        .wake
+                        .wait_timeout(guard, duration)
+                        .unwrap_or_else(|error| error.into_inner());
+                    guard = next;
+                }
+                Step::Tick => {
+                    drop(guard);
+                    if is_loaded() {
+                        let _ = keep_warm();
+                    }
+                    guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                }
+            }
+        }
+    }
+}
+
+fn spawn_ticker(
+    name: &str,
+    interval: Duration,
+    is_loaded: impl Fn() -> bool + Send + 'static,
+    keep_warm: impl Fn() -> bool + Send + 'static,
+) -> Option<(Arc<Ticker>, JoinHandle<()>)> {
+    let ticker = Arc::new(Ticker::new(interval));
+    let worker = Arc::clone(&ticker);
+    let handle = thread::Builder::new()
+        .name(name.into())
+        .spawn(move || worker.run(is_loaded, keep_warm))
+        .inspect_err(|error| {
+            tracing::warn!(%error, "could not spawn cohere-metal keep-warm thread");
+        })
+        .ok()?;
+    Some((ticker, handle))
+}
+
+static WORKER: OnceLock<Option<Arc<Ticker>>> = OnceLock::new();
+
+fn worker() -> Option<&'static Arc<Ticker>> {
+    WORKER
+        .get_or_init(|| {
+            spawn_ticker(
+                "cohere-metal-warm",
+                TICK_INTERVAL,
+                super::is_loaded,
+                super::keep_warm_async,
+            )
+            .map(|(ticker, _handle)| ticker)
+        })
+        .as_ref()
+}
+
+/// Starts (or continues) ticking `keep_warm_async` every 200 ms while a
+/// dictation shortcut hold is active. Idempotent; cheap no-op when no
+/// cohere-metal engine is loaded.
+pub fn hold_started() {
+    if !super::is_loaded() {
+        return;
+    }
+    if let Some(worker) = worker() {
+        worker.hold_started();
+    }
+}
+
+/// Stops ticking immediately when a dictation capture ends, cancels, or
+/// aborts. Any pass already queued in the bridge may finish on its own.
+/// Idempotent; no-op if no hold was started.
+pub fn hold_ended() {
+    if let Some(Some(worker)) = WORKER.get() {
+        worker.hold_ended();
+    }
+}
+
+/// Queues one asynchronous keep-warm pass when the Mac wakes from sleep and a
+/// cohere-metal engine is loaded.
+pub fn system_woke() {
+    system_woke_with(super::is_loaded, super::keep_warm_async);
+}
+
+fn system_woke_with(is_loaded: impl FnOnce() -> bool, keep_warm: impl FnOnce() -> bool) -> bool {
+    if !is_loaded() {
+        return false;
+    }
+    let queued = keep_warm();
+    tracing::debug!(queued, "queued cohere-metal keep-warm pass after wake");
+    queued
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+
+    use super::*;
+
+    struct OwnedTicker {
+        ticker: Arc<Ticker>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl OwnedTicker {
+        fn start(
+            interval: Duration,
+            is_loaded: impl Fn() -> bool + Send + 'static,
+            keep_warm: impl Fn() -> bool + Send + 'static,
+        ) -> Self {
+            let (ticker, handle) =
+                spawn_ticker("cohere-metal-warm-test", interval, is_loaded, keep_warm)
+                    .expect("spawn test keep-warm ticker");
+            Self {
+                ticker,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for OwnedTicker {
+        fn drop(&mut self) {
+            self.ticker.stop();
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[test]
+    fn state_parks_until_hold_ticks_every_interval_and_stops_on_end() {
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(200);
+        let mut state = WarmState::new(interval);
+
+        assert_eq!(state.step(t0), Step::Park);
+        assert!(!state.hold_ended(), "ending an idle hold is a no-op");
+
+        assert!(state.hold_started(t0));
+        assert!(
+            !state.hold_started(t0 + Duration::from_millis(50)),
+            "repeated hold_started while held is idempotent"
+        );
+
+        // First tick runs immediately when the hold starts, then waits 200 ms.
+        assert_eq!(state.step(t0), Step::Tick);
+        assert_eq!(
+            state.step(t0 + Duration::from_millis(50)),
+            Step::Wait(Duration::from_millis(150))
+        );
+        assert_eq!(state.step(t0 + Duration::from_millis(200)), Step::Tick);
+        assert_eq!(
+            state.step(t0 + Duration::from_millis(250)),
+            Step::Wait(Duration::from_millis(150))
+        );
+        // Late wakeup triggers one tick and schedules the next from `now`,
+        // avoiding burst catch-up ticks.
+        assert_eq!(state.step(t0 + Duration::from_millis(900)), Step::Tick);
+        assert_eq!(
+            state.step(t0 + Duration::from_millis(950)),
+            Step::Wait(Duration::from_millis(150))
+        );
+
+        assert!(state.hold_ended());
+        assert!(!state.hold_ended(), "repeated hold_ended is a no-op");
+        assert_eq!(state.step(t0 + Duration::from_millis(1_200)), Step::Park);
+
+        // Starting a second hold ticks again immediately.
+        assert!(state.hold_started(t0 + Duration::from_millis(2_000)));
+        assert_eq!(state.step(t0 + Duration::from_millis(2_000)), Step::Tick);
+    }
+
+    #[test]
+    fn ticker_respects_loaded_flag_and_stops_after_hold_ended() {
+        let loaded = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let owned = OwnedTicker::start(
+            Duration::from_millis(15),
+            {
+                let loaded = Arc::clone(&loaded);
+                move || loaded.load(Ordering::Acquire)
+            },
+            {
+                let calls = Arc::clone(&calls);
+                move || {
+                    calls.fetch_add(1, Ordering::AcqRel);
+                    true
+                }
+            },
+        );
+
+        // Holding while unloaded must not invoke keep_warm.
+        owned.ticker.hold_started();
+        thread::sleep(Duration::from_millis(60));
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+
+        // Once loaded, ticks begin arriving while held.
+        loaded.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while calls.load(Ordering::Acquire) < 3 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            calls.load(Ordering::Acquire) >= 3,
+            "expected at least 3 ticks while held and loaded, got {}",
+            calls.load(Ordering::Acquire)
+        );
+
+        // Repeated hold_started is harmless; hold_ended stops further ticks.
+        owned.ticker.hold_started();
+        owned.ticker.hold_ended();
+        owned.ticker.hold_ended();
+        // Allow any tick already executing outside the lock to return.
+        thread::sleep(Duration::from_millis(20));
+        let count_after_end = calls.load(Ordering::Acquire);
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            count_after_end,
+            "ticker must not keep firing after hold_ended"
+        );
+    }
+
+    #[test]
+    fn system_woke_only_warms_when_loaded() {
+        let calls = AtomicUsize::new(0);
+        assert!(!system_woke_with(
+            || false,
+            || {
+                calls.fetch_add(1, Ordering::AcqRel);
+                true
+            }
+        ));
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+
+        assert!(system_woke_with(
+            || true,
+            || {
+                calls.fetch_add(1, Ordering::AcqRel);
+                true
+            }
+        ));
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn public_hold_hooks_are_safe_noops_without_loaded_engine() {
+        assert!(!super::super::is_loaded());
+        hold_ended();
+        hold_started();
+        hold_started();
+        hold_ended();
+        system_woke();
+    }
+
+    /// Runtime check without the GUI: verifies that holding keep-warm for 1.5 s
+    /// after a 20 s idle cooldown measurably reduces transcription latency vs
+    /// transcribing cold after 20 s idle.
+    ///
+    /// Run with:
+    /// `HEX_APPLICATION_SUPPORT_DIR="$(mktemp -d)" \`
+    /// `HEX_COHERE_METAL_LOCAL_BUNDLE="$HOME/.cache/cohere-metal/nano-q8q4" \`
+    /// `HEX_COHERE_METAL_TEST_WAV=/path/to/short.wav \`
+    /// `cargo test --locked --bin hex -- cohere_metal::warm::tests::keep_warm_reduces_idle_transcription_latency --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn keep_warm_reduces_idle_transcription_latency() {
+        assert!(
+            std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_some(),
+            "set HEX_APPLICATION_SUPPORT_DIR to a fresh temp folder so user Hex data is untouched"
+        );
+        let wav_path = PathBuf::from(
+            std::env::var_os("HEX_COHERE_METAL_TEST_WAV")
+                .expect("set HEX_COHERE_METAL_TEST_WAV to a 16 kHz mono WAV fixture"),
+        );
+        let samples = crate::cohere_metal::tests::read_wav_16k_mono(&wav_path);
+        assert!(!samples.is_empty(), "WAV fixture is empty");
+
+        let canceled = AtomicBool::new(false);
+        let downloaded = AtomicU64::new(0);
+        let stage = AtomicU8::new(0);
+        let installed = crate::cohere_metal::bundle::install(&canceled, &downloaded, &stage)
+            .expect("install cohere-metal bundle into temp app support dir");
+        eprintln!("installed bundle at {}", installed.display());
+
+        let selection = crate::transcription::models::TranscriptionSelection {
+            model: crate::transcription::models::TranscriptionModelId::CohereTranscribe2NanoMetal,
+            language: "en".into(),
+        };
+        let mut engine =
+            crate::cohere_metal::CohereMetal::load(&selection).expect("load CohereMetal engine");
+        assert!(crate::cohere_metal::is_loaded());
+
+        // (a) Cold after 20 s idle.
+        eprintln!("idling 20 s before cold transcription...");
+        thread::sleep(Duration::from_secs(20));
+        let cold_started = Instant::now();
+        let cold_heard = engine
+            .transcribe_with_language(&samples)
+            .expect("cold transcription");
+        let cold_ms = cold_started.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            !cold_heard.text.trim().is_empty(),
+            "cold transcription returned empty text"
+        );
+
+        // (b) After another 20 s idle, simulate a 1.5 s hotkey hold with keep-warm.
+        eprintln!("idling 20 s before keep-warm hold...");
+        thread::sleep(Duration::from_secs(20));
+        hold_started();
+        thread::sleep(Duration::from_millis(1_500));
+        hold_ended();
+        // Dictation transcribes after the post-release tail, by which time a
+        // keep-warm pass in flight at release has finished.
+        thread::sleep(crate::dictation::POST_RELEASE_TAIL);
+        let warm_started = Instant::now();
+        let warm_heard = engine
+            .transcribe_with_language(&samples)
+            .expect("warm transcription");
+        let warm_ms = warm_started.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            !warm_heard.text.trim().is_empty(),
+            "warm transcription returned empty text"
+        );
+
+        eprintln!(
+            "cohere-metal 20s-idle benchmark: cold={cold_ms:.1} ms, keep_warm_1.5s={warm_ms:.1} ms"
+        );
+        assert!(
+            warm_ms < cold_ms,
+            "expected keep-warm transcription ({warm_ms:.1} ms) to be faster than cold ({cold_ms:.1} ms)"
+        );
+    }
+}

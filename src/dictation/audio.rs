@@ -1029,6 +1029,7 @@ impl Owner {
             self.capture.is_recording(),
             matches!(slot, CaptureSlot::Recording { .. })
         );
+        crate::cohere_metal::warm::hold_ended();
         self.slot = slot;
         self.state.recording.store(true, Ordering::Release);
     }
@@ -1037,6 +1038,7 @@ impl Owner {
     /// `State::recording = false`.
     fn leave(&mut self) {
         debug_assert!(!self.capture.is_recording());
+        crate::cohere_metal::warm::hold_ended();
         self.input.pin_capture_device(None);
         crate::audio::airpods_stereo::note_dictation_finished();
         self.first_audio = FirstAudio::default();
@@ -1175,10 +1177,13 @@ impl Owner {
                         kind: CaptureKind::Hotkey
                     }
                 ) && self.capture.is_intentional()
-                    && !crate::dictation::screen_vocabulary::awaiting_read()
-                    && let Some(engine) = &self.engine
                 {
-                    self.capture.begin_stream(engine);
+                    crate::cohere_metal::warm::hold_started();
+                    if !crate::dictation::screen_vocabulary::awaiting_read()
+                        && let Some(engine) = &self.engine
+                    {
+                        self.capture.begin_stream(engine);
+                    }
                 }
                 if self.first_audio.arrived(&samples, Instant::now())
                     && matches!(self.slot, CaptureSlot::Recording { .. })
@@ -1486,16 +1491,6 @@ impl Owner {
         self.discontinuity_at = Some(Instant::now());
         self.input.request_silence_recovery();
         self.state.recovering.store(true, Ordering::Release);
-    }
-
-    fn close_input(&mut self) {
-        self.input.close();
-        self.stream_opened_at = None;
-        self.last_captured_through = None;
-        self.next_recognition_generation();
-        self.state.captured_through.store(0, Ordering::Release);
-        self.state.recovering.store(false, Ordering::Release);
-        self.note_open();
     }
 }
 

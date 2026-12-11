@@ -66,7 +66,10 @@ impl Tour {
 
 pub(super) fn progress(ui: &Ui) -> (bool, ModelProgress) {
     let ready = ui.picker.selected_ready(&ui.settings);
-    let selected = crate::transcription::models::validate(&ui.settings.transcription).ok();
+    let selected = crate::transcription::models::validate(
+        &crate::transcription::custom_models::download_target(&ui.settings.transcription),
+    )
+    .ok();
     let transcription = ui.view.as_ref().map(|view| &view.transcription);
     let downloading = selected.and_then(|model| {
         (transcription.and_then(|t| t.preparing) == Some(model.id)).then(|| {
@@ -175,11 +178,9 @@ fn apply(ui: &mut Ui, effect: Effect) {
     match effect {
         Effect::DownloadModel => {
             // The model onboarding's choice picked, else the recommended one.
-            let selection = ui
-                .found
-                .choice
-                .take()
-                .unwrap_or_else(|| ui.settings.transcription.clone());
+            let selection = ui.found.choice.take().unwrap_or_else(|| {
+                crate::transcription::custom_models::download_target(&ui.settings.transcription)
+            });
             match crate::transcription::models::validate(&selection) {
                 Ok(_) => ui.send(Request::ChooseModel {
                     model: selection.model,

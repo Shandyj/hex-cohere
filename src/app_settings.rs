@@ -579,12 +579,13 @@ impl KeyboardModelChoice {
         };
         // An import stays mapped while it is missing or off, like the
         // saved selection; switching to it then runs the default model.
-        if self.model.is_labs_gated() {
+        if self.model.keeps_saved_when_unavailable() {
             return crate::transcription::models::validate_saved(&selection);
         }
         let model = crate::transcription::models::validate(&selection)?;
         match model.runtime {
-            crate::transcription::models::ModelRuntime::Gguf(_) => Ok(()),
+            crate::transcription::models::ModelRuntime::Gguf(_)
+            | crate::transcription::models::ModelRuntime::CohereMetal => Ok(()),
             crate::transcription::models::ModelRuntime::AppleSpeech => {
                 Err(eyre!("{} can't be switched to by input source", model.name))
             }
@@ -1133,7 +1134,7 @@ impl AppSettings {
     }
 
     fn migrate_disabled_transcription_model(&mut self) {
-        if self.transcription.model.is_labs_gated()
+        if self.transcription.model.keeps_saved_when_unavailable()
             || crate::transcription::models::definition(self.transcription.model).available()
         {
             return;
@@ -3110,6 +3111,23 @@ mod tests {
 
         settings.migrate_disabled_transcription_model();
         assert_eq!(settings.transcription, TranscriptionSelection::default());
+    }
+
+    #[test]
+    fn saved_cohere_metal_selection_is_kept_across_disabled_model_migration() {
+        let mut settings: AppSettings = serde_json::from_str(
+            r#"{"transcription":{"model":"cohere_transcribe_2_nano_metal","language":"fr"}}"#,
+        )
+        .unwrap();
+
+        settings.migrate_disabled_transcription_model();
+        assert_eq!(
+            settings.transcription,
+            TranscriptionSelection {
+                model: TranscriptionModelId::CohereTranscribe2NanoMetal,
+                language: "fr".into(),
+            }
+        );
     }
 
     #[test]

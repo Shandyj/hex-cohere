@@ -86,6 +86,10 @@ fn hold(reason: Reason, held: bool) {
         released = released(),
         "dictation availability changed"
     );
+    #[cfg(target_os = "macos")]
+    if reason == Reason::SystemAsleep && !held {
+        crate::cohere_metal::warm::system_woke();
+    }
     super::airpods_stereo::poke();
 }
 

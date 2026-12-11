@@ -219,6 +219,14 @@ fn prepare_selection(
                     &model, canceled, progress, stage,
                 )?;
             }
+        } else if matches!(
+            model.runtime,
+            crate::transcription::models::ModelRuntime::CohereMetal
+        ) && !installed_only
+        {
+            crate::transcription::models::download_with_stage_progress(
+                &model, canceled, progress, stage,
+            )?;
         }
         check_canceled()?;
         ModelPreparationStage::Loading.store(stage);

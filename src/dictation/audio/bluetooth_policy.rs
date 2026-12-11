@@ -243,6 +243,8 @@ impl super::Owner {
         reply: SyncSender<Finish>,
     ) {
         crate::audio::airpods_stereo::note_dictation_activity();
+        // fork: stop keep-warm at release so a pass in flight ends during the tail.
+        crate::cohere_metal::warm::hold_ended();
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
         let bluetooth = self.teardowns_bluetooth();
@@ -389,6 +391,22 @@ impl super::Owner {
             }
         }
         self.note_open();
+    }
+
+    pub(super) fn close_input(&mut self) {
+        self.input.close();
+        self.stream_opened_at = None;
+        self.last_captured_through = None;
+        self.next_recognition_generation();
+        self.state.captured_through.store(0, Ordering::Release);
+        self.state.recovering.store(false, Ordering::Release);
+        self.note_open();
+    }
+}
+
+impl Drop for super::Owner {
+    fn drop(&mut self) {
+        crate::cohere_metal::warm::hold_ended();
     }
 }
 

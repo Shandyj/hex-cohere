@@ -1,0 +1,262 @@
+import Foundation
+import Metal
+
+private struct BridgeError: LocalizedError {
+    let message: String
+
+    init(_ message: String) {
+        self.message = message
+    }
+
+    var errorDescription: String? { message }
+}
+
+private func describeError(_ error: Error) -> String {
+    if let localized = error as? LocalizedError,
+       let description = localized.errorDescription,
+       !description.isEmpty
+    {
+        return description
+    }
+    let fallback = error.localizedDescription
+    return fallback.isEmpty ? String(describing: error) : fallback
+}
+
+private func writeError(
+    _ error: Error,
+    to destination: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) {
+    destination?.pointee = strdup(describeError(error))
+}
+
+private func writeMessage(
+    _ message: String,
+    to destination: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) {
+    destination?.pointee = strdup(message)
+}
+
+private final class CohereBridgeState {
+    private let lock = NSLock()
+    private weak var currentEngine: Engine?
+    private var keepWarmInFlight = false
+    private var loggedKeepWarmError = false
+
+    func setCurrent(_ engine: Engine) {
+        lock.withLock {
+            currentEngine = engine
+        }
+    }
+
+    func clearCurrentIfMatches(_ engine: Engine) {
+        lock.withLock {
+            if currentEngine === engine {
+                currentEngine = nil
+            }
+        }
+    }
+
+    func tryBeginKeepWarm() -> Bool {
+        lock.withLock {
+            guard currentEngine != nil, !keepWarmInFlight else {
+                return false
+            }
+            keepWarmInFlight = true
+            return true
+        }
+    }
+
+    func finishKeepWarm() {
+        lock.withLock {
+            keepWarmInFlight = false
+        }
+    }
+
+    func currentEngineForKeepWarm() -> Engine? {
+        lock.withLock {
+            currentEngine
+        }
+    }
+
+    func shouldLogKeepWarmError() -> Bool {
+        lock.withLock {
+            if loggedKeepWarmError {
+                return false
+            }
+            loggedKeepWarmError = true
+            return true
+        }
+    }
+}
+
+private let cohereQueue = DispatchQueue(label: "anomaly.hex.cohere-metal", qos: .userInteractive)
+private let cohereState = CohereBridgeState()
+
+private struct SupportCheck {
+    let supported: Bool
+    let reason: String?
+}
+
+private let cachedSupport: SupportCheck = {
+    if ProcessInfo.processInfo.environment["HEX_COHERE_METAL_UNSUPPORTED"] == "1" {
+        return SupportCheck(
+            supported: false,
+            reason: "Turned off by HEX_COHERE_METAL_UNSUPPORTED"
+        )
+    }
+    guard #available(macOS 26, *) else {
+        return SupportCheck(
+            supported: false,
+            reason: "Needs macOS 26 or later"
+        )
+    }
+    guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.apple9) else {
+        return SupportCheck(
+            supported: false,
+            reason: "Needs an Apple M3 or newer GPU"
+        )
+    }
+    guard CohereMetalKernels.folderURL != nil else {
+        return SupportCheck(
+            supported: false,
+            reason: "Metal kernels are missing from the app"
+        )
+    }
+    return SupportCheck(supported: true, reason: nil)
+}()
+
+@_cdecl("hex_cohere_metal_supported")
+public func hexCohereMetalSupported(
+    _ reason: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
+    reason?.pointee = nil
+    if cachedSupport.supported {
+        return 1
+    }
+    if let message = cachedSupport.reason {
+        writeMessage(message, to: reason)
+    }
+    return 0
+}
+
+@_cdecl("hex_cohere_metal_load")
+public func hexCohereMetalLoad(
+    _ folderUtf8: UnsafePointer<CChar>?,
+    _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutableRawPointer? {
+    errorOutput?.pointee = nil
+    guard let folderUtf8 else {
+        writeError(BridgeError("Model folder path is NULL"), to: errorOutput)
+        return nil
+    }
+    let folderPath = String(cString: folderUtf8)
+    guard !folderPath.isEmpty else {
+        writeError(BridgeError("Model folder path is empty"), to: errorOutput)
+        return nil
+    }
+    let folderURL = URL(fileURLWithPath: folderPath, isDirectory: true)
+    return cohereQueue.sync {
+        autoreleasepool {
+            do {
+                let engine = try Engine(folder: folderURL, decoderPrecision: .int4)
+                try engine.keepWarm()
+                let handle = Unmanaged.passRetained(engine).toOpaque()
+                cohereState.setCurrent(engine)
+                return handle
+            } catch {
+                writeError(error, to: errorOutput)
+                return nil
+            }
+        }
+    }
+}
+
+@_cdecl("hex_cohere_metal_transcribe")
+public func hexCohereMetalTranscribe(
+    _ engineHandle: UnsafeMutableRawPointer?,
+    _ samples: UnsafePointer<Float>?,
+    _ count: UInt,
+    _ language: UnsafePointer<CChar>?,
+    _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
+    errorOutput?.pointee = nil
+    guard let engineHandle else {
+        writeError(BridgeError("Cohere Metal engine handle is NULL"), to: errorOutput)
+        return nil
+    }
+    guard let sampleCount = Int(exactly: count) else {
+        writeError(BridgeError("Sample count exceeds maximum supported length"), to: errorOutput)
+        return nil
+    }
+    let audio: [Float]
+    if sampleCount == 0 {
+        audio = []
+    } else {
+        guard let samples else {
+            writeError(BridgeError("Audio samples pointer is NULL"), to: errorOutput)
+            return nil
+        }
+        audio = Array(UnsafeBufferPointer(start: samples, count: sampleCount))
+    }
+
+    let lang: String
+    if let language {
+        let raw = String(cString: language).trimmingCharacters(in: .whitespacesAndNewlines)
+        lang = raw.isEmpty ? "en" : raw
+    } else {
+        lang = "en"
+    }
+
+    return cohereQueue.sync {
+        autoreleasepool {
+            let engine = Unmanaged<Engine>.fromOpaque(engineHandle).takeUnretainedValue()
+            do {
+                let (text, _) = try engine.transcribe(audio, mode: .clean, language: lang)
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return strdup(trimmed)
+            } catch {
+                writeError(error, to: errorOutput)
+                return nil
+            }
+        }
+    }
+}
+
+@_cdecl("hex_cohere_metal_keep_warm_async")
+public func hexCohereMetalKeepWarmAsync() -> Int32 {
+    guard cohereState.tryBeginKeepWarm() else {
+        return 0
+    }
+    cohereQueue.async {
+        defer { cohereState.finishKeepWarm() }
+        autoreleasepool {
+            guard let engine = cohereState.currentEngineForKeepWarm() else {
+                return
+            }
+            do {
+                try engine.keepWarm()
+            } catch {
+                if cohereState.shouldLogKeepWarmError() {
+                    fputs("[hex-cohere-metal] keepWarm failed: \(describeError(error))\n", stderr)
+                }
+            }
+        }
+    }
+    return 1
+}
+
+@_cdecl("hex_cohere_metal_release")
+public func hexCohereMetalRelease(_ engineHandle: UnsafeMutableRawPointer?) {
+    guard let engineHandle else { return }
+    cohereQueue.sync {
+        autoreleasepool {
+            let engine = Unmanaged<Engine>.fromOpaque(engineHandle).takeRetainedValue()
+            cohereState.clearCurrentIfMatches(engine)
+        }
+    }
+}
+
+@_cdecl("hex_cohere_metal_free_string")
+public func hexCohereMetalFreeString(_ string: UnsafeMutablePointer<CChar>?) {
+    free(string)
+}
