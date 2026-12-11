@@ -21,6 +21,25 @@ in **Hex Test.app**. It is independent of the official Hex update service.
   go disables pause-based chunks across models. Long audio still respects the
   35-second limit per Cohere chunk.
 
+## English dictation
+
+All models automatically use [UK formatting](src/dictation/processor/uk_style.rs)
+for English speech, including English identified by Detect. The rule runs after
+dictation style and before personal transformations. It also works with
+**Clean up what I say** off. Verbatim, unprocessed dictation, typed input and
+speech in other or unidentified languages skip the automatic rule.
+
+The formatter writes amounts such as **£12.50** and **50p**, dates such as
+**the 21st of June**, and spellings such as **cancelled** and **travelling**.
+It removes quotes around short capitalised names. It leaves phrases like
+**5 pounds of flour** and **on the second floor** alone. No config file is
+required. For speech, the built-in rule replaces any old `uk-style` script
+step without changing saved settings.
+
+When schema 3 cleanup is enabled, the Swift cohere-metal model also uses
+the [Parakeet cleanup profile](src/dictation/cleanup/v2/live.rs). Other
+models keep their usual cleanup profiles.
+
 ## Local build
 
 Use Xcode with the Metal toolchain and Rust 1.100.1.

@@ -661,9 +661,7 @@ impl TranscriptionEngine {
         })
     }
 
-    /// Opens a background pause-chunk encoder when a GGUF model is held (or
-    /// parked). Sends zero commands until a long dictation crosses a natural
-    /// pause, so short dictations take the single-clip path untouched.
+    /// Start work on a held or parked model only when a long dictation reaches a pause.
     pub fn begin_pause_chunks(&self) -> Option<PauseChunks> {
         if crate::labs::whole_dictation() {
             return None; // fork: Labs › Transcribe in one go

@@ -15,6 +15,7 @@ use crate::dictation::vocabulary::VocabularyEntry;
 mod generation;
 mod processed;
 mod short_rewrite;
+mod uk_style;
 mod voice_prompt;
 
 pub use self::processed::{Processed, ProcessingObservation};
@@ -630,7 +631,25 @@ impl Profiles {
                 .map(|entry| entry.term)
                 .collect()
             });
-        let tech_terms = tech_terms.as_deref();
+        let finish = |processed, output_style| {
+            let output = with_style(
+                processed,
+                output_style,
+                is_dictation,
+                language,
+                tech_terms.as_deref(),
+            );
+            if cancelled.load(Ordering::Acquire) {
+                return output;
+            }
+            uk_style::finish(
+                output,
+                source,
+                language,
+                context.heard_language.as_deref(),
+                style,
+            )
+        };
         // A transcript of numbers alone has nothing to rewrite; a model only
         // turns it into digits and re-punctuates it (#949). The neutral pass
         // and Labs › Clean up with Apple Intelligence skip those too.
@@ -646,7 +665,7 @@ impl Profiles {
             source,
             &profile.transformations,
         ) {
-            return with_style(processed, style, is_dictation, language, tech_terms);
+            return finish(processed, style);
         }
         // Labs › Rewrite by voice: heard speech may carry a spoken instruction
         // that replaces the mode's rewrite with one request of its own.
@@ -655,12 +674,9 @@ impl Profiles {
             && let Some(instruction) =
                 crate::dictation::voice_prompt::instruction(&corrected, phrase)
         {
-            return with_style(
+            return finish(
                 voice_prompt_processed(profile, &instruction, &corrected, context, cancelled),
                 style,
-                is_dictation,
-                language,
-                tech_terms,
             );
         }
         // Labs › Clean up what I say: the tagger takes the ums, repeats, and
@@ -706,7 +722,7 @@ impl Profiles {
             profile.prompt_rewrite,
             source,
         ) {
-            return with_style(
+            return finish(
                 Processed {
                     text: outcome.text,
                     nothing: false,
@@ -714,9 +730,6 @@ impl Profiles {
                     transformations: profile.transformations.clone(),
                 },
                 style.filter(|_| !outcome.rewritten),
-                is_dictation,
-                language,
-                tech_terms,
             );
         }
         if profile.ai_enabled && numbers_only {
@@ -756,7 +769,7 @@ impl Profiles {
             } else {
                 crate::dictation::apple_cleanup::stage(&corrected, numbers_only, cancelled)
             };
-            return with_style(
+            return finish(
                 Processed {
                     text,
                     nothing: false,
@@ -766,9 +779,6 @@ impl Profiles {
                     transformations: profile.transformations.clone(),
                 },
                 style,
-                is_dictation,
-                language,
-                tech_terms,
             );
         }
         let prompt = prompt(
@@ -805,7 +815,7 @@ impl Profiles {
                 "dictation post-processing failed; pasting the corrected transcript"
             ),
         }
-        with_style(
+        finish(
             Processed {
                 text: text.unwrap_or(corrected),
                 nothing: false,
@@ -813,9 +823,6 @@ impl Profiles {
                 transformations: profile.transformations.clone(),
             },
             style,
-            is_dictation,
-            language,
-            tech_terms,
         )
     }
 }
