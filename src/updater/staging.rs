@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 
 /// What `macos::stage` names an unpacked update's folder with, beside the
 /// installed bundle. Only this exact prefix is ever removed.
-pub const PREFIX: &str = ".Hex-update-";
+pub const PREFIX: &str = match option_env!("HEX_TEST_BUILD") {
+    Some(value) if matches!(value.as_bytes(), b"1") => ".Hex-Test-update-",
+    _ => ".Hex-update-",
+};
 
 /// An unpacked update this process could not remove.
 ///

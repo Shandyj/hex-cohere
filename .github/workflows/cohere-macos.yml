@@ -1,4 +1,4 @@
-name: Hex Test with Swift cohere-metal
+name: Hex-Cohere-Metal for Apple Silicon
 on:
   schedule:
     - cron: '23 * * * *'
@@ -49,6 +49,8 @@ jobs:
       METAL_SHA: ${{ needs.revisions.outputs.metal }}
     outputs:
       digest: ${{ steps.package.outputs.digest }}
+      dmg_digest: ${{ steps.package.outputs.dmg_digest }}
+      version: ${{ steps.package.outputs.version }}
       tree: ${{ steps.source.outputs.tree }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -98,6 +100,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.100.1
           HEX_TEST_BUILD: '1'
+          HEX_COHERE_BUILD: ${{ github.run_number }}
           HEX_COMMIT: ${{ needs.revisions.outputs.hex }}
           HEX_NO_AUDIO: '1'
           CARGO_BUILD_JOBS: '3'
@@ -107,6 +110,14 @@ jobs:
           bundle=$(scripts/build-app.sh)
           test "$(basename "$bundle")" = 'Hex Test.app'
           test "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" = anomaly.hex.test
+          # Keep the isolated identity and data paths. Brand only fork releases.
+          renamed="$(dirname "$bundle")/Hex-Cohere-Metal.app"
+          mv "$bundle" "$renamed"
+          bundle="$renamed"
+          for name in CFBundleName CFBundleDisplayName; do
+            plutil -replace "$name" -string Hex-Cohere-Metal "$bundle/Contents/Info.plist"
+          done
+          codesign --force --sign - --entitlements .github/release/hex.entitlements "$bundle"
           codesign --verify --deep --strict "$bundle"
           exe="$bundle/Contents/MacOS/hex"
           lipo "$exe" -verify_arch arm64
@@ -132,13 +143,25 @@ jobs:
             false) "$RUNNER_TEMP/check-metal" --check-unsupported-gpu ;;
             *) echo "Unexpected Metal capability result" >&2; exit 1 ;;
           esac
-          ditto -c -k --keepParent "$bundle" Hex-Test-arm64.zip
-          echo "digest=$(shasum -a 256 Hex-Test-arm64.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          ditto -c -k --keepParent "$bundle" Hex-Cohere-Metal-arm64.zip
+          mkdir "$RUNNER_TEMP/disk"
+          ditto "$bundle" "$RUNNER_TEMP/disk/Hex-Cohere-Metal.app"
+          ln -s /Applications "$RUNNER_TEMP/disk/Applications"
+          hdiutil create -quiet -volname 'Hex-Cohere-Metal' -srcfolder "$RUNNER_TEMP/disk" \
+            -format UDZO -fs HFS+ Hex-Cohere-Metal-arm64.dmg
+          hdiutil verify Hex-Cohere-Metal-arm64.dmg
+          version=$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")
+          [[ $version =~ ^[0-9][a-zA-Z0-9.+_-]{0,127}$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "digest=$(shasum -a 256 Hex-Cohere-Metal-arm64.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "dmg_digest=$(shasum -a 256 Hex-Cohere-Metal-arm64.dmg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-${{ github.run_attempt }}
-          path: Hex-Test-arm64.zip
+          path: |
+            Hex-Cohere-Metal-arm64.zip
+            Hex-Cohere-Metal-arm64.dmg
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
@@ -157,10 +180,11 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: dist
-      - name: Verify the archive and publish the matching source and build
+      - name: Verify both packages and prepare update metadata
         env:
-          GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ needs.build.outputs.digest }}
+          DMG_DIGEST: ${{ needs.build.outputs.dmg_digest }}
+          VERSION: ${{ needs.build.outputs.version }}
           BUILT_TREE: ${{ needs.build.outputs.tree }}
           TAG: ${{ needs.revisions.outputs.tag }}
           TREE: ${{ steps.source.outputs.tree }}
@@ -168,11 +192,41 @@ jobs:
           set -euo pipefail
           test "$TREE" = "$BUILT_TREE"
           [[ $DIGEST =~ ^[0-9a-f]{64}$ ]]
+          [[ $DMG_DIGEST =~ ^[0-9a-f]{64}$ ]]
+          [[ $VERSION =~ ^[0-9][a-zA-Z0-9.+_-]{0,127}$ ]]
+          test "$(git ls-remote origin refs/heads/cohere-dev | cut -f1)" = "$GITHUB_SHA"
           cd dist
-          test -f Hex-Test-arm64.zip && test ! -L Hex-Test-arm64.zip
-          printf '%s  Hex-Test-arm64.zip\n' "$DIGEST" > SHA256SUMS
+          for file in Hex-Cohere-Metal-arm64.zip Hex-Cohere-Metal-arm64.dmg; do
+            test -f "$file" && test ! -L "$file"
+          done
+          printf '%s  Hex-Cohere-Metal-arm64.zip\n%s  Hex-Cohere-Metal-arm64.dmg\n' "$DIGEST" "$DMG_DIGEST" > SHA256SUMS
           sha256sum -c SHA256SUMS
-          cd ..
+          jq -cn --argjson build "$GITHUB_RUN_NUMBER" --arg tag "$TAG" --arg version "$VERSION" \
+            --argjson size "$(wc -c < Hex-Cohere-Metal-arm64.zip)" --arg zip "$DIGEST" --arg dmg "$DMG_DIGEST" \
+            '{format:"anomaly.hex.test.arm64.v1",build:$build,tag:$tag,version:$version,size:$size,sha256:$zip,dmg_sha256:$dmg}' \
+            > "$RUNNER_TEMP/manifest.json"
+      - name: Sign the manifest with the dedicated Hex-Cohere-Metal key
+        env:
+          SIGNING_KEY: ${{ secrets.COHERE_UPDATE_ED25519 }}
+        run: |
+          set -euo pipefail
+          key=${SIGNING_KEY:?Missing signing key}
+          unset SIGNING_KEY
+          public=$(git show "$GITHUB_SHA:src/updater/cohere.pub")
+          [[ $public =~ ^[a-f0-9]{64}$ ]]
+          printf '302a300506032b6570032100%s' "$public" | xxd -r -p > "$RUNNER_TEMP/public.der"
+          cd "$RUNNER_TEMP"
+          printf '%s\n' "$key" | openssl pkeyutl -sign -rawin -inkey /dev/stdin -in manifest.json -out manifest.sig
+          unset key
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey public.der -in manifest.json -sigfile manifest.sig
+          { xxd -p -c 64 manifest.sig; cat manifest.json; } > "$GITHUB_WORKSPACE/dist/Hex-Cohere-Metal-arm64.update"
+      - name: Publish the signed update and matching source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.revisions.outputs.tag }}
+          TREE: ${{ steps.source.outputs.tree }}
+        run: |
+          set -euo pipefail
           test "$(git ls-remote origin refs/heads/cohere-dev | cut -f1)" = "$GITHUB_SHA"
           parents=(-p "$GITHUB_SHA")
           previous=$(git ls-remote origin refs/heads/cohere-tested | cut -f1)
@@ -184,8 +238,11 @@ jobs:
           gh auth setup-git
           git push origin "$commit:refs/heads/cohere-tested"
           cat > "$RUNNER_TEMP/notes.md" <<NOTES
-          Unofficial Hex Test for Apple Silicon. Ad-hoc signed, not notarized. Install manually.
-          Metal inference requires macOS 26+, M3 or newer and a local Nano q8/q4 export.
+          Unofficial Hex-Cohere-Metal for Apple Silicon, build $GITHUB_RUN_NUMBER. Ad-hoc signed, without Apple notarization.
+          Open the DMG and drag **Hex-Cohere-Metal.app** to Applications. macOS may block the first launch.
+          This build checks for signed ZIP updates from this fork and installs them on quit or restart.
+          Select Cohere Transcribe 2 Nano (cohere-metal, 8-bit) on macOS 26+ with M3 or newer
+          to download the pinned model from Hugging Face (approximately 486 MB).
           The runner checks packaging and unsupported-device behaviour. GPU inference is not tested here.
 
           - [Hex dev](https://github.com/anomalyco/hex/commit/$HEX_SHA)
@@ -193,7 +250,7 @@ jobs:
           - [Fork source](https://github.com/$GITHUB_REPOSITORY/commit/$commit)
           - [Build log](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           NOTES
-          gh release create "$TAG" dist/Hex-Test-arm64.zip dist/SHA256SUMS \
+          gh release create "$TAG" dist/Hex-Cohere-Metal-arm64.{zip,dmg,update} dist/SHA256SUMS \
             -R "$GITHUB_REPOSITORY" --target "$commit" --latest \
-            --title "Hex Test · Hex ${HEX_SHA:0:8} · Swift ${METAL_SHA:0:8}" \
+            --title "Hex-Cohere-Metal · Hex ${HEX_SHA:0:8} · Swift ${METAL_SHA:0:8}" \
             --notes-file "$RUNNER_TEMP/notes.md"

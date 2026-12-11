@@ -1,4 +1,4 @@
-> **Unofficial Apple Silicon fork** · [Swift cohere-metal setup](FORK.md) · [Latest Hex Test build](https://github.com/Shandyj/hex-cohere/releases/latest) · [Build status](https://github.com/Shandyj/hex-cohere/actions/workflows/cohere-macos.yml)
+> **Unofficial Apple Silicon fork** · [Swift cohere-metal setup](FORK.md) · [Latest Hex-Cohere-Metal build](https://github.com/Shandyj/hex-cohere/releases/latest) · [Build status](https://github.com/Shandyj/hex-cohere/actions/workflows/cohere-macos.yml)
 >
 > This fork tracks Hex dev. Downloads in the original project documentation below refer to official Hex.
 

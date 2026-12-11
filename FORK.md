@@ -1,22 +1,29 @@
-# Hex with Swift cohere-metal
+# Hex-Cohere-Metal
 
 This unofficial Apple Silicon build follows [Hex dev](https://github.com/anomalyco/hex/tree/dev)
 and [cohere-metal main](https://github.com/BradleyFarquharson/cohere-metal).
 It compiles the upstream Swift engine and embeds the matching Metal kernels
-in **Hex Test.app**. It is independent of the official Hex update service.
+in **Hex-Cohere-Metal.app**. It uses an independent update feed.
 
 ## Try it
 
-- Use an Apple M3 or newer with macOS 26 or later for Metal inference.
-  On unsupported machines the Metal model is hidden and a saved selection
-  falls back to the GGUF Nano runtime.
-- Supply a local Nano q8 encoder / q4 decoder export in
-  `~/.cache/cohere-metal/nano-q8q4`. The model manager imports it when you
-  choose **Cohere Transcribe 2 Nano (cohere-metal, 8-bit)**. The four files
-  are verified against the checksums in [bundle.rs](src/cohere_metal/bundle.rs).
-  Neither the weights nor any recordings are included in this repository.
-- Hex Test uses its own bundle ID (`anomaly.hex.test`), settings, history,
-  config and model directories. It does not install a CLI symlink.
+- Download **Hex-Cohere-Metal-arm64.dmg** from the
+  [latest release](https://github.com/Shandyj/hex-cohere/releases/latest).
+  Drag **Hex-Cohere-Metal.app** to Applications and open it from there.
+  The ZIP contains the same app. The app is ad-hoc signed without Apple
+  notarization, so macOS may block it.
+- Moving from Hex Test? Quit it first and install the new app manually once.
+  Both use `anomaly.hex.test` and the same Hex Test settings, history and
+  models. Run only one at a time. The official **Hex.app** stays separate.
+- Choose **Cohere Transcribe 2 Nano (cohere-metal, 8-bit)** on macOS 26 or
+  later with an Apple M3 or newer. Hex downloads the [pinned Nano export](https://huggingface.co/Xylene33/cohere-transcribe-2.0-nano-metal-q8q4/tree/606b4964f50c1a5682b8f0e3280401228a08e19d)
+  on demand (about 486 MB). This community export of [Cohere's Apache 2.0 model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+  uses a q8 encoder and q4 decoder. The [installer](src/cohere_metal/bundle.rs)
+  checks all four sizes and SHA-256 hashes. The existing local export at
+  `~/.cache/cohere-metal/nano-q8q4` still works and takes priority.
+- Unsupported machines hide Metal and fall back to GGUF Nano for a saved
+  Metal selection. No model conversion, Python or compiler is needed to
+  install a release. Hex-Cohere-Metal does not install a CLI symlink.
 - The engine stays warm during speech. Labs → Dictation → Transcribe in one
   go disables pause-based chunks across models. Long audio still respects the
   35-second limit per Cohere chunk.
@@ -50,7 +57,7 @@ export RUSTUP_TOOLCHAIN=1.100.1
 HEX_TEST_BUILD=1 HEX_LOCAL_BUILD=1 scripts/build-app.sh
 ```
 
-The result is `target/app/Hex Test.app`. The app uses the Swift implementation
+Local builds remain `target/app/Hex Test.app` with updates disabled. The app uses the Swift implementation
 through a small C interface. Rust owns the Hex runtime and model selection.
 The upstream Swift source is a pinned submodule. Updating it requires
 rebuilding both the Swift bridge and its bundled resources.
@@ -71,11 +78,22 @@ files. The `cohere-tested` branch records source snapshots after successful
 build checks. Conflicts or build failures leave the previous release available.
 Each [release](https://github.com/Shandyj/hex-cohere/releases) links its inputs.
 
-Download **Hex-Test-arm64.zip** and **SHA256SUMS** from the same release.
-Run `shasum -a 256 -c SHA256SUMS` in the download directory before extracting.
-The download is ad-hoc signed and has no Apple notarization. macOS may block
-it. Updates are manual. Quit Hex Test and replace only **Hex Test.app**.
-Keep your previous copy for rollback. Do not replace the official **Hex.app**.
+## Updating the app
+
+Numbered builds check this fork on startup and hourly. The refresh button
+checks immediately. The app verifies the Ed25519 signature on
+`Hex-Cohere-Metal-arm64.update` against the [public key](src/updater/cohere.pub),
+accepts only newer build numbers, then checks the ZIP size, SHA-256, bundle
+identity, version and code signature. **Restart to update** applies it,
+or quit to install for the next launch. Read-only or renamed copies get a
+download link instead. Keep the previous download in case you need to roll back.
+
+The build job has no signing key. A separate publisher checks both downloads
+and uses the repository secret `COHERE_UPDATE_ED25519` only to sign the
+manifest. `SHA256SUMS` lists both downloads. The feed signature authenticates
+updates after the first install and is independent of Apple's notarization.
+Local builds and ordinary test builds never use this feed. Set
+`HEX_DISABLE_UPDATES=1` at launch to disable it.
 
 The hosted runner checks the bundle identity, signature, architecture, kernels
 and unsupported-device fallback. It cannot verify M3+ inference. Run the

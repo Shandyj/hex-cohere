@@ -15,10 +15,15 @@ const BUNDLE_DIR_NAME: &str = "cohere-metal-nano-q8q4";
 const LOCAL_BUNDLE_ENV: &str = "HEX_COHERE_METAL_LOCAL_BUNDLE";
 const BUNDLE_URL_ENV: &str = "HEX_COHERE_METAL_BUNDLE_URL";
 
-/// Default remote base URL for the Nano 8-bit bundle. Hosting is still an open
-/// decision; set `HEX_COHERE_METAL_BUNDLE_URL` to override until a host is
-/// chosen.
-const BUNDLE_BASE_URL: Option<&str> = None;
+// Pin both the export and the four file digests. No Python or model conversion
+// is needed on a fresh install.
+const BUNDLE_BASE_URL: Option<&str> = Some(
+    "https://huggingface.co/Xylene33/cohere-transcribe-2.0-nano-metal-q8q4/resolve/606b4964f50c1a5682b8f0e3280401228a08e19d",
+);
+// The hosted index records source revision 5c711e6 instead of bb5db01.
+// All other bytes, including the weights, match the original local export.
+const HOSTED_INDEX_SHA256: &str =
+    "de8e0889760a76b8f28f29ce78341ef1bde7f123b2ca338f1ef4935d7de87bb3";
 
 struct BundleFile {
     name: &'static str,
@@ -379,7 +384,8 @@ fn verify_file(path: &Path, file: &BundleFile, canceled: &AtomicBool) -> Result<
             file.bytes
         );
     }
-    if models::sha256_hex(path, Some(canceled))? != file.sha256 {
+    let actual = models::sha256_hex(path, Some(canceled))?;
+    if actual != file.sha256 && !(file.name == "index.json" && actual == HOSTED_INDEX_SHA256) {
         bail!("checksum mismatch for {}", file.name);
     }
     Ok(())
@@ -748,6 +754,38 @@ mod tests {
         assert!(is_installed_at(&bundle.files, &dest));
         assert!(!partial.exists());
         assert_eq!(downloaded.load(Ordering::Relaxed), bundle.total_bytes());
+    }
+
+    #[test]
+    fn fresh_install_uses_a_pinned_nano_export() {
+        let source = resolve_source_from(None, None, None, BUNDLE_BASE_URL).unwrap();
+        let Source::Remote(url) = source else {
+            panic!("expected a remote export");
+        };
+        assert!(url.starts_with("https://huggingface.co/"));
+        let revision = url.split_once("/resolve/").unwrap().1;
+        assert_eq!(revision.len(), 40);
+        assert!(revision.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    #[ignore = "downloads and checks the full Nano export in a temporary directory"]
+    fn hosted_nano_download() {
+        let scratch = Scratch::new("hosted");
+        let source = resolve_source_from(None, None, None, BUNDLE_BASE_URL).unwrap();
+        let dest = scratch.path().join("nano");
+        let bytes = AtomicU64::new(0);
+        install_into(
+            FILES,
+            &source,
+            &dest,
+            &AtomicBool::new(false),
+            &bytes,
+            &AtomicU8::new(ModelPreparationStage::Downloading as u8),
+        )
+        .unwrap();
+        assert!(is_installed_at(FILES, &dest));
+        assert_eq!(bytes.load(Ordering::Relaxed), TOTAL_BYTES);
     }
 
     #[test]

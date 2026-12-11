@@ -21,7 +21,9 @@ pub fn is_macos_test_build() -> bool {
 /// The name menus show, so a test build running beside Hex reads as itself.
 #[cfg(target_os = "macos")]
 pub fn app_name() -> &'static str {
-    if is_macos_test_build() {
+    if is_macos_test_build() && option_env!("HEX_COHERE_BUILD").is_some() {
+        "Hex-Cohere-Metal"
+    } else if is_macos_test_build() {
         "Hex Test"
     } else {
         "Hex"

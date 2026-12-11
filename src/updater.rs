@@ -9,11 +9,14 @@
 //! channel's current release is not the running build (its target SHA-256,
 //! else its exact version), Hex takes it, and switching channels does so
 //! after the user confirms. Package-managed installs only learn the command to run;
-//! source builds, test builds, and installs whose administrator set
-//! `DisableUpdates` never check. Manifests are not signed: HTTPS, the
+//! source builds, ordinary test builds, and installs whose administrator set
+//! `DisableUpdates` never check. For the official service, HTTPS, the
 //! manifest's SHA-256, and (macOS, Windows) the code signature are the
 //! integrity checks.
 
+// Only numbered Hex-Cohere-Metal releases use the fork's independent signed feed.
+#[cfg(target_os = "macos")]
+mod cohere;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod legacy;
 pub(crate) mod notes;
@@ -517,7 +520,10 @@ pub struct Updater {
 impl Updater {
     pub fn start() -> Self {
         let method = platform::method();
-        let disabled = if option_env!("HEX_TEST_BUILD") == Some("1") || updates_off_by_env() {
+        let ordinary_test = option_env!("HEX_TEST_BUILD") == Some("1");
+        #[cfg(target_os = "macos")]
+        let ordinary_test = ordinary_test && cohere::running_build().is_none();
+        let disabled = if ordinary_test || updates_off_by_env() {
             Some(DesktopUpdateStatus::Unavailable)
         } else if crate::app_paths::is_local_build() {
             Some(DesktopUpdateStatus::SourceBuild)
@@ -840,6 +846,10 @@ fn check(
     restarting: bool,
     confirmed_switch: Option<&str>,
 ) -> Result<Phase> {
+    #[cfg(target_os = "macos")]
+    if let Some(build) = cohere::running_build() {
+        return cohere::check(shared, method, cache, staged, restarting, build);
+    }
     let updates = updates_dir()?;
     // Read each check, so a change from the window or `hex settings` applies
     // at the next one.

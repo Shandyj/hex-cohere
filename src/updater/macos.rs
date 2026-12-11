@@ -68,6 +68,13 @@ pub fn method() -> Method {
         // A bare binary from a checkout.
         return Method::Source;
     };
+    if super::cohere::running_build().is_some()
+        && bundle
+            .file_name()
+            .is_none_or(|name| name != "Hex-Cohere-Metal.app")
+    {
+        return Method::DownloadOnly;
+    }
     if replaceable(&bundle) {
         // The app carries no receipt; its build channel or `updates.channel`
         // picks another channel (`super::channel`).
@@ -167,11 +174,43 @@ pub fn stage(archive: &Path, version: &str) -> Result<Staged> {
     Ok(Staged { update, installed })
 }
 
+/// Only called after verifying the fork's Ed25519 signature and ZIP digest.
+/// An ad-hoc code signature by itself cannot authenticate the publisher.
+pub(super) fn stage_cohere(archive: &Path, version: &str, build: u64) -> Result<Staged> {
+    let installed = installed_bundle().ok_or_else(|| eyre!("missing Hex-Cohere-Metal bundle"))?;
+    if super::cohere::running_build().is_none()
+        || installed
+            .file_name()
+            .is_none_or(|name| name != "Hex-Cohere-Metal.app")
+        || !replaceable(&installed)
+    {
+        bail!("this installation cannot receive Hex-Cohere-Metal updates");
+    }
+    unpack_cohere(archive, installed, version, build)
+}
+
+fn unpack_cohere(archive: &Path, installed: PathBuf, version: &str, build: u64) -> Result<Staged> {
+    let staging = installed.with_file_name(format!("{PREFIX}{build}"));
+    unpack(archive, &staging)?;
+    let update = staging.join("Hex-Cohere-Metal.app");
+    if let Err(error) = verify_identity(
+        &update,
+        version,
+        "anomaly.hex.test",
+        r#"identifier "anomaly.hex.test""#,
+    ) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    Ok(Staged { update, installed })
+}
+
 fn unpack(archive: &Path, staging: &Path) -> Result<()> {
     if staging.exists() {
         fs::remove_dir_all(staging)?;
     }
-    fs::create_dir(staging)?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(staging)?;
     let status = Command::new("/usr/bin/ditto")
         .arg("-x")
         .arg("-k")
@@ -190,6 +229,15 @@ fn unpack(archive: &Path, staging: &Path) -> Result<()> {
 /// Checks the unpacked bundle's identity, version, and code signature
 /// against `requirement` before anything runs from it.
 fn verify_bundle(bundle: &Path, version: &str, requirement: &str) -> Result<()> {
+    verify_identity(bundle, version, BUNDLE_ID, requirement)
+}
+
+fn verify_identity(
+    bundle: &Path,
+    version: &str,
+    identifier: &str,
+    requirement: &str,
+) -> Result<()> {
     let plist = bundle.join("Contents/Info.plist");
     let value = |key: &str| -> Result<String> {
         let output = Command::new("/usr/libexec/PlistBuddy")
@@ -203,8 +251,8 @@ fn verify_bundle(bundle: &Path, version: &str, requirement: &str) -> Result<()> 
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
-    if value("CFBundleIdentifier")? != BUNDLE_ID {
-        bail!("the update is not {BUNDLE_ID}");
+    if value("CFBundleIdentifier")? != identifier {
+        bail!("the update is not {identifier}");
     }
     if value("CFBundleShortVersionString")? != version {
         bail!("the update is not version {version}");
@@ -218,7 +266,7 @@ fn verify_bundle(bundle: &Path, version: &str, requirement: &str) -> Result<()> 
         .wrap_err("could not run codesign")?;
     if !output.status.success() {
         bail!(
-            "the update's code signature is not Anomaly's notarized Developer ID: {}",
+            "the update's code signature failed verification for {identifier}: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -309,6 +357,43 @@ mod tests {
             .unwrap();
         assert!(status.success());
         bundle
+    }
+
+    #[test]
+    fn cohere_zip_stages_only_a_matching_hex_test_and_swaps_in_place() {
+        let root = temporary("cohere-zip");
+        let installed = root.join("Hex-Cohere-Metal.app");
+        fs::create_dir(&installed).unwrap();
+        fs::write(installed.join("old"), b"previous").unwrap();
+        let source = root.join("source");
+        let new_app = source.join("Hex-Cohere-Metal.app");
+        let archive = root.join("release.zip");
+        for identifier in [BUNDLE_ID, "anomaly.hex.test"] {
+            fs::rename(bundle(&source, identifier, "3.8.1"), &new_app).unwrap();
+            assert!(
+                Command::new("/usr/bin/ditto")
+                    .args(["-c", "-k", "--keepParent"])
+                    .arg(&new_app)
+                    .arg(&archive)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            fs::remove_dir_all(&new_app).unwrap();
+            assert!(unpack_cohere(&archive, installed.clone(), "0.0.1", 2).is_err());
+            let staged = unpack_cohere(&archive, installed.clone(), "3.8.1", 2);
+            assert!(installed.join("old").exists());
+            if identifier == BUNDLE_ID {
+                assert!(staged.is_err());
+            } else {
+                let staged = staged.unwrap();
+                swap(&staged).unwrap();
+                assert!(installed.join("Contents/MacOS/hex").exists());
+                assert!(staged.update.join("old").exists());
+            }
+            fs::remove_file(&archive).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
