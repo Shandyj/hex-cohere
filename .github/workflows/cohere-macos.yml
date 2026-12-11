@@ -115,11 +115,16 @@ jobs:
             cmp "native/cohere_metal/cohere-metal/Sources/CohereMetal/$kernel.metal" \
               "$bundle/Contents/Resources/CohereMetalKernels/$kernel.metal"
           done
-          export HEX_APPLICATION_SUPPORT_DIR="$RUNNER_TEMP/hex-data"
-          mkdir -p "$HEX_APPLICATION_SUPPORT_DIR"
-          HEX_COHERE_METAL_UNSUPPORTED=1 "$exe" model list --json > "$RUNNER_TEMP/models.json"
-          jq -e '(.models | map(.id)) as $m | ($m | index("cohere_transcribe_2_nano") != null)
-            and ($m | index("cohere_transcribe_2_nano_metal") == null)' "$RUNNER_TEMP/models.json"
+          # The CLI's model list requires a running GUI. Exercise the exact
+          # Swift object from this build headlessly, outside its resources.
+          obj=$(find target/release/build -name cohere_metal.o -type f)
+          test -f "$obj"
+          xcrun clang -Wall -Wextra -Werror -O2 -mmacosx-version-min=15.0 -c \
+            native/cohere_metal/smoke.c -o "$RUNNER_TEMP/smoke.o"
+          xcrun swiftc -target arm64-apple-macosx15.0 "$RUNNER_TEMP/smoke.o" "$obj" \
+            -o "$RUNNER_TEMP/check-metal"
+          HEX_COHERE_METAL_UNSUPPORTED=1 "$RUNNER_TEMP/check-metal" --check-unsupported
+          "$RUNNER_TEMP/check-metal" --check-missing-kernels "$RUNNER_TEMP"
           ditto -c -k --keepParent "$bundle" Hex-Test-arm64.zip
           echo "digest=$(shasum -a 256 Hex-Test-arm64.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: upload
