@@ -136,16 +136,15 @@ static int load_wav_16k_mono_f32(const char *path, WavAudio *out) {
     return 0;
 }
 
-static int run_check_unsupported(void) {
+static int run_check_unsupported(const char *expected_reason) {
     char *reason = NULL;
     int32_t supported = hex_cohere_metal_supported(&reason);
     printf("unsupported check: supported=%d reason=%s\n", supported,
            reason ? reason : "(null)");
-    int ok = (supported == 0 && reason != NULL &&
-              strcmp(reason, "Turned off by HEX_COHERE_METAL_UNSUPPORTED") == 0);
+    int ok = (supported == 0 && reason != NULL && strcmp(reason, expected_reason) == 0);
     hex_cohere_metal_free_string(reason);
     if (!ok) {
-        fprintf(stderr, "FAIL: unexpected result for HEX_COHERE_METAL_UNSUPPORTED=1\n");
+        fprintf(stderr, "FAIL: expected unsupported reason '%s'\n", expected_reason);
         return 1;
     }
     return 0;
@@ -213,7 +212,10 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     if (argc == 2 && strcmp(argv[1], "--check-unsupported") == 0) {
-        return run_check_unsupported();
+        return run_check_unsupported("Turned off by HEX_COHERE_METAL_UNSUPPORTED");
+    }
+    if (argc == 2 && strcmp(argv[1], "--check-unsupported-gpu") == 0) {
+        return run_check_unsupported("Needs an Apple M3 or newer GPU");
     }
     if (argc == 3 && strcmp(argv[1], "--check-missing-kernels") == 0) {
         return run_check_missing_kernels(argv[2]);
@@ -223,8 +225,9 @@ int main(int argc, char **argv) {
                 "Usage:\n"
                 "  %s <model_dir> <short.wav> <long.wav>\n"
                 "  %s --check-unsupported\n"
+                "  %s --check-unsupported-gpu\n"
                 "  %s --check-missing-kernels <model_dir>\n",
-                argv[0], argv[0], argv[0]);
+                argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
 

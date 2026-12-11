@@ -124,7 +124,14 @@ jobs:
           xcrun swiftc -target arm64-apple-macosx15.0 "$RUNNER_TEMP/smoke.o" "$obj" \
             -o "$RUNNER_TEMP/check-metal"
           HEX_COHERE_METAL_UNSUPPORTED=1 "$RUNNER_TEMP/check-metal" --check-unsupported
-          "$RUNNER_TEMP/check-metal" --check-missing-kernels "$RUNNER_TEMP"
+          # The bridge checks GPU support before looking for bundled kernels.
+          # Independently determine which error the unpackaged probe must return.
+          gpu=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) == true)')
+          case "$gpu" in
+            true) "$RUNNER_TEMP/check-metal" --check-missing-kernels "$RUNNER_TEMP" ;;
+            false) "$RUNNER_TEMP/check-metal" --check-unsupported-gpu ;;
+            *) echo "Unexpected Metal capability result" >&2; exit 1 ;;
+          esac
           ditto -c -k --keepParent "$bundle" Hex-Test-arm64.zip
           echo "digest=$(shasum -a 256 Hex-Test-arm64.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: upload
