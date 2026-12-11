@@ -37,3 +37,30 @@ The upstream Swift source is a pinned submodule. Updating it requires
 rebuilding both the Swift bridge and its bundled resources.
 
 See [the original Hex documentation](docs/README.md) for general features.
+
+## Development builds
+
+[GitHub Actions](https://github.com/Shandyj/hex-cohere/actions/workflows/cohere-macos.yml)
+checks both upstream branches hourly at minute 23 UTC. Use **Run workflow**
+on `cohere-dev` for an immediate check. GitHub can delay scheduled jobs.
+Unchanged revisions with a published release skip the Mac build.
+
+The default branch `cohere-dev` holds the integration and trusted workflow.
+Each candidate merges upstream Hex into that integration and updates the Swift
+submodule to a specific commit. The workflow keeps the fork's own workflow
+files. The `cohere-tested` branch records source snapshots after successful
+build checks. Conflicts or build failures leave the previous release available.
+Each [release](https://github.com/Shandyj/hex-cohere/releases) links its inputs.
+
+Download **Hex-Test-arm64.zip** and **SHA256SUMS** from the same release.
+Run `shasum -a 256 -c SHA256SUMS` in the download directory before extracting.
+The download is ad-hoc signed and has no Apple notarization. macOS may block
+it. Updates are manual. Quit Hex Test and replace only **Hex Test.app**.
+Keep your previous copy for rollback. Do not replace the official **Hex.app**.
+
+The hosted runner checks the bundle identity, signature, architecture, kernels
+and unsupported-device fallback. It cannot verify M3+ inference. Run the
+[smoke harness](native/cohere_metal/smoke.sh) with local synthetic fixtures
+on supported hardware to test transcription. GitHub may disable schedules
+on inactive public repositories after 60 days. Re-enable the workflow in
+Actions if that happens.

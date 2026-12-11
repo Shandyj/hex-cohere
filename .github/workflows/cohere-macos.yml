@@ -1,0 +1,187 @@
+name: Hex Test with Swift cohere-metal
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cohere-macos
+  cancel-in-progress: false
+
+jobs:
+  revisions:
+    if: github.repository == 'Shandyj/hex-cohere' && github.ref == 'refs/heads/cohere-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      hex: ${{ steps.refs.outputs.hex }}
+      metal: ${{ steps.refs.outputs.metal }}
+      tag: ${{ steps.refs.outputs.tag }}
+      build: ${{ steps.refs.outputs.build }}
+    steps:
+      - id: refs
+        name: Compare both upstream heads with published builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          hex=$(git ls-remote --exit-code https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
+          metal=$(git ls-remote --exit-code https://github.com/BradleyFarquharson/cohere-metal.git refs/heads/main | cut -f1)
+          [[ $hex =~ ^[0-9a-f]{40}$ && $metal =~ ^[0-9a-f]{40}$ ]]
+          tag="cohere-${hex:0:12}-${metal:0:12}-${GITHUB_SHA:0:12}"
+          build=true
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
+            build=false
+          fi
+          printf 'hex=%s\nmetal=%s\ntag=%s\nbuild=%s\n' "$hex" "$metal" "$tag" "$build" >> "$GITHUB_OUTPUT"
+          printf 'Hex %s · Swift cohere-metal %s · build required %s\n' "$hex" "$metal" "$build" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: revisions
+    if: needs.revisions.outputs.build == 'true'
+    runs-on: macos-26
+    timeout-minutes: 100
+    env: &revisions
+      HEX_SHA: ${{ needs.revisions.outputs.hex }}
+      METAL_SHA: ${{ needs.revisions.outputs.metal }}
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
+      tree: ${{ steps.source.outputs.tree }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      # Reconstruct the same tree in the publisher without checking out or
+      # running any candidate code in the job with write permission.
+      - &source
+        name: Merge pinned sources and retain the fork's own workflows
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet --no-tags origin "$GITHUB_SHA"
+          git fetch --quiet --no-tags https://github.com/anomalyco/hex.git "$HEX_SHA"
+          if ! merged=$(git merge-tree --write-tree "$GITHUB_SHA" "$HEX_SHA"); then
+            echo "$merged" >&2
+            exit 1
+          fi
+          git read-tree "$merged"
+          git restore --staged --source="$GITHUB_SHA" -- .github
+          git update-index --cacheinfo "160000,$METAL_SHA,native/cohere_metal/cohere-metal"
+          tree=$(git write-tree)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Check out the exact Swift engine
+        env:
+          TREE: ${{ steps.source.outputs.tree }}
+        run: |
+          set -euo pipefail
+          commit=$(git commit-tree "$TREE" -p "$GITHUB_SHA" -m "Build $HEX_SHA with $METAL_SHA")
+          git update-ref HEAD "$commit"
+          git checkout-index --all
+          sub=native/cohere_metal/cohere-metal
+          git init -q "$sub"
+          git -C "$sub" fetch -q --no-tags https://github.com/BradleyFarquharson/cohere-metal.git "$METAL_SHA"
+          git -C "$sub" switch --detach "$METAL_SHA"
+          test "$(git -C "$sub" rev-parse HEAD)" = "$METAL_SHA"
+      - name: Install build tools
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun --sdk macosx metal --version
+      - name: Build and check the isolated Apple Silicon bundle
+        id: package
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+          HEX_TEST_BUILD: '1'
+          HEX_COMMIT: ${{ needs.revisions.outputs.hex }}
+          HEX_NO_AUDIO: '1'
+          CARGO_BUILD_JOBS: '3'
+        run: |
+          set -euo pipefail
+          scripts/setup.sh
+          bundle=$(scripts/build-app.sh)
+          test "$(basename "$bundle")" = 'Hex Test.app'
+          test "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" = anomaly.hex.test
+          codesign --verify --deep --strict "$bundle"
+          exe="$bundle/Contents/MacOS/hex"
+          lipo "$exe" -verify_arch arm64
+          "$exe" --version
+          for kernel in Kernels Compact Alignment; do
+            cmp "native/cohere_metal/cohere-metal/Sources/CohereMetal/$kernel.metal" \
+              "$bundle/Contents/Resources/CohereMetalKernels/$kernel.metal"
+          done
+          export HEX_APPLICATION_SUPPORT_DIR="$RUNNER_TEMP/hex-data"
+          mkdir -p "$HEX_APPLICATION_SUPPORT_DIR"
+          HEX_COHERE_METAL_UNSUPPORTED=1 "$exe" model list --json > "$RUNNER_TEMP/models.json"
+          jq -e '(.models | map(.id)) as $m | ($m | index("cohere_transcribe_2_nano") != null)
+            and ($m | index("cohere_transcribe_2_nano_metal") == null)' "$RUNNER_TEMP/models.json"
+          ditto -c -k --keepParent "$bundle" Hex-Test-arm64.zip
+          echo "digest=$(shasum -a 256 Hex-Test-arm64.zip | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-${{ github.run_attempt }}
+          path: Hex-Test-arm64.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [revisions, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env: *revisions
+    steps:
+      - *source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify the archive and publish the matching source and build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          BUILT_TREE: ${{ needs.build.outputs.tree }}
+          TAG: ${{ needs.revisions.outputs.tag }}
+          TREE: ${{ steps.source.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$TREE" = "$BUILT_TREE"
+          [[ $DIGEST =~ ^[0-9a-f]{64}$ ]]
+          cd dist
+          test -f Hex-Test-arm64.zip && test ! -L Hex-Test-arm64.zip
+          printf '%s  Hex-Test-arm64.zip\n' "$DIGEST" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cd ..
+          test "$(git ls-remote origin refs/heads/cohere-dev | cut -f1)" = "$GITHUB_SHA"
+          parents=(-p "$GITHUB_SHA")
+          previous=$(git ls-remote origin refs/heads/cohere-tested | cut -f1)
+          if [[ -n "$previous" && "$previous" != "$GITHUB_SHA" ]]; then
+            git fetch -q --no-tags origin "$previous"
+            parents+=(-p "$previous")
+          fi
+          commit=$(git commit-tree "$TREE" "${parents[@]}" -m "Hex $HEX_SHA with Swift cohere-metal $METAL_SHA")
+          gh auth setup-git
+          git push origin "$commit:refs/heads/cohere-tested"
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          Unofficial Hex Test for Apple Silicon. Ad-hoc signed, not notarized. Install manually.
+          Metal inference requires macOS 26+, M3 or newer and a local Nano q8/q4 export.
+          The runner checks packaging and unsupported-device behaviour. GPU inference is not tested here.
+
+          - [Hex dev](https://github.com/anomalyco/hex/commit/$HEX_SHA)
+          - [Swift cohere-metal](https://github.com/BradleyFarquharson/cohere-metal/commit/$METAL_SHA)
+          - [Fork source](https://github.com/$GITHUB_REPOSITORY/commit/$commit)
+          - [Build log](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          NOTES
+          gh release create "$TAG" dist/Hex-Test-arm64.zip dist/SHA256SUMS \
+            -R "$GITHUB_REPOSITORY" --target "$commit" --latest \
+            --title "Hex Test · Hex ${HEX_SHA:0:8} · Swift ${METAL_SHA:0:8}" \
+            --notes-file "$RUNNER_TEMP/notes.md"

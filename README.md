@@ -1,3 +1,7 @@
+> **Unofficial Apple Silicon fork** · [Swift cohere-metal setup](FORK.md) · [Latest Hex Test build](https://github.com/Shandyj/hex-cohere/releases/latest) · [Build status](https://github.com/Shandyj/hex-cohere/actions/workflows/cohere-macos.yml)
+>
+> This fork tracks Hex dev. Downloads in the original project documentation below refer to official Hex.
+
 # Hex
 
 <a href="https://opencode.ai"><picture><source media="(prefers-color-scheme: dark)" srcset="https://opencode.ai/brand/badges/opencode-built-with-g-dark-20.svg"><img alt="Built with OpenCode" src="https://opencode.ai/brand/badges/opencode-built-with-g-light-20.svg" height="20" /></picture></a>
