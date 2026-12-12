@@ -31,8 +31,8 @@ int32_t hex_cohere_metal_supported(char **reason);
 
 // Loads the model folder (weights.bin, index.json, vocab.json,
 // alignment.json) with the 4-bit decoder (DecoderPrecision.int4, the Nano
-// "8-bit" bundle's configuration), then runs ONE synchronous keepWarm pass
-// so the first dictation does not pay for shader/pipeline warm-up.
+// "8-bit" bundle's configuration), then queues one best-effort keepWarm pass.
+// Transcription and release wait for that pass on the same serial queue.
 // Returns an opaque engine handle, or NULL with *error set. Also becomes the
 // "current" engine used by hex_cohere_metal_keep_warm_async.
 void *hex_cohere_metal_load(const char *folder_utf8, char **error);

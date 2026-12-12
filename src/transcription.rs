@@ -99,11 +99,6 @@ pub struct WarmTranscriber {
 
 #[cfg(target_os = "macos")]
 impl Transcriber {
-    pub fn load() -> Result<Self> {
-        let (_, selection) = crate::app_settings::transcription_selection();
-        Self::load_selection(&selection)
-    }
-
     pub fn load_selection(selection: &TranscriptionSelection) -> Result<Self> {
         match validate(selection)?.runtime {
             ModelRuntime::Gguf(_) => Parakeet::load_selection(selection)
@@ -240,12 +235,6 @@ impl WarmTranscriber {
         }
     }
 
-    pub fn load() -> Result<Self> {
-        Ok(Self {
-            active: Some(Transcriber::load()?),
-        })
-    }
-
     pub(crate) fn model_id(&self) -> Option<TranscriptionModelId> {
         match &self.active {
             Some(Transcriber::Gguf(model)) => model.model_id(),
@@ -346,6 +335,13 @@ impl WarmTranscriber {
     }
 
     pub fn activate(&mut self, selection: &TranscriptionSelection) -> Result<&mut Transcriber> {
+        if let Some(Transcriber::CohereMetal(model)) = &mut self.active
+            && model.selection().model == selection.model
+            && !model.matches_selection(selection)
+        {
+            models::validate_saved(selection)?;
+            model.set_language(&selection.language);
+        }
         if !self
             .active
             .as_ref()

@@ -825,7 +825,7 @@ impl AppSettings {
         Ok(())
     }
 
-    fn apply_runtime(&self) {
+    pub(crate) fn apply_runtime(&self) {
         // A read may finish publishing after a newer transaction has saved.
         // Keep all runtime projections in the same revision order as disk.
         static APPLIED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);

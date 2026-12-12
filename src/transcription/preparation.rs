@@ -242,18 +242,12 @@ fn prepare_selection(
     .map_err(|error| format!("{error:#}"))
 }
 
-/// Proves `selection` loads on macOS, warming the model the dictation engine
-/// keeps. One thread owns the dictation model, so preparation asks the
-/// running engine to activate the selection instead of loading a second copy
-/// the listener would immediately replace; the listener's later reload finds
-/// that model already active. Without a running engine (a launch that has not
-/// started the listener yet) the isolated load stands alone.
+/// Setup shares the listener's engine before the microphone starts. Verify
+/// the real load there so the listener can reuse it after settings commit.
 #[cfg(target_os = "macos")]
 fn warm_macos(selection: &TranscriptionSelection) -> color_eyre::Result<()> {
-    let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared() else {
-        crate::transcription::Transcriber::load_selection(selection).map(drop)?;
-        return Ok(());
-    };
+    let engine = crate::transcription::engine::TranscriptionEngine::shared()
+        .ok_or_else(|| color_eyre::eyre::eyre!("transcription engine stopped"))?;
     let loaded = engine
         .run_and_wait({
             let selection = selection.clone();
@@ -280,6 +274,73 @@ mod tests {
             model,
             ..Default::default()
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a local Nano bundle and a fresh HEX_APPLICATION_SUPPORT_DIR"]
+    fn cohere_metal_preparation_listener_and_early_finish_share_one_engine() {
+        use crate::cohere_metal::{LOADS, bundle, is_loaded};
+        use crate::transcription::engine::TranscriptionEngine;
+        assert!(std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_some());
+        assert!(std::env::var_os("HEX_COHERE_METAL_LOCAL_BUNDLE").is_some());
+        bundle::install(
+            &AtomicBool::new(false),
+            &AtomicU64::new(0),
+            &AtomicU8::new(0),
+        )
+        .unwrap();
+        let owner = TranscriptionEngine::for_listener(None).unwrap();
+        let mut choice = TranscriptionSelection {
+            model: TranscriptionModelId::CohereTranscribe2NanoMetal,
+            language: "en".into(),
+        };
+        warm_macos(&choice).unwrap();
+        let listener = TranscriptionEngine::for_listener(None).unwrap();
+        assert!(Arc::ptr_eq(&listener, &owner));
+        let initial = choice.clone();
+        listener
+            .run_and_wait(move |model| {
+                assert!(
+                    model
+                        .activate(&initial)
+                        .unwrap()
+                        .matches_selection(&initial)
+                );
+            })
+            .unwrap();
+        choice.language = "fr".into();
+        warm_macos(&choice).unwrap();
+        assert_eq!(LOADS.load(Ordering::Relaxed), 1);
+        let listener = TranscriptionEngine::for_listener(Some(choice.clone())).unwrap();
+        assert!(!is_loaded());
+        assert!(listener.holds(&choice));
+        listener.preload_parked();
+        listener.preload_parked();
+        // Run never reloads a parked slot by itself. Observe the preload
+        // before a finish could hide a missed press by loading on demand.
+        listener
+            .run(|model| {
+                assert_eq!(std::thread::current().name(), Some("transcription-engine"));
+                assert!(model.cohere_metal_selection().is_some());
+            })
+            .unwrap();
+        // Release immediately. The finish must be serviced after the reload.
+        let result = listener
+            .finish_with(
+                None,
+                Vec::new(),
+                Box::new(move |model, _| {
+                    assert_eq!(model.cohere_metal_selection(), Some(&choice));
+                    Ok("ready".to_string().into())
+                }),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert_eq!(result.text, "ready");
+        assert_eq!(LOADS.load(Ordering::Relaxed), 2);
+        assert!(is_loaded());
     }
 
     fn completion(

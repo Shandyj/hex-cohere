@@ -2,6 +2,7 @@
 //! (`native/cohere_metal/hex_cohere_metal.h`).
 
 pub mod bundle;
+pub(crate) mod support;
 pub mod warm;
 
 use std::ffi::{CStr, CString, c_char, c_float, c_void};
@@ -14,6 +15,8 @@ use color_eyre::eyre::{Result, bail, eyre};
 use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 use crate::transcription::{Heard, Transcript};
 
+#[cfg(test)]
+pub(crate) static LOADS: AtomicUsize = AtomicUsize::new(0);
 static LIVE_ENGINES: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" {
@@ -34,6 +37,10 @@ unsafe extern "C" {
 /// Returns `None` when cohere-metal can run on this Mac, or a short
 /// user-facing reason when it cannot.
 pub fn unsupported_reason() -> Option<String> {
+    support::reason()
+}
+
+fn probe_support() -> Option<String> {
     let mut reason = ptr::null_mut();
     let supported = unsafe { hex_cohere_metal_supported(&mut reason) };
     if supported == 1 {
@@ -60,7 +67,8 @@ pub fn is_loaded() -> bool {
 }
 
 pub struct CohereMetal {
-    engine: NonNull<c_void>,
+    // Only metadata-only test models have no native handle.
+    engine: Option<NonNull<c_void>>,
     selection: TranscriptionSelection,
 }
 
@@ -94,15 +102,34 @@ impl CohereMetal {
         if !error.is_null() {
             unsafe { hex_cohere_metal_free_string(error) };
         }
+        #[cfg(test)]
+        LOADS.fetch_add(1, Ordering::Relaxed);
         LIVE_ENGINES.fetch_add(1, Ordering::AcqRel);
+        warm::loaded_changed();
         tracing::info!(
             load_ms = started.elapsed().as_millis(),
             "loaded cohere-metal transcription model"
         );
         Ok(Self {
-            engine,
+            engine: Some(engine),
             selection: selection.clone(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(language: &str) -> Self {
+        Self {
+            engine: None,
+            selection: TranscriptionSelection {
+                model: TranscriptionModelId::CohereTranscribe2NanoMetal,
+                language: language.into(),
+            },
+        }
+    }
+
+    /// The bridge receives the language per clip, including after a switch.
+    pub(crate) fn set_language(&mut self, language: &str) {
+        language.clone_into(&mut self.selection.language);
     }
 
     pub fn selection(&self) -> &TranscriptionSelection {
@@ -146,7 +173,7 @@ impl CohereMetal {
         let mut error = ptr::null_mut();
         let raw = unsafe {
             hex_cohere_metal_transcribe(
-                self.engine.as_ptr(),
+                self.engine.expect("native cohere-metal engine").as_ptr(),
                 samples.as_ptr(),
                 samples.len(),
                 language_c.as_ptr(),
@@ -172,8 +199,11 @@ impl CohereMetal {
 
 impl Drop for CohereMetal {
     fn drop(&mut self) {
-        LIVE_ENGINES.fetch_sub(1, Ordering::AcqRel);
-        unsafe { hex_cohere_metal_release(self.engine.as_ptr()) };
+        if let Some(engine) = self.engine {
+            LIVE_ENGINES.fetch_sub(1, Ordering::AcqRel);
+            warm::loaded_changed();
+            unsafe { hex_cohere_metal_release(engine.as_ptr()) };
+        }
     }
 }
 
@@ -209,6 +239,28 @@ fn take_error(error: *mut c_char, fallback: &str) -> color_eyre::Report {
 mod tests {
     use super::*;
     use crate::transcription::models::AUTO_LANGUAGE;
+
+    #[test]
+    fn activate_reuses_the_loaded_handle_and_rejects_invalid_language_changes() {
+        use crate::transcription::{Transcriber, WarmTranscriber};
+        let mut model =
+            WarmTranscriber::serving(Transcriber::CohereMetal(CohereMetal::for_test("en")));
+        let mut selection = TranscriptionSelection {
+            model: TranscriptionModelId::CohereTranscribe2NanoMetal,
+            language: "fr".into(),
+        };
+        let Transcriber::CohereMetal(metal) = model.activate(&selection).unwrap() else {
+            panic!("unexpected runtime");
+        };
+        assert!(
+            metal.engine.is_none(),
+            "the metadata-only handle was replaced"
+        );
+        assert_eq!(metal.selection(), &selection);
+        selection.language = "zz".into();
+        assert!(model.activate(&selection).is_err());
+        assert_eq!(model.cohere_metal_selection().unwrap().language, "fr");
+    }
 
     #[test]
     fn resolve_language_keeps_every_supported_cohere_language() {

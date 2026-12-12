@@ -142,7 +142,13 @@ fn main() -> Result<()> {
     // The app's GPU device and render pipeline start on a thread now, while
     // the rest of launch runs; its first window takes them, and Rune drops
     // them when the app opens none.
-    if opens_app(cli.command.as_ref(), bundled_watcher) {
+    let visible_app = opens_app(cli.command.as_ref(), bundled_watcher);
+    if visible_app
+        || matches!(&cli.command, Some(Command::App { hidden: true, rune_args, .. }) if rune_args.is_empty())
+    {
+        cohere_metal::support::start();
+    }
+    if visible_app {
         rune::prewarm_gpu();
     }
     // Control and read commands (status, settings, history, meetings, mcp,

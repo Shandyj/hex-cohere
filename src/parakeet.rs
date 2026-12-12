@@ -269,6 +269,10 @@ impl WorkerState {
     }
 }
 
+fn park_on_launch(selection: &TranscriptionSelection, unload_idle: bool) -> bool {
+    unload_idle && validate(selection).is_ok_and(|model| model.runtime.is_hex_managed())
+}
+
 impl DictationWorker {
     pub fn start(
         activity: InputActivity,
@@ -285,35 +289,22 @@ impl DictationWorker {
         let state = Arc::new(Mutex::new(WorkerState::default()));
 
         let (_, selection) = crate::app_settings::transcription_selection();
-        // Labs › Free memory when idle parks a GGUF model at launch too:
-        // the first dictation reloads it, so memory stays free until then.
-        // Apple Speech holds no model of Hex's and stays loaded.
-        let parked = crate::labs::unload_idle().is_some()
-            && validate(&selection).is_ok_and(|definition| definition.runtime.is_gguf());
-        let engine = if parked {
-            TranscriptionEngine::start_parked(selection)
-        } else {
-            TranscriptionEngine::start(WarmTranscriber::default())
-        };
+        let parked = park_on_launch(&selection, crate::labs::unload_idle().is_some());
+        let engine = TranscriptionEngine::for_listener(parked.then(|| selection.clone()));
         let engine = match engine {
             Ok(engine) => {
                 if !parked {
                     let events = event_sender.clone();
                     let _ = engine.run(move |model| {
                         prioritize_inference_thread();
-                        match WarmTranscriber::load() {
-                            Ok(loaded) => {
-                                tracing::info!("transcription model loaded");
-                                *model = loaded;
-                            }
+                        match model.activate(&selection) {
+                            Ok(_) => tracing::info!("transcription model loaded"),
                             Err(error) => {
                                 let _ = events.send(WorkerEvent::ModelFailed(error.to_string()));
                             }
                         }
                     });
                 }
-                let engine = Arc::new(engine);
-                engine.share();
                 Some(engine)
             }
             Err(error) => {
@@ -1453,6 +1444,21 @@ mod tests {
     use super::*;
 
     use crate::dictation::resample_for_parakeet;
+
+    #[test]
+    fn cohere_metal_parks_on_launch_only_when_enabled_and_runnable() {
+        let selection = TranscriptionSelection {
+            model: TranscriptionModelId::CohereTranscribe2NanoMetal,
+            language: "fr".into(),
+        };
+        assert!(!park_on_launch(&selection, false));
+        assert_eq!(
+            park_on_launch(&selection, true),
+            crate::cohere_metal::unsupported_reason().is_none()
+        );
+        let runnable = crate::transcription::custom_models::runnable(&selection);
+        assert!(park_on_launch(&runnable, true));
+    }
 
     fn processing_job(target: TranscriptionTarget) -> ProcessorJob {
         ProcessorJob {

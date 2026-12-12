@@ -42,9 +42,10 @@ private final class CohereBridgeState {
     private var keepWarmInFlight = false
     private var loggedKeepWarmError = false
 
-    func setCurrent(_ engine: Engine) {
+    func registerAndWarm(_ engine: Engine) {
         lock.withLock {
             currentEngine = engine
+            enqueueWarm(engine)
         }
     }
 
@@ -56,35 +57,38 @@ private final class CohereBridgeState {
         }
     }
 
-    func tryBeginKeepWarm() -> Bool {
+    func tryKeepWarm() -> Bool {
         lock.withLock {
-            guard currentEngine != nil, !keepWarmInFlight else {
-                return false
-            }
-            keepWarmInFlight = true
+            guard let engine = currentEngine, !keepWarmInFlight else { return false }
+            enqueueWarm(engine)
             return true
         }
     }
 
-    func finishKeepWarm() {
-        lock.withLock {
-            keepWarmInFlight = false
-        }
-    }
-
-    func currentEngineForKeepWarm() -> Engine? {
-        lock.withLock {
-            currentEngine
-        }
-    }
-
-    func shouldLogKeepWarmError() -> Bool {
-        lock.withLock {
-            if loggedKeepWarmError {
-                return false
+    // Called with lock held. Publish the initial pass before load returns,
+    // so a hotkey tick coalesces with it and transcribe/release follow it.
+    private func enqueueWarm(_ engine: Engine) {
+        keepWarmInFlight = true
+        cohereQueue.async { [weak engine] in
+            guard let engine else { return }
+            defer {
+                self.lock.withLock {
+                    // A queued load may have registered a different engine.
+                    if self.currentEngine === engine { self.keepWarmInFlight = false }
+                }
             }
-            loggedKeepWarmError = true
-            return true
+            autoreleasepool {
+                do {
+                    try engine.keepWarm()
+                } catch {
+                    // GPU warm-up is best effort. Real inference reports its
+                    // own errors to the caller through the usual C interface.
+                    if !self.loggedKeepWarmError {
+                        self.loggedKeepWarmError = true
+                        fputs("[hex-cohere-metal] keepWarm failed: \(describeError(error))\n", stderr)
+                    }
+                }
+            }
         }
     }
 }
@@ -159,9 +163,13 @@ public func hexCohereMetalLoad(
         autoreleasepool {
             do {
                 let engine = try Engine(folder: folderURL, decoderPrecision: .int4)
-                try engine.keepWarm()
+                // keepWarm decodes English in clean mode. Model.check validates
+                // the prompts present, but does not require that pair.
+                guard engine.model.config.prompts["en"]?[Engine.Mode.clean.rawValue] != nil else {
+                    throw EngineError.badModel("missing English clean prompt")
+                }
                 let handle = Unmanaged.passRetained(engine).toOpaque()
-                cohereState.setCurrent(engine)
+                cohereState.registerAndWarm(engine)
                 return handle
             } catch {
                 writeError(error, to: errorOutput)
@@ -224,25 +232,7 @@ public func hexCohereMetalTranscribe(
 
 @_cdecl("hex_cohere_metal_keep_warm_async")
 public func hexCohereMetalKeepWarmAsync() -> Int32 {
-    guard cohereState.tryBeginKeepWarm() else {
-        return 0
-    }
-    cohereQueue.async {
-        defer { cohereState.finishKeepWarm() }
-        autoreleasepool {
-            guard let engine = cohereState.currentEngineForKeepWarm() else {
-                return
-            }
-            do {
-                try engine.keepWarm()
-            } catch {
-                if cohereState.shouldLogKeepWarmError() {
-                    fputs("[hex-cohere-metal] keepWarm failed: \(describeError(error))\n", stderr)
-                }
-            }
-        }
-    }
-    return 1
+    cohereState.tryKeepWarm() ? 1 : 0
 }
 
 @_cdecl("hex_cohere_metal_release")

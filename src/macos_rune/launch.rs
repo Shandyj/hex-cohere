@@ -16,6 +16,46 @@ const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp");
 const PROP_DATA: u32 = u32::from_be_bytes(*b"prdt");
 const LAUNCHED_AS_LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit");
 
+/// A pending GPU check must neither start the listener on a provisional
+/// fallback nor reset onboarding. Reapply the same revision once resolved,
+/// before the runtime's normal readiness check can release the listener.
+pub(super) fn setup(
+    settings: &mut crate::app_settings::AppSettings,
+    probing: bool,
+) -> Option<bool> {
+    if probing
+        && settings.transcription.model
+            == crate::transcription::models::TranscriptionModelId::CohereTranscribe2NanoMetal
+    {
+        if crate::cohere_metal::support::pending() {
+            return None;
+        }
+        settings.apply_runtime();
+    }
+    let ready = crate::desktop::onboarding::launch_ready(&settings.transcription);
+    crate::desktop::onboarding::recheck_after_identity_change(settings, ready);
+    Some(ready)
+}
+
+/// Resolve the picker before publishing its first snapshot. Only the runtime
+/// worker waits. If setup was deferred, release the listener immediately
+/// when ready, otherwise keep its start signal for normal onboarding.
+pub(super) fn resolve(
+    settings: &mut crate::app_settings::AppSettings,
+    ready: Option<bool>,
+    start: std::sync::mpsc::SyncSender<()>,
+) -> Option<std::sync::mpsc::SyncSender<()>> {
+    crate::cohere_metal::support::wait();
+    match ready {
+        Some(true) => None,
+        None if setup(settings, true) == Some(true) => {
+            let _ = start.try_send(());
+            None
+        }
+        _ => Some(start),
+    }
+}
+
 /// What the window does when Hex starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

@@ -1,4 +1,4 @@
-//! The thread that owns the loaded GGUF model and runs all of its inference.
+//! The thread that owns the loaded speech model and runs all of its inference.
 //!
 //! A capture that the model can stream is fed while the shortcut is held, so
 //! release only decodes the last second or two of audio. Every finish carries
@@ -178,12 +178,14 @@ pub(crate) enum Command {
         stream: u64,
         reply: SyncSender<Result<String, String>>,
     },
-    /// A dictation began: an idle loaded model runs a short warm-up on
-    /// silence, so its weights are back on the device before the clip
-    /// arrives (#3718). A parked model stays parked, and a model that ran
-    /// recently skips it.
-    #[cfg(not(target_os = "macos"))]
+    /// A dictation began. macOS restores a parked model, other platforms
+    /// warm already loaded weights on silence.
     Prewarm,
+    #[cfg(target_os = "macos")]
+    Park(
+        crate::transcription::models::TranscriptionSelection,
+        SyncSender<()>,
+    ),
     /// Work that needs the model itself, such as loading or switching it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Run(Box<dyn FnOnce(&mut Model) + Send>),
@@ -357,6 +359,9 @@ pub struct TranscriptionEngine {
     /// commands leave it off.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     prewarms: bool,
+    /// Set once per park and atomically claimed by the first shortcut press.
+    #[cfg(target_os = "macos")]
+    preload_available: Arc<AtomicBool>,
     held: Held,
     /// Whether the worker is running a dictation stream or finish.
     dictating: Arc<AtomicBool>,
@@ -486,6 +491,8 @@ impl TranscriptionEngine {
         let running = Running::default();
         let stalled = Arc::new(AtomicBool::new(false));
         let held = Held::new(Mutex::new(slot.snapshot()));
+        #[cfg(target_os = "macos")]
+        let parked = Arc::new(AtomicBool::new(matches!(slot, ModelSlot::Parked { .. })));
         let dictating = Arc::new(AtomicBool::new(false));
         // The model the engine adopts speaks for dictation (#1984). A parked
         // engine has no model, so it leaves the last word alone.
@@ -499,6 +506,8 @@ impl TranscriptionEngine {
             stalled: stalled.clone(),
             requests: requests.clone(),
             held: held.clone(),
+            #[cfg(target_os = "macos")]
+            preload_available: parked.clone(),
             dictating: dictating.clone(),
             chunk_cache: None,
         };
@@ -516,6 +525,8 @@ impl TranscriptionEngine {
                     || crate::dictation::live_text::demanded()
             },
             prewarms: true,
+            #[cfg(target_os = "macos")]
+            preload_available: parked,
             held,
             dictating,
             next_stream: AtomicU64::new(0),
@@ -536,6 +547,8 @@ impl TranscriptionEngine {
             requests: Arc::default(),
             live_text: || false,
             prewarms: false,
+            #[cfg(target_os = "macos")]
+            preload_available: Arc::default(),
             held: Held::new(Mutex::new(HeldState::Loaded {
                 selection: None,
                 backend: None,
@@ -934,51 +947,6 @@ impl TranscriptionEngine {
             .unwrap_or_else(|error| error.into_inner())
             .upgrade()
     }
-
-    /// Whether the model holds the GGUF `selection` as of its last finished
-    /// command (including a parked model, never a failed reload). Readable
-    /// while dictation runs, unlike the model itself.
-    pub(crate) fn holds(
-        &self,
-        selection: &crate::transcription::models::TranscriptionSelection,
-    ) -> bool {
-        self.held
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .holds(selection)
-    }
-}
-
-impl TranscriptionEngine {
-    /// The GGUF selection the model held after its last finished command.
-    pub(crate) fn held_selection(
-        &self,
-    ) -> Option<crate::transcription::models::TranscriptionSelection> {
-        self.held
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .selection()
-    }
-
-    /// Where the model held after its last finished command runs, for
-    /// `hex status`: `None` before a load and once it is unloaded.
-    pub(crate) fn held_backend(&self) -> Option<crate::transcription::SpeechBackend> {
-        self.held
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .backend()
-    }
-
-    /// Why a live stream cannot open for a capture, when it can't: the
-    /// model's own definition doesn't stream, or it streams in principle but
-    /// not on the device it loaded on (a CPU, or a GPU whose stream probe
-    /// failed). `None` when a stream can open.
-    pub(crate) fn stream_refusal(&self) -> Option<&'static str> {
-        self.held
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .stream_refusal()
-    }
 }
 
 /// Whether a dictation or a meeting records, so an idle model stays loaded:
@@ -1091,6 +1059,8 @@ impl Drop for TranscriptionEngine {
 }
 
 struct Worker {
+    #[cfg(target_os = "macos")]
+    preload_available: Arc<AtomicBool>,
     /// Explicit lifecycle of the owned model: empty, loaded, parked, or
     /// reload-failed.
     slot: ModelSlot,
@@ -1231,6 +1201,20 @@ impl Worker {
                         }
                     }
                 }
+                #[cfg(target_os = "macos")]
+                Command::Park(selection, reply) => {
+                    self.chunk_cache = None;
+                    self.slot = ModelSlot::parked(selection);
+                    self.publish_slot();
+                    self.preload_available.store(true, Ordering::Release);
+                    let _ = reply.send(());
+                }
+                #[cfg(target_os = "macos")]
+                Command::Prewarm => {
+                    if matches!(self.slot, ModelSlot::Parked { .. }) {
+                        self.model();
+                    }
+                }
                 #[cfg(not(target_os = "macos"))]
                 Command::Prewarm => {
                     if let Some(model) = self.slot.model_mut()
@@ -1293,7 +1277,7 @@ impl Worker {
     /// records (a dictation or a meeting); between commands no request runs.
     fn wait(&mut self, commands: &Receiver<Command>) -> Option<Command> {
         loop {
-            let Some(after) = crate::labs::unload_idle() else {
+            let Some(after) = crate::labs::unload_idle().filter(|_| self.slot.can_park()) else {
                 // Settings may turn it on meanwhile.
                 match commands.recv_timeout(IDLE_RECHECK) {
                     Ok(command) => return Some(command),
@@ -1327,9 +1311,12 @@ impl Worker {
         }
     }
 
-    /// Unloads a loaded GGUF model, freeing its memory, and keeps its
+    /// Unloads a Hex-managed model, freeing its memory, and keeps its
     /// selection to reload. Apple Speech stays: it holds no model of Hex's.
     fn park(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.preload_available
+            .store(self.slot.can_park(), Ordering::Release);
         let Some(selection) = self.slot.park() else {
             return;
         };
@@ -1357,6 +1344,10 @@ impl Worker {
     /// Publishes the current model slot's selection, device, and streaming
     /// capability atomically.
     fn publish_slot(&self) {
+        #[cfg(target_os = "macos")]
+        if !matches!(self.slot, ModelSlot::Parked { .. }) {
+            self.preload_available.store(false, Ordering::Release);
+        }
         *self.held.lock().unwrap_or_else(|error| error.into_inner()) = self.slot.snapshot();
     }
 

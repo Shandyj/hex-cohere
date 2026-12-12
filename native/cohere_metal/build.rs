@@ -20,19 +20,23 @@ pub fn compile() {
     let build_script = bridge_dir.join("build.rs");
     let bundle_module_swift = bridge_dir.join("bundle_module.swift");
     let bridge_swift = bridge_dir.join("bridge.swift");
+    let weight_mapping = bridge_dir.join("weight_mapping.swift");
+    let detokenizer = bridge_dir.join("Detokenizer.swift");
     let header = bridge_dir.join("hex_cohere_metal.h");
 
     for path in [
         &build_script,
         &bundle_module_swift,
         &bridge_swift,
+        &weight_mapping,
+        &detokenizer,
         &header,
         &sources_dir,
     ] {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    let mut swift_sources = vec![bundle_module_swift, bridge_swift];
+    let mut swift_sources = vec![bundle_module_swift, bridge_swift, weight_mapping];
     let mut metal_sources = Vec::new();
     let mut submodule_entries: Vec<PathBuf> = fs::read_dir(&sources_dir)
         .expect("read cohere-metal Sources/CohereMetal")
@@ -87,6 +91,7 @@ pub fn compile() {
     let object = out_dir.join("cohere_metal.o");
     let stamp_path = out_dir.join("cohere_metal.stamp");
     let mut stamp_inputs = swift_sources.clone();
+    stamp_inputs.push(detokenizer.clone());
     stamp_inputs.push(build_script);
     let expected_stamp = build_stamp(target, &sdk, &stamp_inputs);
 
@@ -94,6 +99,7 @@ pub fn compile() {
         && fs::read_to_string(&stamp_path).is_ok_and(|stamp| stamp == expected_stamp);
     if !up_to_date {
         let _ = fs::remove_file(&stamp_path);
+        apply_startup_overrides(&mut swift_sources, &out_dir, detokenizer);
         let status = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -132,6 +138,49 @@ pub fn compile() {
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
+}
+
+// CI checks out the Stable pin or Dev's upstream main. Only change the
+// compiler inputs, never that checkout. Hash the originals in build_stamp
+// above so an upstream change always rechecks these assumptions.
+fn apply_startup_overrides(sources: &mut [PathBuf], out_dir: &Path, detokenizer: PathBuf) {
+    let tokenizer = sources
+        .iter_mut()
+        .find(|path| path.ends_with("Tokenizer.swift"))
+        .expect("cohere-metal Tokenizer.swift missing; review Detokenizer.swift");
+    // The entire upstream type is replaced. Catch semantic changes even
+    // when its Swift interface stays the same (last reviewed at e7611bee).
+    let digest = Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(&*tokenizer)
+        .output()
+        .expect("hash cohere-metal Tokenizer.swift");
+    assert!(
+        digest.status.success()
+            && digest
+                .stdout
+                .starts_with(b"9bc697c13d2e7f431d4d55fe4e602085c124613188e45460da49475961095039 "),
+        "cohere-metal Tokenizer.swift changed; check decoding parity before updating the override"
+    );
+    *tokenizer = detokenizer;
+
+    let engine = sources
+        .iter_mut()
+        .find(|path| path.ends_with("Engine.swift"))
+        .expect("cohere-metal Engine.swift missing; review weight prefetch");
+    let source = fs::read_to_string(&*engine).expect("read cohere-metal Engine.swift");
+    let init = "        model = try Model(device: gpu.device, folder: folder)\n";
+    assert!(
+        source.matches(init).count() == 1
+            && source.contains(r#"try transcribeChunk(Engine.oneSecondOfSilence[...], mode: .clean, language: "en")"#),
+        "cohere-metal Engine initialization or keepWarm changed; review startup overrides"
+    );
+    let patched = source.replace(
+        init,
+        &format!("{init}        prefetchWeights(model.buffer, on: gpu.queue)\n"),
+    );
+    *engine = out_dir.join("Engine.swift");
+    fs::write(engine, patched).expect("write cohere-metal Engine.swift with weight prefetch");
 }
 
 /// Target, SDK, and a hash of every input's path and contents, so any edit

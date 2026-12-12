@@ -6,7 +6,7 @@
 //! 200 ms while the person speaks keeps the GPU warm without blocking capture,
 //! and a single pass on wake warms it back up after sleep.
 
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -120,13 +120,24 @@ impl Ticker {
         self.wake.notify_one();
     }
 
+    fn loaded_changed(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.warm.next_tick = None;
+        self.wake.notify_one();
+    }
+
     fn run(self: Arc<Self>, is_loaded: impl Fn() -> bool, keep_warm: impl Fn() -> bool) {
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         loop {
             if guard.stopped {
                 break;
             }
-            match guard.warm.step(Instant::now()) {
+            let step = if is_loaded() {
+                guard.warm.step(Instant::now())
+            } else {
+                Step::Park
+            };
+            match step {
                 Step::Park => {
                     guard = self
                         .wake
@@ -154,57 +165,44 @@ impl Ticker {
 
 fn spawn_ticker(
     name: &str,
-    interval: Duration,
+    ticker: &Arc<Ticker>,
     is_loaded: impl Fn() -> bool + Send + 'static,
     keep_warm: impl Fn() -> bool + Send + 'static,
-) -> Option<(Arc<Ticker>, JoinHandle<()>)> {
-    let ticker = Arc::new(Ticker::new(interval));
-    let worker = Arc::clone(&ticker);
-    let handle = thread::Builder::new()
+) -> Option<JoinHandle<()>> {
+    let worker = Arc::clone(ticker);
+    thread::Builder::new()
         .name(name.into())
         .spawn(move || worker.run(is_loaded, keep_warm))
         .inspect_err(|error| {
             tracing::warn!(%error, "could not spawn cohere-metal keep-warm thread");
         })
-        .ok()?;
-    Some((ticker, handle))
+        .ok()
 }
 
-static WORKER: OnceLock<Option<Arc<Ticker>>> = OnceLock::new();
+static TICKER: LazyLock<Arc<Ticker>> = LazyLock::new(|| Arc::new(Ticker::new(TICK_INTERVAL)));
 
-fn worker() -> Option<&'static Arc<Ticker>> {
-    WORKER
-        .get_or_init(|| {
-            spawn_ticker(
-                "cohere-metal-warm",
-                TICK_INTERVAL,
-                super::is_loaded,
-                super::keep_warm_async,
-            )
-            .map(|(ticker, _handle)| ticker)
-        })
-        .as_ref()
+/// Spawn only on the first successful load, never on the audio thread. A
+/// hold can start or end before that load finishes. The same mutex protects
+/// the hold and the wakeup so a release cannot be lost on reload.
+pub(super) fn loaded_changed() {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        let _ = spawn_ticker(
+            "cohere-metal-warm",
+            &TICKER,
+            super::is_loaded,
+            super::keep_warm_async,
+        );
+    });
+    TICKER.loaded_changed();
 }
 
-/// Starts (or continues) ticking `keep_warm_async` every 200 ms while a
-/// dictation shortcut hold is active. Idempotent; cheap no-op when no
-/// cohere-metal engine is loaded.
 pub fn hold_started() {
-    if !super::is_loaded() {
-        return;
-    }
-    if let Some(worker) = worker() {
-        worker.hold_started();
-    }
+    TICKER.hold_started();
 }
 
-/// Stops ticking immediately when a dictation capture ends, cancels, or
-/// aborts. Any pass already queued in the bridge may finish on its own.
-/// Idempotent; no-op if no hold was started.
 pub fn hold_ended() {
-    if let Some(Some(worker)) = WORKER.get() {
-        worker.hold_ended();
-    }
+    TICKER.hold_ended();
 }
 
 /// Queues one asynchronous keep-warm pass when the Mac wakes from sleep and a
@@ -240,9 +238,9 @@ mod tests {
             is_loaded: impl Fn() -> bool + Send + 'static,
             keep_warm: impl Fn() -> bool + Send + 'static,
         ) -> Self {
-            let (ticker, handle) =
-                spawn_ticker("cohere-metal-warm-test", interval, is_loaded, keep_warm)
-                    .expect("spawn test keep-warm ticker");
+            let ticker = Arc::new(Ticker::new(interval));
+            let handle = spawn_ticker("cohere-metal-warm-test", &ticker, is_loaded, keep_warm)
+                .expect("spawn test keep-warm ticker");
             Self {
                 ticker,
                 handle: Some(handle),
@@ -329,6 +327,7 @@ mod tests {
 
         // Once loaded, ticks begin arriving while held.
         loaded.store(true, Ordering::Release);
+        owned.ticker.loaded_changed();
         let deadline = Instant::now() + Duration::from_secs(1);
         while calls.load(Ordering::Acquire) < 3 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
@@ -352,6 +351,27 @@ mod tests {
             count_after_end,
             "ticker must not keep firing after hold_ended"
         );
+    }
+
+    #[test]
+    fn release_before_reload_does_not_revive_the_previous_hold() {
+        let loaded = Arc::new(AtomicBool::new(false));
+        let (send, ticks) = std::sync::mpsc::channel();
+        let owned = OwnedTicker::start(
+            Duration::from_millis(10),
+            {
+                let loaded = loaded.clone();
+                move || loaded.load(Ordering::Acquire)
+            },
+            move || send.send(()).is_ok(),
+        );
+        owned.ticker.hold_started();
+        owned.ticker.hold_ended();
+        loaded.store(true, Ordering::Release);
+        owned.ticker.loaded_changed();
+        assert!(ticks.recv_timeout(Duration::from_millis(50)).is_err());
+        owned.ticker.hold_started();
+        ticks.recv_timeout(Duration::from_secs(1)).unwrap();
     }
 
     #[test]

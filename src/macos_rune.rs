@@ -330,6 +330,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     crate::agent_install::cli::auto_install_for_app_bundle();
     // Never a silent launch failure: invalid settings start with defaults
     // and the window says why (#744).
+    let probing = crate::cohere_metal::support::pending();
     let launch = AppSettings::load_for_launch();
     crate::audio::airpods_stereo::start();
     let mut settings = launch.settings;
@@ -347,11 +348,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .enabled
         .then(|| crate::keyboard_input_sources::current(mtm))
         .flatten();
-    // A file that only awaits its pinned check is here, and macOS runs it as
-    // it is: setup is not what an upgrade needs to reopen, but a missing
-    // permission still is.
-    let setup_ready = crate::desktop::onboarding::launch_ready(&settings.transcription);
-    crate::desktop::onboarding::recheck_after_identity_change(&mut settings, setup_ready);
+    let ready = launch::setup(&mut settings, probing);
     let onboarding_completed = crate::desktop::onboarding::completion_recorded();
     let history = match crate::history::History::open_default(settings.history_retention) {
         Ok(history) => Some(history),
@@ -408,10 +405,14 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     let started_at = crate::desktop::events::now_ms();
     let listener_failure = Arc::new(Mutex::new(None::<String>));
     let recognition_failure = listener_failure.clone();
+    // Share the empty slot before setup can prepare a model. The listener
+    // owns it even while waiting for permissions and adopts the verified load.
+    let engine = crate::transcription::engine::TranscriptionEngine::for_listener(None)?;
     let recognition = thread::Builder::new()
         .name("hex-listener".into())
         .spawn(move || {
-            if !setup_ready {
+            let _engine = engine;
+            if ready != Some(true) {
                 loop {
                     if shutdown.load(Ordering::Relaxed) {
                         return;
@@ -472,17 +473,18 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     RUNTIME
         .set(handle.clone())
         .map_err(|_| eyre!("the Hex runtime already started"))?;
-    let runtime_settings = settings.clone();
+    let mut runtime_settings = settings.clone();
     let runtime = thread::Builder::new()
         .name("hex-runtime".into())
         .spawn(move || {
+            let start = launch::resolve(&mut runtime_settings, ready, recognition_start);
             run_runtime(
                 runtime_settings,
                 initial_input_source,
                 request_receiver,
                 &shared,
                 shutdown,
-                (!setup_ready).then_some(recognition_start),
+                start,
                 listener_failure,
                 indicator.clone(),
             )
@@ -514,7 +516,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
             hidden,
             crate::labs::start_in_menu_bar(),
             settings.show_dock_icon,
-            setup_ready,
+            ready.unwrap_or(true),
             onboarding_completed,
             true,
         )
@@ -606,6 +608,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         last_hide_icon: crate::labs::hide_menu_bar_icon(),
         last_meetings_enabled: crate::app_settings::meetings_enabled(),
         last_published: None,
+        deferred_setup: !hidden && ready.is_none() && !open_at_launch,
         show_dock_icon: settings.show_dock_icon,
     };
     // Quit ends the loop and finishes below; AppKit's own terminate (the quit
@@ -737,6 +740,7 @@ struct Pump {
     last_hide_icon: bool,
     last_meetings_enabled: bool,
     last_published: Option<Arc<Published>>,
+    deferred_setup: bool,
     show_dock_icon: bool,
 }
 
@@ -1030,6 +1034,9 @@ impl Pump {
                 .as_ref()
                 .is_none_or(|prev| !Arc::ptr_eq(prev, &published))
         {
+            if self.deferred_setup && self.last_published.is_none() && !published.listener.running {
+                show(&self.window, Destination::Settings);
+            }
             let models_changed = self.last_published.as_ref().is_none_or(|prev| {
                 prev.model_menu != published.model_menu || prev.preparation != published.preparation
             });

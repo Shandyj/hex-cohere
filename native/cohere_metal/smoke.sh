@@ -60,6 +60,13 @@ tmp_base="${TMPDIR:-/tmp}"
 work_dir=$(mktemp -d "${tmp_base%/}/hex-cohere-smoke.XXXXXX")
 trap 'rm -rf "$work_dir"' EXIT
 
+native="$root/native/cohere_metal"
+sed 's/final class Detokenizer/final class UpstreamDetokenizer/' \
+  "$native/cohere-metal/Sources/CohereMetal/Tokenizer.swift" > "$work_dir/UpstreamDetokenizer.swift"
+xcrun swiftc -O "$work_dir/UpstreamDetokenizer.swift" "$native/Detokenizer.swift" \
+  "$native/DetokenizerTests.swift" -o "$work_dir/test-detokenizer"
+"$work_dir/test-detokenizer" "$model_dir" "$work_dir"
+
 app_dir="$work_dir/Smoke.app"
 exe="$app_dir/Contents/MacOS/smoke"
 resources_dir="$app_dir/Contents/Resources"

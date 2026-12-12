@@ -762,6 +762,10 @@ impl Owner {
     fn handle(&mut self, command: Command) -> bool {
         match command {
             Command::Start { at, kind, reply } => {
+                // Overlap the reload with draining microphone latency to the press.
+                if let (CaptureKind::Hotkey, Some(engine)) = (kind, &self.engine) {
+                    engine.preload_parked();
+                }
                 // Labs › Stop phrase: a new capture listens for the phrase
                 // from its own words.
                 self.stop_phrase = crate::dictation::stop_phrase::Detector::new();
@@ -1168,7 +1172,7 @@ impl Owner {
                         self.pending_input.oldest(),
                     );
                 }
-                // Short taps and shortcut chords never reach the model; the
+                // Short taps and shortcut chords never send audio; the
                 // stream starts with the backlog once the hold counts. Only
                 // hotkey captures stream; programmatic ones need no speed-up.
                 if matches!(
@@ -1668,6 +1672,33 @@ pub(crate) mod tests {
             }
         }
         panic!("the microphone never opened");
+    }
+
+    #[test]
+    fn cohere_metal_hotkey_preloads_once_before_audio_even_when_the_mic_is_closed() {
+        use crate::transcription::engine::Command as EngineCommand;
+        for open in [false, true] {
+            for parked in [false, true] {
+                let (engine, commands) = if parked {
+                    TranscriptionEngine::for_test_parked()
+                } else {
+                    TranscriptionEngine::for_test()
+                };
+                let (mut owner, _input, _samples) = owner_for_test(open);
+                owner.engine = Some(Arc::new(engine));
+                assert!(control(&mut owner, |reply| Command::Start {
+                    at: capture_time(),
+                    kind: CaptureKind::Hotkey,
+                    reply,
+                }));
+                if parked {
+                    assert!(matches!(commands.try_recv(), Ok(EngineCommand::Prewarm)));
+                }
+                owner.engine.as_ref().unwrap().preload_parked();
+                assert!(commands.try_recv().is_err());
+                control(&mut owner, |reply| Command::Cancel { reply });
+            }
+        }
     }
 
     #[test]

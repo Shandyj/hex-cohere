@@ -3,7 +3,11 @@ use crate::transcription::models::{
     TranscriptionModelId, TranscriptionSelection, definition, validate,
 };
 
-use super::Model;
+#[cfg(target_os = "macos")]
+use super::Command;
+use super::{Model, TranscriptionEngine};
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, atomic::Ordering, mpsc};
 
 /// The engine worker's model slot. Every state carries exactly the metadata
 /// valid for it, so a loaded model, a parked selection, a reload failure, and
@@ -57,14 +61,18 @@ impl ModelSlot {
         }
     }
 
-    /// Unloads a loaded GGUF model, freeing its memory while remembering its
+    pub(super) fn can_park(&self) -> bool {
+        self.model().and_then(held_selection).is_some()
+    }
+
+    /// Unloads a Hex-managed model, freeing its memory while remembering its
     /// selection and streaming capability to reload. Apple Speech stays loaded
     /// because it holds no model weights of Hex's.
     pub(super) fn park(&mut self) -> Option<TranscriptionSelection> {
         let Self::Loaded(model) = self else {
             return None;
         };
-        let selection = model.gguf_selection()?.clone();
+        let selection = held_selection(model)?.clone();
         let streams = model.stream_options().is_some();
         let model_streams = streams_somewhere(model, &selection);
         *self = Self::Parked {
@@ -99,9 +107,7 @@ impl ModelSlot {
                 let backend = Some(model.backend().clone());
                 #[cfg(target_os = "macos")]
                 let backend = None;
-                let selection = model.gguf_selection().cloned();
-                #[cfg(target_os = "macos")] // fork: share a held cohere-metal model too.
-                let selection = selection.or_else(|| model.cohere_metal_selection().cloned());
+                let selection = held_selection(model).cloned();
                 let model_streams = selection
                     .as_ref()
                     .is_some_and(|selection| streams_somewhere(model, selection));
@@ -123,6 +129,98 @@ impl ModelSlot {
             },
             Self::ReloadFailed { .. } => HeldState::Empty,
         }
+    }
+}
+
+fn held_selection(model: &Model) -> Option<&TranscriptionSelection> {
+    #[cfg(target_os = "macos")]
+    if let Some(selection) = model.cohere_metal_selection() {
+        return Some(selection);
+    }
+    model.gguf_selection()
+}
+
+#[cfg(target_os = "macos")]
+impl TranscriptionEngine {
+    /// The listener adopts the engine used during setup. A CLI listener
+    /// starts its own when there was no setup.
+    pub(crate) fn for_listener(
+        parked: Option<TranscriptionSelection>,
+    ) -> color_eyre::Result<Arc<Self>> {
+        if let Some(engine) = Self::shared() {
+            if let Some(selection) = parked {
+                // Publish the parked selection before accepting the first press.
+                let (reply, done) = mpsc::sync_channel(1);
+                engine
+                    .commands
+                    .send(Command::Park(selection, reply))
+                    .map_err(|_| color_eyre::eyre::eyre!("transcription engine stopped"))?;
+                done.recv()?;
+            }
+            return Ok(engine);
+        }
+        let engine = Arc::new(match parked {
+            Some(selection) => Self::start_parked(selection)?,
+            None => Self::start(Model::default())?,
+        });
+        engine.share();
+        Ok(engine)
+    }
+
+    /// Claim the one reload per park without taking a lock on the audio thread.
+    /// The worker checks the actual slot again in case earlier work switched it.
+    pub(crate) fn preload_parked(&self) {
+        if self.preload_available.swap(false, Ordering::AcqRel) {
+            self.requests.fetch_add(1, Ordering::AcqRel);
+            let _ = self.commands.send(Command::Prewarm);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_parked() -> (Self, mpsc::Receiver<Command>) {
+        let (engine, commands) = Self::for_test();
+        engine.preload_available.store(true, Ordering::Release);
+        (engine, commands)
+    }
+}
+
+impl TranscriptionEngine {
+    /// Whether the model holds the `selection` as of its last finished
+    /// command (including a parked model, never a failed reload). Readable
+    /// while dictation runs, unlike the model itself.
+    pub(crate) fn holds(&self, selection: &TranscriptionSelection) -> bool {
+        self.held
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .holds(selection)
+    }
+
+    /// The selection the model held after its last finished command.
+    pub(crate) fn held_selection(&self) -> Option<TranscriptionSelection> {
+        self.held
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .selection()
+    }
+
+    /// Where the model held after its last finished command runs, for
+    /// `hex status`: `None` before a load and once it is unloaded.
+    pub(crate) fn held_backend(&self) -> Option<SpeechBackend> {
+        self.held
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .backend()
+    }
+
+    /// Why a live stream cannot open for a capture, when it can't: the
+    /// model's own definition doesn't stream, or it streams in principle but
+    /// not on the device it loaded on (a CPU, or a GPU whose stream probe
+    /// failed). `None` when a stream can open.
+    pub(crate) fn stream_refusal(&self) -> Option<&'static str> {
+        self.held
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stream_refusal()
     }
 }
 
@@ -244,6 +342,22 @@ impl HeldState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cohere_metal_parks_with_the_last_language_and_no_streams() {
+        use crate::transcription::Transcriber;
+        let metal = crate::cohere_metal::CohereMetal::for_test("fr");
+        let selection = metal.selection().clone();
+        let mut slot = ModelSlot::loaded(Model::serving(Transcriber::CohereMetal(metal)));
+        assert!(slot.snapshot().holds(&selection));
+        assert_eq!(slot.park(), Some(selection.clone()));
+        assert!(slot.model().is_none());
+        assert!(slot.snapshot().holds(&selection));
+        assert!(!slot.snapshot().streams());
+        assert_eq!(slot.reload_target(), Some(selection));
+        assert_eq!(slot.park(), None);
+    }
 
     #[test]
     fn parked_counts_as_held_while_reload_failed_does_not_and_clears_streaming() {
