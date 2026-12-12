@@ -23,7 +23,6 @@ mod meeting_levels;
 mod model_prepare;
 pub(crate) mod processing;
 mod streams;
-mod text_processing;
 pub(crate) mod timestamps;
 mod transcriptions;
 
@@ -881,13 +880,6 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                     tracing::debug!(%error, "developer control client disconnected");
                 }
             }
-            RequestAction::ProcessText(admitted) => {
-                if let Some(response) = text_processing::respond(&mut stream, admitted, &context)
-                    && let Err(error) = write_response(&mut stream, response)
-                {
-                    tracing::debug!(%error, "processing client disconnected");
-                }
-            }
             RequestAction::Control {
                 content_length,
                 body_prefix,
@@ -1007,9 +999,6 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
             &context.processing,
             &context.timestamps,
         );
-    }
-    if request.method == "POST" && path == text_processing::PATH {
-        return text_processing::action(request, &context.processing);
     }
     if request.method == "POST" && developer::routes(path) {
         return developer::action(request, context);
@@ -1382,8 +1371,6 @@ enum RequestAction {
         /// `timestamps=segment|word` was asked for, and the lab allows it.
         timestamps: crate::transcription::transcript::TimestampLevel,
     },
-    /// `POST /processing`: a text for Global mode's output processing.
-    ProcessText(text_processing::Admitted),
     Developer(developer::Action),
     Control {
         content_length: usize,

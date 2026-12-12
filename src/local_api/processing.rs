@@ -1,8 +1,8 @@
 //! Optional output processing on transcription responses: the `process`
-//! query on `POST /transcriptions`, `POST /streams/{id}/finish`, and
-//! `POST /processing` (Labs › Process API transcripts). The app installs a
-//! processor built from its dictation pipeline; this module owns the query,
-//! the gates, and the `processed` field.
+//! query on `POST /transcriptions` and `POST /streams/{id}/finish`
+//! (Labs › Process API transcripts). The app installs a processor built from
+//! its dictation pipeline; this module owns the query, the gates, and the
+//! `processed` field.
 //!
 //! Processing never pastes, saves History, updates the last dictation, or
 //! touches the clipboard: the app's processor only returns text, and every
@@ -219,7 +219,7 @@ pub(crate) fn profiles_processor(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
@@ -232,7 +232,7 @@ pub(super) mod tests {
 
     static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-    pub(in crate::local_api) fn start(processing: Processing) -> LocalApi {
+    fn start(processing: Processing) -> LocalApi {
         let directory = std::env::temp_dir().join(format!(
             "hex-api-processing-{}-{}",
             std::process::id(),
@@ -261,7 +261,7 @@ pub(super) mod tests {
     }
 
     /// Sends one request and returns its status and body.
-    pub(in crate::local_api) fn send(api: &LocalApi, request: &str, body: &[u8]) -> (u16, String) {
+    fn send(api: &LocalApi, request: &str, body: &[u8]) -> (u16, String) {
         let mut connection = TcpStream::connect(("127.0.0.1", api.document.port)).unwrap();
         connection
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -367,15 +367,15 @@ pub(super) mod tests {
     }
 
     /// The flags as a router test wants them: the lab gate and a processor.
-    pub(in crate::local_api) fn off() -> Processing {
+    fn off() -> Processing {
         Processing::gated(Some(processor()), || false)
     }
 
-    pub(in crate::local_api) fn on_without_processor() -> Processing {
+    fn on_without_processor() -> Processing {
         Processing::gated(None, || true)
     }
 
-    pub(in crate::local_api) fn on() -> Processing {
+    fn on() -> Processing {
         Processing::gated(Some(processor()), || true)
     }
 
