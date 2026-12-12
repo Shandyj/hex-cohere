@@ -92,7 +92,7 @@ fn nav_row(
         .radius(p.k.radius.sm)
         .hover(c.hover)
         .press(c.pressed)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| press(ui, tx))
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| press(ui, tx))
         .child(
             rune::icon(icon, 16.0)
                 .key("icon")
@@ -117,7 +117,7 @@ fn nav_row(
         .role("none")
         .pt(NAV_ROW_GAP / 2.0)
         .pb(NAV_ROW_GAP / 2.0)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| in_slot(ui, tx))
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| in_slot(ui, tx))
         .child(item.grow(1.0))
 }
 
@@ -243,10 +243,6 @@ pub(super) struct LabDrafts {
 pub(super) const FLASH: std::time::Duration = std::time::Duration::from_millis(1500);
 
 impl Store {
-    fn query(&self) -> String {
-        self.search.text.trim().to_lowercase()
-    }
-
     /// Starts the phrase field at `saved` when Labs opens or its lab turns on.
     pub(super) fn sync_phrase(&mut self, saved: &str) {
         self.phrase = TextEdit::new(saved.to_owned());
