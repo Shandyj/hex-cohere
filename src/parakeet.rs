@@ -1290,10 +1290,10 @@ impl Parakeet {
             },
             ..Default::default()
         };
-        if let (Some(selection), Some(definition)) = (selection, &definition) {
+        if let (Some(selection), Some(definition)) = (selection, definition) {
             let runtime_language = crate::transcription::gguf_session::validate_gguf_artifact(
                 model_path,
-                definition,
+                &definition,
                 &architecture,
                 &variant,
                 selection,
@@ -1314,10 +1314,7 @@ impl Parakeet {
             }
             options.language = runtime_language;
         }
-        let mut session = OfflineGgufSession::new(model)?;
-        if let (Some(selection), Some(definition)) = (selection, &definition) {
-            session.limit_auto_languages(definition, &selection.language);
-        }
+        let session = OfflineGgufSession::new(model)?;
         let weights_bytes = std::fs::metadata(model_path).map_or(0, |meta| meta.len() as usize);
         Ok(Self {
             session,
