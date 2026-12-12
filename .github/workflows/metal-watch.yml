@@ -1,0 +1,53 @@
+name: Watch Hex and Swift for Metal changes
+on:
+  schedule:
+    # Check calendar dates instead of restarting an alternating schedule each month.
+    - cron: '17 9 * * *'
+      timezone: Europe/London
+  workflow_dispatch:
+    inputs:
+      test_delivery:
+        description: Send a signed connection check even without new upstream changes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metal-upstream-monitor
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.repository == 'Shandyj/hex-cohere' && github.ref == 'refs/heads/cohere-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/metal_watch.py
+            /.github/test_metal_watch.py
+          sparse-checkout-cone-mode: false
+      - name: Check monitor behaviour
+        run: python3 -B .github/test_metal_watch.py
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: metal-watch-state.json
+          key: metal-scan-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: metal-scan-v1-
+      - name: Review changed paths and notify T3 when needed
+        id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WATCH_URL: ${{ secrets.METAL_WATCH_URL }}
+          WATCH_KEY: ${{ secrets.METAL_WATCH_KEY }}
+          TEST_DELIVERY: ${{ inputs.test_delivery }}
+        run: python3 -I .github/metal_watch.py
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.scan.outputs.scanned == 'true'
+        with:
+          path: metal-watch-state.json
+          key: metal-scan-v1-${{ github.run_id }}-${{ github.run_attempt }}
