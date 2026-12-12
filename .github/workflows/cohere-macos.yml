@@ -1,14 +1,24 @@
 name: Hex-Cohere-Metal for Apple Silicon
 on:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '23 * * * *' # Dev
+    - cron: '53 * * * *' # Stable
   workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        description: Release channel
+        options: [stable, dev]
+        default: stable
+        required: true
+
+run-name: Hex-Cohere-Metal · ${{ inputs.channel || (github.event.schedule == '23 * * * *' && 'dev' || 'stable') }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: cohere-macos
+  group: cohere-macos-${{ inputs.channel || (github.event.schedule == '23 * * * *' && 'dev' || 'stable') }}
   cancel-in-progress: false
 
 jobs:
@@ -17,21 +27,36 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      channel: ${{ steps.refs.outputs.channel }}
       hex: ${{ steps.refs.outputs.hex }}
       metal: ${{ steps.refs.outputs.metal }}
       tag: ${{ steps.refs.outputs.tag }}
       build: ${{ steps.refs.outputs.build }}
     steps:
       - id: refs
-        name: Compare both upstream heads with published builds
+        name: Resolve immutable inputs and skip published builds
         env:
+          CHANNEL: ${{ inputs.channel || (github.event.schedule == '23 * * * *' && 'dev' || 'stable') }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          hex=$(git ls-remote --exit-code https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
-          metal=$(git ls-remote --exit-code https://github.com/BradleyFarquharson/cohere-metal.git refs/heads/main | cut -f1)
+          case "$CHANNEL" in
+            stable)
+              release=$(gh api repos/anomalyco/hex/releases/latest --jq .tag_name)
+              [[ $release =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+              hex=$(gh api "repos/anomalyco/hex/commits/$release" --jq .sha)
+              # Promote the Swift pin deliberately, independently of upstream main.
+              metal=e7611bee7006809b59dbf3233b163e1f16e95718
+              ;;
+            dev)
+              hex=$(git ls-remote --exit-code https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
+              metal=$(git ls-remote --exit-code https://github.com/BradleyFarquharson/cohere-metal.git refs/heads/main | cut -f1)
+              ;;
+            *) exit 1 ;;
+          esac
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           [[ $hex =~ ^[0-9a-f]{40}$ && $metal =~ ^[0-9a-f]{40}$ ]]
-          tag="cohere-${hex:0:12}-${metal:0:12}-${GITHUB_SHA:0:12}"
+          tag="cohere-$CHANNEL-${hex:0:12}-${metal:0:12}-${GITHUB_SHA:0:12}"
           build=true
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
             build=false
@@ -45,6 +70,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 100
     env: &revisions
+      CHANNEL: ${{ needs.revisions.outputs.channel }}
       HEX_SHA: ${{ needs.revisions.outputs.hex }}
       METAL_SHA: ${{ needs.revisions.outputs.metal }}
     outputs:
@@ -70,7 +96,16 @@ jobs:
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
           git fetch --quiet --no-tags origin "$GITHUB_SHA"
           git fetch --quiet --no-tags https://github.com/anomalyco/hex.git "$HEX_SHA"
-          if ! merged=$(git merge-tree --write-tree "$GITHUB_SHA" "$HEX_SHA"); then
+          base=3acd4fb37613473fc925f6527d132f455f893ebc
+          target=$HEX_SHA
+          # 3.8.1 predates the language report used by the fork's UK rules.
+          # Backport only that upstream change, preserving the release's GGUF pin.
+          if [[ $CHANNEL == stable && $HEX_SHA == 48df8ee66f84a9aff86f8dfecb386b3daf4fd06c ]]; then
+            heard=83deabf8bb9fe4040ba4042cd6285dcc22059d54
+            target=$(git merge-tree --write-tree --merge-base="$heard^" "$HEX_SHA" "$heard")
+          fi
+          # Apply only the fork delta, even when the release predates our base.
+          if ! merged=$(git merge-tree --write-tree --merge-base="$base" "$GITHUB_SHA" "$target"); then
             echo "$merged" >&2
             exit 1
           fi
@@ -81,7 +116,8 @@ jobs:
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - name: Check out the exact Swift engine
+      - &checkout
+        name: Check out the exact Swift engine
         env:
           TREE: ${{ steps.source.outputs.tree }}
         run: |
@@ -94,7 +130,8 @@ jobs:
           git -C "$sub" fetch -q --no-tags https://github.com/BradleyFarquharson/cohere-metal.git "$METAL_SHA"
           git -C "$sub" switch --detach "$METAL_SHA"
           test "$(git -C "$sub" rev-parse HEAD)" = "$METAL_SHA"
-      - name: Install build tools
+      - &tools
+        name: Install build tools
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
@@ -105,6 +142,7 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.100.1
           HEX_TEST_BUILD: '1'
           HEX_COHERE_BUILD: ${{ github.run_number }}
+          HEX_BUILD_CHANNEL: ${{ needs.revisions.outputs.channel }}
           HEX_COMMIT: ${{ needs.revisions.outputs.hex }}
           HEX_NO_AUDIO: '1'
           CARGO_BUILD_JOBS: '3'
@@ -121,6 +159,8 @@ jobs:
           for name in CFBundleName CFBundleDisplayName; do
             plutil -replace "$name" -string Hex-Cohere-Metal "$bundle/Contents/Info.plist"
           done
+          plutil -insert HexCohereChannel -string "$CHANNEL" "$bundle/Contents/Info.plist"
+          plutil -insert HexCohereBuild -string "$GITHUB_RUN_NUMBER" "$bundle/Contents/Info.plist"
           codesign --force --sign - --entitlements .github/release/hex.entitlements "$bundle"
           codesign --verify --deep --strict "$bundle"
           exe="$bundle/Contents/MacOS/hex"
@@ -170,8 +210,36 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  updater-tests:
+    needs: revisions
+    if: needs.revisions.outputs.build == 'true'
+    runs-on: macos-26
+    timeout-minutes: 70
+    env: *revisions
+    steps:
+      - *source
+      - *checkout
+      - *tools
+      - name: Test the updater in an isolated Mac checkout
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+          CARGO_BUILD_JOBS: '3'
+          HEX_TEST_BUILD: '1'
+          HEX_LOCAL_BUILD: '1'
+          HEX_DISABLE_UPDATES: '1'
+        run: |
+          set -euo pipefail
+          export HEX_APPLICATION_SUPPORT_DIR="$RUNNER_TEMP/test-support"
+          rustup component add rustfmt
+          scripts/setup.sh
+          # Scope the test-only checkout to desktop sources. Upstream iOS
+          # exceeds the file limit and some upstream tests need rustfmt.
+          git rm -qr --cached --ignore-unmatch ios
+          cargo fmt --all
+          scripts/check updater::
+
   publish:
-    needs: [revisions, build]
+    needs: [revisions, build, updater-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -233,28 +301,53 @@ jobs:
           set -euo pipefail
           test "$(git ls-remote origin refs/heads/cohere-dev | cut -f1)" = "$GITHUB_SHA"
           parents=(-p "$GITHUB_SHA")
-          previous=$(git ls-remote origin refs/heads/cohere-tested | cut -f1)
+          branch=cohere-tested
+          flags=(--prerelease)
+          if [[ $CHANNEL == stable ]]; then
+            branch=cohere-stable
+            flags=(--latest)
+          fi
+          previous=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
           if [[ -n "$previous" && "$previous" != "$GITHUB_SHA" ]]; then
             git fetch -q --no-tags origin "$previous"
             parents+=(-p "$previous")
           fi
           commit=$(git commit-tree "$TREE" "${parents[@]}" -m "Hex $HEX_SHA with Swift cohere-metal $METAL_SHA")
           gh auth setup-git
-          git push origin "$commit:refs/heads/cohere-tested"
+          git push origin "$commit:refs/heads/$branch"
           cat > "$RUNNER_TEMP/notes.md" <<NOTES
-          Unofficial Hex-Cohere-Metal for Apple Silicon, build $GITHUB_RUN_NUMBER. Ad-hoc signed, without Apple notarization.
+          Unofficial Hex-Cohere-Metal for Apple Silicon, **$CHANNEL** build $GITHUB_RUN_NUMBER. Ad-hoc signed, without Apple notarization.
           Open the DMG and drag **Hex-Cohere-Metal.app** to Applications. macOS may block the first launch.
-          This build checks for signed ZIP updates from this fork and installs them on quit or restart.
+          Choose **General → Update channel** to switch between Stable and Dev.
+          Confirm the switch and restart to apply the signed ZIP update.
+          Stable tracks tagged Hex releases with a pinned Swift engine. Dev follows both upstream heads.
+          Hex 3.8.1 Stable includes the [English language reporting backport](https://github.com/anomalyco/hex/commit/83deabf8bb9fe4040ba4042cd6285dcc22059d54).
           Select Cohere Transcribe 2 Nano (cohere-metal, 8-bit) on macOS 26+ with M3 or newer
           to download the pinned model from Hugging Face (approximately 486 MB).
           The runner checks packaging and unsupported-device behaviour. GPU inference is not tested here.
 
-          - [Hex dev](https://github.com/anomalyco/hex/commit/$HEX_SHA)
+          - [Hex $CHANNEL](https://github.com/anomalyco/hex/commit/$HEX_SHA)
           - [Swift cohere-metal](https://github.com/BradleyFarquharson/cohere-metal/commit/$METAL_SHA)
           - [Fork source](https://github.com/$GITHUB_REPOSITORY/commit/$commit)
           - [Build log](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           NOTES
           gh release create "$TAG" dist/Hex-Cohere-Metal-arm64.{zip,dmg,update} dist/SHA256SUMS \
-            -R "$GITHUB_REPOSITORY" --target "$commit" --latest \
-            --title "Hex-Cohere-Metal · Hex ${HEX_SHA:0:8} · Swift ${METAL_SHA:0:8}" \
+            -R "$GITHUB_REPOSITORY" --target "$commit" "${flags[@]}" \
+            --title "Hex-Cohere-Metal · ${CHANNEL^} · Hex ${HEX_SHA:0:8} · Swift ${METAL_SHA:0:8}" \
             --notes-file "$RUNNER_TEMP/notes.md"
+          # GitHub's latest endpoint serves only Stable, including to build 6.
+          # Publish the signed Dev pointer only after its immutable assets exist.
+          if [[ $CHANNEL == dev ]]; then
+            feed=refs/heads/cohere-dev-feed
+            old=$(git ls-remote origin "$feed" | cut -f1)
+            parents=()
+            if [[ -n "$old" ]]; then
+              git fetch -q --no-tags origin "$old"
+              parents=(-p "$old")
+            fi
+            name=Hex-Cohere-Metal-arm64.update
+            blob=$(git hash-object -w "dist/$name")
+            tree=$(printf '100644 blob %s\t%s\n' "$blob" "$name" | git mktree)
+            pointer=$(git commit-tree "$tree" "${parents[@]}" -m "Dev update $TAG")
+            git push origin "$pointer:$feed"
+          fi

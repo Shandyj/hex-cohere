@@ -1,7 +1,7 @@
 # Hex-Cohere-Metal
 
-This unofficial Apple Silicon build follows [Hex dev](https://github.com/anomalyco/hex/tree/dev)
-and [cohere-metal main](https://github.com/BradleyFarquharson/cohere-metal).
+This unofficial Apple Silicon fork offers Stable and Dev builds of Hex with
+[Swift cohere-metal](https://github.com/BradleyFarquharson/cohere-metal).
 It compiles the upstream Swift engine and embeds the matching Metal kernels
 in **Hex-Cohere-Metal.app**. It uses an independent update feed.
 
@@ -64,29 +64,44 @@ rebuilding both the Swift bridge and its bundled resources.
 
 See [the original Hex documentation](docs/README.md) for general features.
 
-## Development builds
+## Release channels
+
+**Stable** is the [default download](https://github.com/Shandyj/hex-cohere/releases/latest).
+It follows the latest published Hex desktop release and a reviewed Swift
+commit pinned in the workflow. Build 6 receives this channel through the
+existing signed update URL. For Hex v3.8.1 only, the workflow backports
+[language reporting](https://github.com/anomalyco/hex/commit/83deabf8bb9fe4040ba4042cd6285dcc22059d54)
+for English cleanup and UK formatting. Stable keeps that tag’s GGUF dependency
+and hides developer-only labs.
+
+**Dev** prereleases track Hex dev and cohere-metal main. Both channels use
+the same app and data. Choose **General → Update channel**, confirm
+**Switch to Stable** or **Switch to Dev** and use **Restart to update**.
+A switch can install an earlier build. Allow the app to finish a recording
+before restarting. Settings for features missing from an earlier release
+may not carry over.
 
 [GitHub Actions](https://github.com/Shandyj/hex-cohere/actions/workflows/cohere-macos.yml)
-checks both upstream branches hourly at minute 23 UTC. Use **Run workflow**
-on `cohere-dev` for an immediate check. GitHub can delay scheduled jobs.
-Unchanged revisions with a published release skip the Mac build.
-
-The default branch `cohere-dev` holds the integration and trusted workflow.
-Each candidate merges upstream Hex into that integration and updates the Swift
-submodule to a specific commit. The workflow keeps the fork's own workflow
-files. The `cohere-tested` branch records source snapshots after successful
-build checks. Conflicts or build failures leave the previous release available.
-Each [release](https://github.com/Shandyj/hex-cohere/releases) links its inputs.
+checks hourly at minute 23 for Dev and 53 for Stable. **Run workflow** on
+`cohere-dev` accepts either channel. Both use
+`cohere-<channel>-<hex SHA>-<swift SHA>-<fork SHA>` with 12-digit prefixes.
+Existing releases skip compilation. Each job applies changes relative to
+the fork base `3acd4fb37613` to the selected Hex revision and restores the
+fork’s trusted workflows. Update that base when rebasing the integration.
+Successful source snapshots go to `cohere-stable` or `cohere-tested` (Dev).
+A conflict, failed build or failed updater test blocks publication.
 
 ## Updating the app
 
-Numbered builds check this fork on startup and hourly. The refresh button
-checks immediately. The app verifies the Ed25519 signature on
-`Hex-Cohere-Metal-arm64.update` against the [public key](src/updater/cohere.pub),
-accepts only newer build numbers, then checks the ZIP size, SHA-256, bundle
-identity, version and code signature. **Restart to update** applies it,
-or quit to install for the next launch. Read-only or renamed copies get a
-download link instead. Keep the previous download in case you need to roll back.
+Numbered builds check at startup, then hourly on Stable or every ten minutes
+on Dev. The refresh button checks immediately. Stable uses GitHub Latest.
+The `cohere-dev-feed` branch contains only the signed Dev manifest. Both
+check the Ed25519 signature against the [public key](src/updater/cohere.pub)
+and the channel in the signed tag, then verify ZIP size, SHA-256, bundle
+identity, version and code signature. Same-channel builds must be newer.
+Switch confirmation is tied to the offered ZIP. Changing the selection
+invalidates a pending update from the other channel. Quit to apply a staged
+update at the next launch. Read-only or renamed copies get a download link.
 
 The build job has no signing key. A separate publisher checks both downloads
 and uses the repository secret `COHERE_UPDATE_ED25519` only to sign the

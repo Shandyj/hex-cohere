@@ -8,6 +8,15 @@ pub fn is_dev_build() -> bool {
     if STABLE.get() {
         return false;
     }
+    // Published Stable keeps the fork's isolated data paths without enabling Dev labs.
+    #[cfg(target_os = "macos")]
+    if option_env!("HEX_BUILD_CHANNEL") == Some("stable")
+        && option_env!("HEX_COHERE_BUILD").is_some()
+        && crate::app_paths::is_macos_test_build()
+        && !crate::app_paths::is_local_build()
+    {
+        return false;
+    }
     is_dev_build_for(
         cfg!(debug_assertions),
         cfg!(test),

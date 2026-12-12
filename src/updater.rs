@@ -421,6 +421,8 @@ impl Core {
             tracing::info!(reason = hold, "Restart to update waits for a meeting");
             return false;
         }
+        #[cfg(target_os = "macos")]
+        cohere::discard_unselected(self);
         let result = match &self.staged {
             Some(update) => {
                 platform::restart_into(&update.staged).map_err(|error| format!("{error:#}"))
@@ -447,6 +449,7 @@ impl Core {
         if matches!(self.phase, Phase::Applied | Phase::Disabled(_)) {
             return;
         }
+        cohere::discard_unselected(self);
         if let Some(update) = &self.staged {
             platform::install_on_quit(&update.staged);
             self.phase = Phase::Applied;
@@ -848,7 +851,15 @@ fn check(
 ) -> Result<Phase> {
     #[cfg(target_os = "macos")]
     if let Some(build) = cohere::running_build() {
-        return cohere::check(shared, method, cache, staged, restarting, build);
+        return cohere::check(
+            shared,
+            method,
+            cache,
+            staged,
+            restarting,
+            build,
+            confirmed_switch,
+        );
     }
     let updates = updates_dir()?;
     // Read each check, so a change from the window or `hex settings` applies

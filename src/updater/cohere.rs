@@ -1,10 +1,11 @@
 //! Signed GitHub Releases feed for numbered Apple Silicon Hex-Cohere-Metal builds.
-//! Only the trusted publisher has the private key. No channel, host, target
-//! path or public key can be selected by settings or by an unsigned response.
+//! A saved channel selects one of two fixed feeds. The signed tag binds the
+//! release to that channel, including for an explicitly confirmed downgrade.
 use super::{
     AdoptOutcome, MANIFEST_TIMEOUT, Method, Phase, RESTART_MANIFEST_TIMEOUT, Shared, StagedUpdate,
     lock, platform, protocol, transport, updates_dir,
 };
+use super::{AppSettings, Available, Core, UpdateChannel, build_channel};
 use color_eyre::eyre::{Result, WrapErr, ensure, eyre};
 use ed25519_dalek::{Signature, VerifyingKey};
 use std::time::Instant;
@@ -44,7 +45,7 @@ fn decode<const N: usize>(hex: &str) -> Result<[u8; N]> {
 }
 
 impl Manifest {
-    fn verified(text: &str, key: &[u8; 32]) -> Result<Self> {
+    fn verified(text: &str, key: &[u8; 32], channel: UpdateChannel) -> Result<Self> {
         let (signature, json) = text
             .split_once('\n')
             .ok_or_else(|| eyre!("missing signature"))?;
@@ -57,7 +58,7 @@ impl Manifest {
             "wrong update target"
         );
         ensure!(
-            m.tag.starts_with("cohere-")
+            m.tag.starts_with(&format!("cohere-{}-", channel.name()))
                 && protocol::is_version_name(&m.tag)
                 && protocol::is_version_name(&m.version),
             "invalid release name"
@@ -72,8 +73,72 @@ impl Manifest {
         format!("{ROOT}/download/{}/Hex-Cohere-Metal-arm64.{ext}", self.tag)
     }
 
-    fn newer(&self, running: u64, staged: Option<u64>) -> bool {
-        self.build > running.max(staged.unwrap_or(0))
+    fn decision(
+        &self,
+        running: u64,
+        staged: Option<u64>,
+        switching: bool,
+        confirmed: Option<&str>,
+    ) -> Action {
+        if let Some(build) = staged
+            && (switching || self.build <= build)
+        {
+            // A confirmed switch is bound to the exact ZIP. Never silently
+            // replace it during the final check before restart.
+            return Action::Keep;
+        }
+        if switching {
+            if confirmed != Some(self.sha256.as_str()) {
+                return Action::Confirm;
+            }
+        } else if self.build <= running {
+            return Action::Current;
+        }
+        Action::Download
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Action {
+    Current,
+    Keep,
+    Confirm,
+    Download,
+}
+
+fn selected() -> UpdateChannel {
+    AppSettings::saved_update_channel().unwrap_or_else(build_channel)
+}
+
+fn feed(channel: UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::Stable => {
+            "https://github.com/Shandyj/hex-cohere/releases/latest/download/Hex-Cohere-Metal-arm64.update"
+        }
+        UpdateChannel::Dev => {
+            "https://raw.githubusercontent.com/Shandyj/hex-cohere/cohere-dev-feed/Hex-Cohere-Metal-arm64.update"
+        }
+    }
+}
+
+fn staged_build(version: &str, channel: UpdateChannel) -> Option<u64> {
+    let (name, number) = version.split_once('-')?;
+    if name != channel.name() {
+        return None;
+    }
+    number.parse().ok()
+}
+
+// Recheck even on quit or failed restart checks. A preference change during
+// download must never install the previously selected channel.
+pub(super) fn discard_unselected(core: &mut Core) {
+    if running_build().is_some()
+        && let Some(staged) = core.staged.as_ref()
+        && staged_build(&staged.version, selected()).is_none()
+        && let Some(staged) = core.staged.take()
+    {
+        platform::discard(&staged.staged);
+        core.notes = None;
     }
 }
 
@@ -84,35 +149,44 @@ pub(super) fn check(
     staged: Option<&StagedUpdate>,
     restarting: bool,
     running: u64,
+    confirmed_switch: Option<&str>,
 ) -> Result<Phase> {
+    let channel = selected();
+    let switching = channel != build_channel();
+    let prior = staged.and_then(|s| staged_build(&s.version, channel));
+    if staged.is_some() && prior.is_none() {
+        discard_unselected(&mut lock(&shared.core));
+    }
     let dir = updates_dir()?;
-    let agent = transport::user_agent("cohere", crate::VERSION);
-    lock(&shared.core).last_check = Some(("cohere".into(), Instant::now()));
+    let agent = transport::user_agent(build_channel().name(), crate::VERSION);
+    lock(&shared.core).last_check = Some((channel.name().into(), Instant::now()));
     let timeout = if restarting {
         RESTART_MANIFEST_TIMEOUT
     } else {
         MANIFEST_TIMEOUT
     };
-    let text = cache.fetch(
-        &format!("{ROOT}/latest/download/Hex-Cohere-Metal-arm64.update"),
-        &agent,
-        &dir,
-        timeout,
-    )?;
-    let m = Manifest::verified(&text, &decode(PUBLIC_KEY.trim())?)?;
-    // The upstream version can be identical for several successive builds.
-    let staged_build = staged.map(|s| s.version.parse::<u64>()).transpose()?;
-    if !m.newer(running, staged_build) {
-        if staged.is_some() {
-            return Ok(Phase::Staged);
+    let text = cache.fetch(feed(channel), &agent, &dir, timeout)?;
+    let m = Manifest::verified(&text, &decode(PUBLIC_KEY.trim())?, channel)?;
+    let direct = matches!(method, Method::Direct { .. });
+    match m.decision(running, prior, switching, confirmed_switch) {
+        Action::Keep => return Ok(Phase::Staged),
+        Action::Current => {
+            transport::prune(&dir, None);
+            return Ok(Phase::Idle);
         }
-        transport::prune(&dir, None);
-        return Ok(Phase::Idle);
-    }
-    if !matches!(method, Method::Direct { .. }) {
-        return Ok(Phase::Available(super::Available::Download {
-            url: m.asset("dmg"),
-        }));
+        _ if !direct => {
+            return Ok(Phase::Available(Available::Download {
+                url: m.asset("dmg"),
+            }));
+        }
+        Action::Confirm => {
+            return Ok(Phase::Available(Available::Switch {
+                channel: channel.name().into(),
+                version: format!("{} ({})", m.version, m.build),
+                sha256: m.sha256,
+            }));
+        }
+        Action::Download => {}
     }
     let target = protocol::Target {
         url: m.asset("zip"),
@@ -123,11 +197,15 @@ pub(super) fn check(
     transport::prune(&dir, Some(&target.sha256));
     let archive = transport::download(&target.url, &agent, &target, &dir, Some(&shared.canceled))?;
     let staged = platform::stage_cohere(&archive, &m.version, m.build)?;
+    if selected() != channel {
+        platform::discard(&staged);
+        return Ok(Phase::Idle);
+    }
     let outcome = lock(&shared.core).adopt_staged(
         StagedUpdate {
             staged: staged.clone(),
             sha256: target.sha256,
-            version: m.build.to_string(),
+            version: format!("{}-{}", channel.name(), m.build),
         },
         crate::desktop::process_exit::quitting(),
     );
@@ -159,24 +237,38 @@ mod tests {
         let key = SigningKey::from_bytes(&[42; 32]);
         let public = key.verifying_key().to_bytes();
         let mut value = serde_json::json!({
-            "format":"anomaly.hex.test.arm64.v1", "build":8, "tag":"cohere-abc",
+            "format":"anomaly.hex.test.arm64.v1", "build":8, "tag":"cohere-stable-abc",
             "version":"3.8.1", "size":100, "sha256":"a".repeat(64), "dmg_sha256":"b".repeat(64)
         });
         let signed = sign(&key, &value);
-        let m = Manifest::verified(&signed, &public).unwrap();
-        assert!(m.newer(7, None));
-        assert!(!m.newer(8, None));
-        assert!(!m.newer(9, None));
-        assert!(!m.newer(7, Some(9)));
+        let channel = UpdateChannel::Stable;
+        let m = Manifest::verified(&signed, &public, channel).unwrap();
+        assert!(Manifest::verified(&signed, &public, UpdateChannel::Dev).is_err());
+        let mut dev = value.clone();
+        dev["tag"] = serde_json::json!("cohere-dev-abc");
+        let signed_dev = sign(&key, &dev);
+        assert!(Manifest::verified(&signed_dev, &public, UpdateChannel::Dev).is_ok());
+        assert!(Manifest::verified(&signed_dev, &public, channel).is_err());
+        assert_eq!(m.decision(7, None, false, None), Action::Download);
+        assert_eq!(m.decision(8, None, false, None), Action::Current);
+        assert_eq!(m.decision(9, None, false, Some(&m.sha256)), Action::Current);
+        assert_eq!(m.decision(7, Some(9), false, None), Action::Keep);
+        assert_eq!(m.decision(9, None, true, None), Action::Confirm);
+        assert_eq!(m.decision(7, None, true, Some("stale")), Action::Confirm);
+        assert_eq!(m.decision(9, None, true, Some(&m.sha256)), Action::Download);
+        assert_eq!(m.decision(9, Some(7), true, None), Action::Keep);
+        assert_eq!(staged_build("stable-8", channel), Some(8));
+        assert_eq!(staged_build("dev-8", channel), None);
+        assert_ne!(feed(channel), feed(UpdateChannel::Dev));
         assert_eq!(
             m.asset("zip"),
-            format!("{ROOT}/download/cohere-abc/Hex-Cohere-Metal-arm64.zip")
+            format!("{ROOT}/download/cohere-stable-abc/Hex-Cohere-Metal-arm64.zip")
         );
-        assert!(Manifest::verified(&signed, &decode(PUBLIC_KEY.trim()).unwrap()).is_err());
-        assert!(Manifest::verified(&signed.replace("100", "101"), &public).is_err());
-        assert!(Manifest::verified("unsigned", &public).is_err());
+        assert!(Manifest::verified(&signed, &decode(PUBLIC_KEY.trim()).unwrap(), channel).is_err());
+        assert!(Manifest::verified(&signed.replace("100", "101"), &public, channel).is_err());
+        assert!(Manifest::verified("unsigned", &public, channel).is_err());
         for (field, bad) in [
-            ("tag", "cohere-../evil"),
+            ("tag", "cohere-stable-../evil"),
             ("version", ".."),
             ("format", "anomaly.hex"),
             ("sha256", "abc"),
@@ -184,7 +276,7 @@ mod tests {
         ] {
             let original = value[field].take();
             value[field] = bad.into();
-            assert!(Manifest::verified(&sign(&key, &value), &public).is_err());
+            assert!(Manifest::verified(&sign(&key, &value), &public, channel).is_err());
             value[field] = original;
         }
     }
