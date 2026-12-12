@@ -63,6 +63,10 @@ jobs:
         run: |
           set -euo pipefail
           git init -q .
+          # This index contains a gitlink, but the publisher has no submodule
+          # checkout. Only the Mac job fetches the exact Swift commit below.
+          git config fetch.recurseSubmodules false
+          git config push.recurseSubmodules no
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
           git fetch --quiet --no-tags origin "$GITHUB_SHA"
           git fetch --quiet --no-tags https://github.com/anomalyco/hex.git "$HEX_SHA"
