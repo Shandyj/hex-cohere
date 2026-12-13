@@ -154,11 +154,11 @@ impl<F: FnMut(&str, PasteMode) -> Result<String>> OutputAdapter for MacOutputAda
             return Err(error.to_string());
         }
         let started = Instant::now();
-        self.handed_to_paste_at = Some(started);
         let pasted = (self.paste)(text, mode).map_err(|error| error.to_string())?;
         // The paste returns once ⌘V went, so this is when Return's settle
         // starts, counted once.
         let pasted_at = Instant::now();
+        self.handed_to_paste_at = Some(started);
         self.text_paste_ms = Some(pasted_at.duration_since(started).as_millis());
         self.inserted_at = Some(pasted_at);
         let generation = crate::paste::paste_generation();

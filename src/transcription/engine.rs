@@ -178,17 +178,23 @@ pub(crate) enum Command {
         stream: u64,
         reply: SyncSender<Result<String, String>>,
     },
-    /// A dictation began. macOS restores a parked model, other platforms
-    /// warm already loaded weights on silence.
+    /// A dictation began: an idle loaded model runs a short warm-up on
+    /// silence, so its weights are back on the device before the clip
+    /// arrives (#3718). A parked model stays parked, and a model that ran
+    /// recently skips it.
+    #[cfg(not(target_os = "macos"))]
     Prewarm,
+    /// Work that needs the model itself, such as loading or switching it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Run(Box<dyn FnOnce(&mut Model) + Send>),
+    /// Restores a parked model on macOS when a dictation shortcut is pressed.
+    #[cfg(target_os = "macos")]
+    Preload,
     #[cfg(target_os = "macos")]
     Park(
         crate::transcription::models::TranscriptionSelection,
         SyncSender<()>,
     ),
-    /// Work that needs the model itself, such as loading or switching it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Run(Box<dyn FnOnce(&mut Model) + Send>),
     /// Drops the model, then loads `selection` in its place, for a GPU with
     /// no room for both (#1170). Replies once the load commits or fails.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -359,12 +365,12 @@ pub struct TranscriptionEngine {
     /// commands leave it off.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     prewarms: bool,
-    /// Set once per park and atomically claimed by the first shortcut press.
-    #[cfg(target_os = "macos")]
-    preload_available: Arc<AtomicBool>,
     held: Held,
     /// Whether the worker is running a dictation stream or finish.
     dictating: Arc<AtomicBool>,
+    /// Set once per park and atomically claimed by the first shortcut press.
+    #[cfg(target_os = "macos")]
+    preload_available: Arc<AtomicBool>,
     next_stream: AtomicU64,
     deadlines: Deadlines,
     thread: Option<JoinHandle<()>>,
@@ -1201,20 +1207,6 @@ impl Worker {
                         }
                     }
                 }
-                #[cfg(target_os = "macos")]
-                Command::Park(selection, reply) => {
-                    self.chunk_cache = None;
-                    self.slot = ModelSlot::parked(selection);
-                    self.publish_slot();
-                    self.preload_available.store(true, Ordering::Release);
-                    let _ = reply.send(());
-                }
-                #[cfg(target_os = "macos")]
-                Command::Prewarm => {
-                    if matches!(self.slot, ModelSlot::Parked { .. }) {
-                        self.model();
-                    }
-                }
                 #[cfg(not(target_os = "macos"))]
                 Command::Prewarm => {
                     if let Some(model) = self.slot.model_mut()
@@ -1231,6 +1223,20 @@ impl Worker {
                     self.chunk_cache = None;
                     if let Some(model) = self.model() {
                         work(model);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Command::Park(selection, reply) => {
+                    self.chunk_cache = None;
+                    self.slot = ModelSlot::parked(selection);
+                    self.publish_slot();
+                    self.preload_available.store(true, Ordering::Release);
+                    let _ = reply.send(());
+                }
+                #[cfg(target_os = "macos")]
+                Command::Preload => {
+                    if matches!(self.slot, ModelSlot::Parked { .. }) {
+                        self.model();
                     }
                 }
                 Command::Reload { selection, reply } => {

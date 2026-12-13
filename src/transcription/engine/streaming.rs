@@ -779,6 +779,7 @@ pub(super) fn drive_stream(
             }
             Command::IgnoreHead { .. } => {}
             // A running stream keeps the model warm.
+            #[cfg(not(target_os = "macos"))]
             Command::Prewarm => {}
             // Background work never interrupts a capture.
             Command::Background { work, .. } => work(None),
@@ -791,6 +792,8 @@ pub(super) fn drive_stream(
             }
             Command::Cancel { stream: s } if s == id => return StreamEnd::Cancelled,
             Command::Cancel { .. } | Command::CancelChunks { .. } => {}
+            #[cfg(target_os = "macos")]
+            Command::Preload => {}
             Command::Finish {
                 stream: Some(s),
                 pause_chunks: _,

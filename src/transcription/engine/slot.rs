@@ -172,7 +172,7 @@ impl TranscriptionEngine {
     pub(crate) fn preload_parked(&self) {
         if self.preload_available.swap(false, Ordering::AcqRel) {
             self.requests.fetch_add(1, Ordering::AcqRel);
-            let _ = self.commands.send(Command::Prewarm);
+            let _ = self.commands.send(Command::Preload);
         }
     }
 

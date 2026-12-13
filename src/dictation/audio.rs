@@ -1692,7 +1692,7 @@ pub(crate) mod tests {
                     reply,
                 }));
                 if parked {
-                    assert!(matches!(commands.try_recv(), Ok(EngineCommand::Prewarm)));
+                    assert!(matches!(commands.try_recv(), Ok(EngineCommand::Preload)));
                 }
                 owner.engine.as_ref().unwrap().preload_parked();
                 assert!(commands.try_recv().is_err());
