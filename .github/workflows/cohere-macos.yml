@@ -166,14 +166,19 @@ jobs:
           exe="$bundle/Contents/MacOS/hex"
           lipo "$exe" -verify_arch arm64
           "$exe" --version
-          for kernel in Kernels Compact Alignment; do
+          obj=$(find target/release/build -name cohere_metal.o -type f)
+          test -f "$obj"
+          # The Swift object and striped kernels share an ABI generated in OUT_DIR.
+          kernels="$bundle/Contents/Resources/CohereMetalKernels"
+          cmp "$(dirname "$obj")/Kernels.metal" "$kernels/Kernels.metal"
+          grep -qF 'kernel void sub_conv0_striped(' "$kernels/Kernels.metal"
+          grep -qF 'kernel void sub_dw_striped(' "$kernels/Kernels.metal"
+          for kernel in Compact Alignment; do
             cmp "native/cohere_metal/cohere-metal/Sources/CohereMetal/$kernel.metal" \
               "$bundle/Contents/Resources/CohereMetalKernels/$kernel.metal"
           done
           # The CLI's model list requires a running GUI. Exercise the exact
           # Swift object from this build headlessly, outside its resources.
-          obj=$(find target/release/build -name cohere_metal.o -type f)
-          test -f "$obj"
           xcrun clang -Wall -Wextra -Werror -O2 -mmacosx-version-min=15.0 -c \
             native/cohere_metal/smoke.c -o "$RUNNER_TEMP/smoke.o"
           xcrun swiftc -target arm64-apple-macosx15.0 "$RUNNER_TEMP/smoke.o" "$obj" \

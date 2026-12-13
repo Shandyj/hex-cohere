@@ -60,7 +60,11 @@ HEX_TEST_BUILD=1 HEX_LOCAL_BUILD=1 scripts/build-app.sh
 Local builds remain `target/app/Hex Test.app` with updates disabled. The app uses the Swift implementation
 through a small C interface. Rust owns the Hex runtime and model selection.
 The upstream Swift source is a pinned submodule. Updating it requires
-rebuilding both the Swift bridge and its bundled resources.
+rebuilding both the Swift bridge and its bundled resources. The fork stages
+its GPU changes in Cargo’s build directory. The encoder reuses four private
+buffers and processes the first two convolutions in 192-row stripes.
+Always bundle the generated `CohereMetalKernels` directory with its matching
+Swift object.
 
 See [the original Hex documentation](docs/README.md) for general features.
 

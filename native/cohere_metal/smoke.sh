@@ -29,15 +29,25 @@ find_bridge_obj() {
   if [ ! -d "$build_dir" ]; then
     return 1
   fi
-  # Pick the most recently built cohere_metal.o produced by build.rs.
-  find "$build_dir" -type f -name 'cohere_metal.o' -exec ls -t {} + 2>/dev/null | head -n 1
+  # Cargo profiles can contain old objects from before the striped kernel ABI.
+  find "$build_dir" -type f -name 'cohere_metal.o' -exec ls -t {} + 2>/dev/null |
+    while IFS= read -r obj; do
+      out_dir=$(dirname "$obj")
+      if [ -f "$out_dir/cohere_metal.stamp" ] &&
+         cmp -s "$out_dir/Kernels.metal" "$kernels_src/Kernels.metal"; then
+        printf '%s\n' "$obj"
+        break
+      fi
+    done
 }
 
-cohere_obj=$(find_bridge_obj || true)
 kernels_src="$target_dir/$profile/CohereMetalKernels"
+cohere_obj=$(find_bridge_obj || true)
 if [ -z "$cohere_obj" ] || [ ! -d "$kernels_src" ]; then
   echo "Building cohere_metal.o via cargo check --locked --bin hex..." >&2
-  (cd "$root" && cargo check --locked --bin hex) >&2
+  cargo_profile="$profile"
+  if [ "$profile" = debug ]; then cargo_profile=dev; fi
+  (cd "$root" && cargo check --locked --bin hex --profile "$cargo_profile") >&2
   cohere_obj=$(find_bridge_obj || true)
 fi
 
@@ -72,6 +82,10 @@ exe="$app_dir/Contents/MacOS/smoke"
 resources_dir="$app_dir/Contents/Resources"
 mkdir -p "$app_dir/Contents/MacOS" "$resources_dir"
 cp -R "$kernels_src" "$resources_dir/CohereMetalKernels"
+kernel="$resources_dir/CohereMetalKernels/Kernels.metal"
+cmp "$(dirname "$cohere_obj")/Kernels.metal" "$kernel"
+grep -qF 'kernel void sub_conv0_striped(' "$kernel"
+grep -qF 'kernel void sub_dw_striped(' "$kernel"
 
 cat >"$app_dir/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

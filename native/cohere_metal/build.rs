@@ -22,6 +22,7 @@ pub fn compile() {
     let bridge_swift = bridge_dir.join("bridge.swift");
     let weight_mapping = bridge_dir.join("weight_mapping.swift");
     let detokenizer = bridge_dir.join("Detokenizer.swift");
+    let scratch = bridge_dir.join("EncoderScratch.swift");
     let header = bridge_dir.join("hex_cohere_metal.h");
 
     for path in [
@@ -30,6 +31,7 @@ pub fn compile() {
         &bridge_swift,
         &weight_mapping,
         &detokenizer,
+        &scratch,
         &header,
         &sources_dir,
     ] {
@@ -93,13 +95,20 @@ pub fn compile() {
     let mut stamp_inputs = swift_sources.clone();
     stamp_inputs.push(detokenizer.clone());
     stamp_inputs.push(build_script);
+    stamp_inputs.push(scratch);
+    stamp_inputs.extend_from_slice(&metal_sources);
     let expected_stamp = build_stamp(target, &sdk, &stamp_inputs);
+
+    // Stage even on an object cache hit. sync_kernels must never see the
+    // upstream ABI, including when another profile populated the directory.
+    stage_striped_kernels(&mut metal_sources, &out_dir);
 
     let up_to_date = object.is_file()
         && fs::read_to_string(&stamp_path).is_ok_and(|stamp| stamp == expected_stamp);
     if !up_to_date {
         let _ = fs::remove_file(&stamp_path);
         apply_startup_overrides(&mut swift_sources, &out_dir, detokenizer);
+        apply_encoder_overrides(&mut swift_sources, &out_dir);
         let status = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -181,6 +190,148 @@ fn apply_startup_overrides(sources: &mut [PathBuf], out_dir: &Path, detokenizer:
     );
     *engine = out_dir.join("Engine.swift");
     fs::write(engine, patched).expect("write cohere-metal Engine.swift with weight prefetch");
+}
+
+// Fail closed on upstream changes. Never write back through a submodule path.
+fn replace_once(source: &mut String, from: &str, to: &str) {
+    assert_eq!(
+        source.matches(from).count(),
+        1,
+        "review cohere-metal override: {from}"
+    );
+    *source = source.replacen(from, to, 1);
+}
+
+fn replace_block(source: &mut String, start: &str, end: &str, replacement: &str) {
+    let (before, rest) = source
+        .split_once(start)
+        .expect("missing cohere-metal block");
+    let (_, after) = rest
+        .split_once(end)
+        .expect("missing cohere-metal block end");
+    assert!(
+        !rest.contains(start),
+        "ambiguous cohere-metal block: {start}"
+    );
+    *source = format!("{before}{replacement}{end}{after}");
+}
+
+fn apply_encoder_overrides(sources: &mut [PathBuf], out_dir: &Path) {
+    // The startup override already staged this file and inserted weight prefetch.
+    let engine = out_dir.join("Engine.swift");
+    let mut source = fs::read_to_string(&engine).expect("read staged Engine.swift");
+    replace_block(
+        &mut source,
+        "        sub0 = bp(max(maxT1",
+        "        let cknW = b(",
+        r#"        // Tracked, in-order dispatches. A holds the stripe, pw1, Split-K
+        // partials and merged KV in succession. B and C alternate across
+        // layers. B stays live as transposed KV for the entire decode.
+        let stripe = min(maxT1, 2 * Self.stripeRows + 1) * 64 * Self.channelBytes
+        let stage1 = maxT2 * 32 * Self.channelBytes
+        let stage2 = maxT3 * 16 * Self.channelBytes
+        let kv = L * maxT3 * 2 * DD * 2
+        let partials = Self.partialBytes(rows: maxT3, dim: D, ffn: F)
+        let a = bp(max(stripe, stage1, partials, kv))
+        let bWork = bp(max(stage1, stage2, maxT3 * max(F, 3 * D) * 2, kv))
+        let c = bp(max(stage2, maxT3 * D * 2))
+        sub0 = a
+        sub1p = a
+        sub1 = bWork
+        sub2 = bWork
+        h = bWork
+        qkv = bWork
+        g = bWork
+        crossKV = bWork
+        sub2p = c
+        xn = c
+        ah = c
+        g2 = c
+        enc = c
+        x = bp(maxT3 * D * 4)  // independent FP32 residual, including head captures
+"#,
+    );
+    replace_block(
+        &mut source,
+        "        // subsampler\n        var e = pass.begin(\"sub_conv0\")",
+        "        var tBytes = Int32(T3)",
+        "        encodeSubsampler(pass, T: T, T1: T1, T2: T2, T3: T3)\n        var e: MTLComputeCommandEncoder\n",
+    );
+    // An old library must fail pipeline lookup instead of interpreting
+    // the new int4 stripe parameters as the old int2 / int3 ABI.
+    for name in ["sub_conv0", "sub_dw"] {
+        let old = format!("\"{name}\"");
+        assert_eq!(
+            source.matches(&old).count(),
+            2,
+            "review {name} pipeline bindings"
+        );
+        source = source.replace(&old, &format!("\"{name}_striped\""));
+    }
+    // Reject a future Split-K choice that would bind A as both the
+    // partials and a projection's input/output. Check once at model load.
+    let split = "if let sk = Engine.gemmSplitK(profile: gpu.profile, isQ8: isQ8, M: M, N: N, K: K, epi: epi) {";
+    replace_once(
+        &mut source,
+        split,
+        &format!(
+            r#"{split}
+                    guard epi != .silu && wt != "dec.0.cross.kv.w" else {{
+                        throw EngineError.badModel("Split-K conflicts with encoder scratch")
+                    }}"#
+        ),
+    );
+    source.push_str(include_str!("EncoderScratch.swift"));
+    fs::write(engine, source).expect("write striped Engine.swift");
+
+    let calibration = sources
+        .iter_mut()
+        .find(|p| p.ends_with("Engine+Calibrate.swift"))
+        .expect("missing calibration");
+    let mut source = fs::read_to_string(&*calibration).expect("read calibration");
+    replace_block(
+        &mut source,
+        "    private func encodeSubsamplerOnly(",
+        "    private func encodeSingleEncLayer(",
+        "",
+    );
+    replace_once(
+        &mut source,
+        "encodeSubsamplerOnly(passPre,",
+        "encodeSubsampler(passPre,",
+    );
+    *calibration = out_dir.join("Engine+Calibrate.swift");
+    fs::write(calibration, source).expect("write striped calibration");
+}
+
+fn stage_striped_kernels(sources: &mut [PathBuf], out_dir: &Path) {
+    let kernel = sources
+        .iter_mut()
+        .find(|p| p.ends_with("Kernels.metal"))
+        .expect("missing Kernels.metal");
+    let mut source = fs::read_to_string(&*kernel).expect("read Kernels.metal");
+    for (old, new) in [
+        ("kernel void sub_conv0(", "kernel void sub_conv0_striped("),
+        (
+            "int2 &dims [[buffer(4)]],  // (T, T1)",
+            "int4 &dims [[buffer(4)]],  // (T, stripe rows, first conv row, unused)",
+        ),
+        (
+            "2 * t + dt - 1, fi = 2 * f0",
+            "2 * (t + dims.z) + dt - 1, fi = 2 * f0",
+        ),
+        ("kernel void sub_dw(", "kernel void sub_dw_striped("),
+        ("dims = (Ti, To, Fi).", "dims = (Ti, To, Fi, leading halo)."),
+        ("int3 &dims [[buffer(4)]],", "int4 &dims [[buffer(4)]],"),
+        (
+            "const int ti = 2 * t + dt - 1;",
+            "const int ti = 2 * t + dims.w + dt - 1;",
+        ),
+    ] {
+        replace_once(&mut source, old, new);
+    }
+    *kernel = out_dir.join("Kernels.metal");
+    fs::write(kernel, source).expect("stage striped Kernels.metal");
 }
 
 /// Target, SDK, and a hash of every input's path and contents, so any edit
