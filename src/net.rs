@@ -9,12 +9,9 @@
 //! - The proxy the computer uses (`proxy`): `HTTPS_PROXY`, `HTTP_PROXY`,
 //!   `ALL_PROXY`, and `NO_PROXY` on every OS, then Windows' proxy settings
 //!   (including a PAC file or WPAD) and macOS' network proxy settings.
-//! - Every address of a host in alternating families (`families`), so a
-//!   network whose IPv6 route to a host is down still reaches it over IPv4.
 //! - Failures named for a person: "Couldn't reach huggingface.co: …".
 
 mod download;
-mod families;
 mod proxy;
 #[cfg(target_os = "windows")]
 mod tls12;
@@ -41,11 +38,7 @@ use tls12::agent as with_tls;
 /// An agent with ureq's own connections and platform TLS.
 #[cfg(not(target_os = "windows"))]
 fn with_tls(config: ureq::config::Config) -> ureq::Agent {
-    ureq::Agent::with_parts(
-        config,
-        ureq::unversioned::transport::DefaultConnector::new(),
-        families::Interleaved,
-    )
+    config.into()
 }
 
 /// An agent that only connects to this computer: no proxy, and every name,

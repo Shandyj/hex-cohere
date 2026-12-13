@@ -161,9 +161,6 @@ nonisolated struct DictationPipeline: Sendable {
     var endsWithPeriod = true
     /// Translate what I say's translator; nil is Apple's. Tests stand in for it.
     var translationEngine: TranslationEngine?
-    /// The iPhone's region locale (`Locale.current`), whose currency decides whether
-    /// engine-written pound amounts ("£30") become words ("30 pounds").
-    var locale: Locale = .current
 
     /// Snapshot of processing preferences captured once when a dictation starts, shared by
     /// `DictationController` and `KeyboardLocalDictation` so neither path re-reads defaults mid-flight.
@@ -231,8 +228,7 @@ nonisolated struct DictationPipeline: Sendable {
         hinglish: Bool = false,
         greeklish: Bool = false,
         endsWithPeriod: Bool = true,
-        translationEngine: TranslationEngine? = nil,
-        locale: Locale = .current
+        translationEngine: TranslationEngine? = nil
     ) {
         self.style = style
         self.language = language
@@ -248,14 +244,12 @@ nonisolated struct DictationPipeline: Sendable {
         self.greeklish = greeklish
         self.endsWithPeriod = endsWithPeriod
         self.translationEngine = translationEngine
-        self.locale = locale
     }
 
     init(
         preferences: Preferences,
         language: String,
-        translationEngine: TranslationEngine? = nil,
-        locale: Locale = .current
+        translationEngine: TranslationEngine? = nil
     ) {
         self.init(
             style: preferences.style,
@@ -271,8 +265,7 @@ nonisolated struct DictationPipeline: Sendable {
             hinglish: preferences.hinglish,
             greeklish: preferences.greeklish,
             endsWithPeriod: preferences.endsWithPeriod,
-            translationEngine: translationEngine,
-            locale: locale
+            translationEngine: translationEngine
         )
     }
 
@@ -337,9 +330,6 @@ nonisolated struct DictationPipeline: Sendable {
         )
         let spelled = SoundAlikeSpelling.apply(vocabulary, to: VocabularySpelling.apply(vocabulary, to: fixed), language: language)
         let protectedTerms = DictationCorrections.recognitionHints(vocabulary: vocabulary, corrections: corrections)
-            + vocabulary.filter { $0.contains("£") }
-            + corrections.map(\.meant).filter { $0.contains("£") }
-            + replacements.map(\.meant)
         let tagged: String
         if style == .verbatim || spelled.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             tagged = spelled
@@ -349,26 +339,14 @@ nonisolated struct DictationPipeline: Sendable {
                 language: language
             )
             let deterministic = numbersAsDigits
-                ? SpokenNumbers.digits(
-                    in: counted,
-                    language: language,
-                    protectedTerms: protectedTerms,
-                    locale: locale
-                )
+                ? SpokenNumbers.digits(in: counted, language: language, protectedTerms: protectedTerms)
                 : counted
             if !cleanupTagger {
                 tagged = deterministic
             } else if !SpeechLanguagePicker.isEnglish(language) {
                 tagged = SpokenCleanupRules.clean(deterministic, language: language)
             } else if let cleanupOverride, let overridden = await cleanupOverride(deterministic) {
-                tagged = numbersAsDigits
-                    ? SpokenNumbers.pounds(
-                        in: overridden,
-                        language: language,
-                        protectedTerms: protectedTerms,
-                        locale: locale
-                    )
-                    : overridden
+                tagged = overridden
             } else {
                 tagged = deterministic
             }

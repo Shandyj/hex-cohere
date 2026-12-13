@@ -294,8 +294,7 @@ pub enum ModelCommand {
         /// A model id from `hex model list`.
         model: String,
         /// A language the model supports (default: its best match for the
-        /// current language), or a comma list such as en,es: Auto, picking
-        /// only among those (Labs › Only my languages).
+        /// current language).
         #[arg(long)]
         language: Option<String>,
         #[command(flatten)]
