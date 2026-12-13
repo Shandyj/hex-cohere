@@ -16,6 +16,8 @@
 //! terms; a read that landed after a chunk sealed decodes the whole clip.
 
 mod draft;
+#[cfg(test)]
+mod fixtures;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -338,16 +340,18 @@ pub(super) fn handle_chunk(
         return;
     }
     let chunk_len = chunk.samples.len();
-    let verdict = crate::transcription::speech_detector::contains_speech(&chunk.samples);
-    if verdict == Some(true) {
-        chunk
-            .confirmed
-            .fetch_min(entry.covered_samples + chunk_len, Ordering::Release);
-    }
-    let unheard = verdict == Some(false);
+    // Only a detector verdict of silence counts as quiet; a detector that is
+    // still downloading or unavailable says nothing about this chunk.
+    let detected = crate::transcription::speech_detector::contains_speech(&chunk.samples);
+    let unheard = detected == Some(false);
     if !worth_decoding(unheard, &chunk.samples) {
         entry.covered_samples += chunk_len;
         return;
+    }
+    if detected == Some(true) {
+        chunk
+            .confirmed
+            .fetch_min(entry.covered_samples + chunk_len, Ordering::Release);
     }
     let samples = trim_leading_silence(trim_trailing_silence(chunk.samples));
     let started = Instant::now();
@@ -718,7 +722,47 @@ mod tests {
     use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
     use crate::transcription::pause_segmenter::tests::utterance;
 
+    use super::fixtures::{PauseChunkFinish, PreEncodeChunk, handle_chunk};
     use super::*;
+
+    fn take_usable(
+        cache: &mut Option<ChunkCache>,
+        finish: &PauseChunkFinish,
+        len: usize,
+    ) -> Result<Prefix, &'static str> {
+        super::take_usable(cache, &finish.into(), len)
+    }
+
+    #[test]
+    fn plain_chunks_confirm_speech_and_finish_without_draft_metadata() {
+        let _heard = crate::transcription::speech_detector::override_for_test(Some(true));
+        let audio = utterance(&[(4_000, 800)], -70.0);
+        let len = audio.len();
+        let cancel = CancelToken::new();
+        let chunk = super::PreEncodeChunk::from(PreEncodeChunk {
+            session: 37,
+            selection: selection(),
+            cancel: cancel.clone(),
+            in_flight: Arc::new(AtomicUsize::new(1)),
+            samples: audio,
+            screen_terms: vec![],
+        });
+        let confirmed = chunk.confirmed.clone();
+        let mut cache = None;
+        handle_chunk(&mut cache, chunk, |_, _, _| Ok("Speech.".into()));
+        assert_eq!(confirmed.load(Ordering::Acquire), len);
+        let finish = PauseChunkFinish {
+            session: 37,
+            sealed_end: len,
+            model: selection().model,
+            cancel,
+            screen_terms: vec![],
+        };
+        assert_eq!(
+            take_usable(&mut cache, &finish, len).unwrap().texts,
+            ["Speech."]
+        );
+    }
 
     fn selection() -> TranscriptionSelection {
         TranscriptionSelection {
@@ -952,7 +996,7 @@ mod tests {
             tail.len(),
             CHUNK_LEAD_IN_SAMPLES + FRAME_SAMPLES / 2 + 1_600 * 16
         );
-        let prefix = take_usable(&mut cache, &finish, audio.len())
+        let prefix = super::take_usable(&mut cache, &finish, audio.len())
             .expect("usable")
             .texts;
         // Seam repair strips dangling period & fresh-clip capital across 5 s cut.
@@ -994,7 +1038,7 @@ mod tests {
         assert_eq!(chunks.submitted_chunks(), 2);
         let finish = chunks.into_finish().expect("sealed chunks");
         assert!(finish.sealed_end < audio.len());
-        let prefix = take_usable(&mut cache, &finish, audio.len())
+        let prefix = super::take_usable(&mut cache, &finish, audio.len())
             .expect("usable")
             .texts;
         assert_eq!(
@@ -1091,7 +1135,7 @@ mod tests {
         let mut cache = None;
         handle_chunk(&mut cache, chunk, |_, _, _| Err("model changed".into()));
         let finish = chunks.into_finish().unwrap();
-        assert!(take_usable(&mut cache, &finish, audio.len()).is_err());
+        assert!(super::take_usable(&mut cache, &finish, audio.len()).is_err());
 
         let mut cache = Some(ChunkCache {
             session: 5,
@@ -1102,7 +1146,7 @@ mod tests {
             selection: None,
             failed: false,
         });
-        assert!(take_usable(&mut cache, &finish, finish.sealed_end - 1).is_err());
+        assert!(super::take_usable(&mut cache, &finish, finish.sealed_end - 1).is_err());
     }
 
     fn qdrant() -> Vec<String> {
@@ -1149,7 +1193,7 @@ mod tests {
         // A model that ignores vocabulary keeps them whatever the terms.
         assert!(chunks.reusable_for(&selection(), &[], false));
         let finish = chunks.into_finish().expect("sealed chunks");
-        let prefix = take_usable(&mut cache, &finish, audio.len())
+        let prefix = super::take_usable(&mut cache, &finish, audio.len())
             .expect("usable")
             .texts;
         assert_eq!(
@@ -1238,7 +1282,7 @@ mod tests {
         let first_finish = first.into_finish().unwrap();
         let second_finish = second.into_finish().unwrap();
         assert!(
-            take_usable(&mut cache, &first_finish, audio.len()).is_err(),
+            super::take_usable(&mut cache, &first_finish, audio.len()).is_err(),
             "stale session 10 must not claim session 11's cache"
         );
         // Re-populate session 11 and confirm it claims cleanly.
@@ -1252,7 +1296,7 @@ mod tests {
             failed: false,
         });
         assert_eq!(
-            take_usable(&mut cache, &second_finish, audio.len())
+            super::take_usable(&mut cache, &second_finish, audio.len())
                 .unwrap()
                 .texts,
             vec!["Second.".to_string()]
@@ -1295,7 +1339,9 @@ mod tests {
         assert_eq!(finish.sealed_end, covered);
         assert_eq!(covered, 12_830 * 16);
         assert_eq!(
-            take_usable(&mut cache, &finish, audio.len()).unwrap().texts,
+            super::take_usable(&mut cache, &finish, audio.len())
+                .unwrap()
+                .texts,
             ["A clause"]
         );
         let quiet = vec![0.; 16_000];

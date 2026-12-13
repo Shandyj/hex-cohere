@@ -975,9 +975,10 @@ impl Owner {
         tone: Duration,
     ) -> (Duration, Option<RecoveringAudioInputEvent>) {
         let started = Instant::now();
-        let mut cohere = super::release_tail::cohere::CohereTail::default();
+        let mut cohere =
+            super::release_tail::cohere::CohereTail::begin(&mut self.capture, ended_at);
         loop {
-            let state = cohere.next(&self.capture, ended_at, tone);
+            let state = cohere.next(&mut self.capture, ended_at, tone);
             if let ReleaseTail::Through(tail) = state {
                 if tail > POST_RELEASE_TAIL {
                     tracing::debug!(

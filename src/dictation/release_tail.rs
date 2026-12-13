@@ -279,17 +279,9 @@ impl DictationCapture {
 }
 
 impl Recording {
-    /// Credit only complete quiet frames before key-up, then verify every
-    /// frame through the shortened deadline. Renewed or ambiguous energy
-    /// keeps the original tail, including its existing speech extension.
-    fn quiet_release_tail(
-        &self,
-        ended_at: CaptureInstant,
-        through: CaptureInstant,
-    ) -> Option<Duration> {
-        // A missing frame (including zero-filled capture gaps) is not
-        // evidence of quiet. A tone or restored output in the fresh audio
-        // also prevents shortening because every frame must be quiet.
+    /// The release frame and earliest possible tail, counting only complete
+    /// quiet frames before key-up. Missing audio never earns quiet credit.
+    fn quiet_release_candidate(&self, ended_at: CaptureInstant) -> Option<(usize, Duration)> {
         if !self.voice.heard_speech
             || self.max_chunk_gap > CHUNK_GAP_TOLERANCE
             || ended_at.duration_since(self.started_at) < MINIMUM_QUIET_CREDIT
@@ -311,6 +303,17 @@ impl Recording {
         let tail = POST_RELEASE_TAIL
             .saturating_sub(silence)
             .max(MIN_RELEASE_TAIL);
+        Some((release, tail))
+    }
+
+    /// Verify every frame through the shortened deadline. Renewed or
+    /// ambiguous energy keeps the original tail and its speech extension.
+    fn quiet_release_tail(
+        &self,
+        ended_at: CaptureInstant,
+        through: CaptureInstant,
+    ) -> Option<Duration> {
+        let (release, tail) = self.quiet_release_candidate(ended_at)?;
         if through < ended_at + tail {
             return None;
         }

@@ -36,6 +36,30 @@ fn recording(rate: u32, enabled: bool, whole: bool) -> (DictationCapture, Captur
 }
 
 #[test]
+fn stable_keeps_the_guard_without_starting_a_key_release_draft() {
+    let _quiet = speech_detector::override_for_test(Some(false));
+    let (mut cap, at) = recording(16_000, true, false);
+    assert!(draft_range(&cap, at).is_some());
+    let _stable = crate::dev_build::pretend_stable();
+    assert!(draft_range(&cap, at).is_none());
+    let mut policy = CohereTail::begin(&mut cap, at);
+    assert!(
+        cap.recording
+            .as_ref()
+            .unwrap()
+            .pause_chunks
+            .as_ref()
+            .unwrap()
+            .can_draft_at_release()
+    );
+    cap.ingest(&sound(16_000, 80, 0.001), at + FRESH);
+    assert!(matches!(
+        policy.next(&mut cap, at, Duration::ZERO),
+        ReleaseTail::Through(FRESH)
+    ));
+}
+
+#[test]
 fn checks_fresh_quiet_without_waiting_for_a_full_resampler_block() {
     let _silent = speech_detector::override_for_test(Some(false));
     for rate in [16000, 24000, 44100, 48000, 96000] {
@@ -44,7 +68,7 @@ fn checks_fresh_quiet_without_waiting_for_a_full_resampler_block() {
         let mut decided = None;
         for ms in (20..=200).step_by(20) {
             cap.ingest(&sound(rate, 20, 0.001), at + Duration::from_millis(ms));
-            if let ReleaseTail::Through(t) = policy.next(&cap, at, Duration::ZERO) {
+            if let ReleaseTail::Through(t) = policy.next(&mut cap, at, Duration::ZERO) {
                 assert_eq!(t, Duration::from_millis(ms));
                 decided = Some(t);
                 break;
@@ -57,6 +81,107 @@ fn checks_fresh_quiet_without_waiting_for_a_full_resampler_block() {
         };
         assert_eq!(clip.tail_samples, samples_for(t, PARAKEET_SAMPLE_RATE));
     }
+}
+
+#[test]
+fn release_prefix_is_an_exact_part_of_the_finished_clip_even_across_key_up() {
+    let _quiet = speech_detector::override_for_test(Some(false));
+    for rate in [16_000, 24_000, 44_100, 48_000, 96_000] {
+        let (mut cap, at) = recording(rate, true, false);
+        let packet = sound(rate, 100, 0.001);
+        let split = samples_for(Duration::from_millis(13), rate);
+        cap.ingest(&packet[..split], at + Duration::from_millis(13));
+        let rec = cap.recording.as_ref().unwrap();
+        let (range, expected_end) = draft_range(&cap, at).unwrap();
+        let prefix = rec.samples[range].to_vec();
+        assert!(prefix.len() <= 16_000 && 16_000 - prefix.len() <= 1_920);
+        cap.ingest(&packet[split..], at + Duration::from_millis(100));
+        assert!(draft_range(&cap, at).is_none());
+        let crate::dictation::Finish::Transcribe(clip) = cap.finish_with_tail(at, FRESH) else {
+            panic!("expected clip")
+        };
+        assert_eq!(clip.samples.len(), expected_end, "{rate} Hz");
+        assert_eq!(prefix, clip.samples[..prefix.len()]);
+    }
+}
+
+#[test]
+fn no_draft_on_missing_audio_excessive_lag_or_more_than_one_model_window() {
+    let _quiet = speech_detector::override_for_test(Some(false));
+    let (mut cap, at) = recording(16_000, true, false);
+    assert!(draft_range(&cap, at + Duration::from_millis(1)).is_none());
+    cap.recording
+        .as_mut()
+        .unwrap()
+        .samples
+        .truncate(16_000 - 1_921);
+    assert!(draft_range(&cap, at).is_none());
+    let rec = cap.recording.as_mut().unwrap();
+    rec.source_samples = samples_for(PauseChunks::DRAFT_WINDOW - FRESH, 16_000);
+    rec.samples.resize(rec.source_samples, 0.);
+    assert!(draft_range(&cap, at).is_some());
+    let rec = cap.recording.as_mut().unwrap();
+    rec.source_samples += 1;
+    rec.samples.push(0.);
+    assert!(draft_range(&cap, at).is_none());
+}
+
+#[test]
+fn a_quiet_prefix_is_insufficient_if_the_latest_microphone_packet_has_speech() {
+    let _quiet = speech_detector::override_for_test(Some(false));
+    let (mut cap, at) = recording(48_000, true, false);
+    assert!(draft_range(&cap, at).is_some());
+    cap.ingest(&sound(48_000, 10, 0.1), at + Duration::from_millis(10));
+    assert!(draft_range(&cap, at).is_none());
+}
+
+#[test]
+fn a_quiet_microphone_is_insufficient_if_the_draft_itself_ends_near_speech() {
+    let _quiet = speech_detector::override_for_test(Some(false));
+    let (mut cap, at) = recording(16_000, true, false);
+    // Model 80 ms of buffered audio. A burst 290 ms before key-up lies
+    // outside the release lookback, but inside the draft's own lookback.
+    cap.recording
+        .as_mut()
+        .unwrap()
+        .samples
+        .truncate(16_000 - 1_280);
+    assert!(draft_range(&cap, at).is_some());
+    let burst = cap.ring.len() - 290 * 16;
+    cap.ring[burst] = 0.4;
+    assert!(draft_range(&cap, at).is_none());
+}
+
+#[test]
+fn an_existing_faster_quiet_finish_does_not_start_a_redundant_decode() {
+    let _quiet = speech_detector::override_for_test(Some(false));
+    let (mut cap, at) = recording(16_000, true, false);
+    let release = at + Duration::from_millis(500);
+    cap.ingest(&[0.; 8_000], release);
+    assert!(draft_range(&cap, release).is_none());
+    cap.ingest(&[0.; 1_280], release + FRESH);
+    assert_eq!(
+        cap.release_tail(release, Duration::ZERO),
+        ReleaseTail::Through(Duration::from_millis(40))
+    );
+}
+
+#[test]
+fn a_release_request_requires_continuous_intentional_capture_and_an_available_detector() {
+    for (enabled, whole) in [(false, false), (true, true)] {
+        let _quiet = speech_detector::override_for_test(Some(false));
+        let (cap, at) = recording(16_000, enabled, whole);
+        assert!(draft_range(&cap, at).is_none());
+    }
+    let (mut cap, at) = recording(16_000, true, false);
+    assert!(draft_range(&cap, at).is_none());
+    let _quiet = speech_detector::override_for_test(Some(false));
+    cap.recording.as_mut().unwrap().intentional = false;
+    assert!(draft_range(&cap, at).is_none());
+    let rec = cap.recording.as_mut().unwrap();
+    rec.intentional = true;
+    rec.max_chunk_gap = CHUNK_GAP_TOLERANCE + Duration::from_millis(1);
+    assert!(draft_range(&cap, at).is_none());
 }
 
 #[test]
@@ -77,7 +202,7 @@ fn disabled_whole_missing_detector_and_gaps_keep_the_original_wait() {
         let original = cap.release_tail(at, Duration::ZERO);
         assert_eq!(original, ReleaseTail::Waiting { growing: false });
         assert_eq!(
-            CohereTail::default().next(&cap, at, Duration::ZERO),
+            CohereTail::default().next(&mut cap, at, Duration::ZERO),
             original
         );
     }
@@ -105,7 +230,7 @@ fn suspected_quiet_speech_gets_a_bounded_extension() {
     let mut policy = CohereTail::default();
     for ms in (20..=600).step_by(20) {
         cap.ingest(&sound(16000, 20, 0.001), at + Duration::from_millis(ms));
-        let decision = policy.next(&cap, at, Duration::ZERO);
+        let decision = policy.next(&mut cap, at, Duration::ZERO);
         if ms < 200 {
             assert_eq!(decision, ReleaseTail::Waiting { growing: false })
         } else if ms < 600 {
@@ -129,14 +254,14 @@ fn an_off_grid_release_keeps_the_same_quiet_tail_regardless_of_packet_size() {
         at + Duration::from_nanos((one_short as u64) * 62_500 - 37_072),
     );
     assert_eq!(
-        policy.next(&cap, at, Duration::ZERO),
+        policy.next(&mut cap, at, Duration::ZERO),
         ReleaseTail::Waiting { growing: false }
     );
     cap.ingest(
         &quiet[one_short..],
         at + Duration::from_nanos(101_000_000 - 37_072),
     );
-    let ReleaseTail::Through(t) = policy.next(&cap, at, Duration::ZERO) else {
+    let ReleaseTail::Through(t) = policy.next(&mut cap, at, Duration::ZERO) else {
         panic!("quiet after fractional release")
     };
     assert_eq!(t, FRESH);
@@ -154,18 +279,27 @@ fn missing_stale_or_invalid_input_preserves_the_original_timing() {
     let (mut cap, at) = recording(48000, true, false);
     cap.ingest(&sound(48000, 80, 0.001), at + FRESH);
     assert_eq!(
-        CohereTail::default().next(&cap, at, Duration::ZERO),
+        CohereTail::default().next(&mut cap, at, Duration::ZERO),
         ReleaseTail::Through(FRESH)
     );
     let normal = cap.release_tail(at, Duration::ZERO);
     assert_eq!(normal, ReleaseTail::Waiting { growing: false });
     cap.ring_captured_through = Some(at);
-    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
+    assert_eq!(
+        CohereTail::default().next(&mut cap, at, Duration::ZERO),
+        normal
+    );
     cap.ring_captured_through = Some(at + FRESH);
     *cap.ring.back_mut().unwrap() = f32::NAN;
-    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
+    assert_eq!(
+        CohereTail::default().next(&mut cap, at, Duration::ZERO),
+        normal
+    );
     cap.ring.clear();
-    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
+    assert_eq!(
+        CohereTail::default().next(&mut cap, at, Duration::ZERO),
+        normal
+    );
 }
 
 #[test]
@@ -177,5 +311,8 @@ fn speech_in_a_late_packet_blocks_the_shortcut_even_beyond_the_cut() {
     cap.ingest(&packet, at + Duration::from_millis(96));
     let normal = cap.release_tail(at, Duration::ZERO);
     assert_eq!(normal, ReleaseTail::Waiting { growing: false });
-    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
+    assert_eq!(
+        CohereTail::default().next(&mut cap, at, Duration::ZERO),
+        normal
+    );
 }

@@ -248,7 +248,7 @@ fn in_flight_draft_finishes_before_its_fifo_release() {
 }
 
 #[test]
-fn no_draft_starts_after_release_or_past_ten_seconds() {
+fn the_pause_scout_stops_at_release_or_after_ten_seconds() {
     let (mut chunks, rx) = metal();
     chunks.stop_drafting();
     chunks.observe(&short());
@@ -256,6 +256,86 @@ fn no_draft_starts_after_release_or_past_ten_seconds() {
     let (mut chunks, rx) = metal();
     chunks.observe(&utterance(&[(9800, 400)], f32::NEG_INFINITY));
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn release_requires_both_the_fresh_audio_verdict_and_the_exact_end() {
+    let prefix = utterance(&[(10_100, 400)], f32::NEG_INFINITY);
+    let end = prefix.len() + 1_280;
+    for (verified, len, speech, hit) in [
+        (true, end, Some(false), true),
+        (false, end, Some(false), false),
+        (true, end - 1, Some(false), false),
+        (true, end + 1, Some(false), false),
+        (true, end, Some(true), false),
+        (true, end, None, false),
+    ] {
+        let (mut chunks, rx) = metal();
+        chunks.observe(&prefix);
+        chunks.stop_drafting();
+        chunks.draft_at_release(&prefix, end);
+        complete(next(&rx), &prefix);
+        assert!(!chunks.confirmed_speech(prefix.len()));
+        if verified {
+            chunks.verify_release_draft();
+            assert!(chunks.confirmed_speech(prefix.len()));
+        }
+        assert!(!chunks.reusable_for(&chunks.selection, &[], false));
+        let mut clip = prefix.clone();
+        clip.resize(len, 0.001);
+        let _verdict = speech_detector::override_for_test(speech);
+        let result = chunks
+            .into_finish()
+            .and_then(|finish| finish.draft?.take(&clip));
+        assert_eq!(result.is_some(), hit);
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn release_does_not_compete_with_a_pause_or_a_cancelled_request_still_running() {
+    let prefix = short();
+    for resumed in [false, true] {
+        let (mut chunks, rx) = metal();
+        chunks.observe(&prefix);
+        let pause = next(&rx);
+        if resumed {
+            chunks.observe(&[prefix.clone(), short()].concat());
+            assert!(pause.cancel.is_cancelled());
+        }
+        chunks.stop_drafting();
+        assert!(!chunks.can_draft_at_release());
+        chunks.draft_at_release(&prefix, prefix.len() + 1_280);
+        assert!(rx.try_recv().is_err());
+        if !resumed {
+            complete(pause, &prefix);
+            assert!(chunks.confirmed_speech(prefix.len()));
+        }
+    }
+}
+
+#[test]
+fn release_respects_the_lab_and_cancels_work_that_never_started() {
+    use TranscriptionModelId::*;
+    let prefix = short();
+    for (model, enabled, whole) in [
+        (CohereTranscribe2NanoMetal, false, false),
+        (CohereTranscribe2NanoMetal, true, true),
+        (CohereTranscribe2Nano, true, false),
+    ] {
+        let (mut chunks, rx) = setup(model, enabled, whole);
+        chunks.stop_drafting();
+        chunks.draft_at_release(&prefix, prefix.len() + 1_280);
+        assert!(rx.try_recv().is_err());
+    }
+    let (mut chunks, rx) = metal();
+    chunks.draft_at_release(&prefix, prefix.len() + 1_280);
+    assert!(rx.try_recv().is_err());
+    chunks.stop_drafting();
+    chunks.draft_at_release(&prefix, prefix.len() + 1_280);
+    chunks.verify_release_draft();
+    assert!(chunks.into_finish().is_none());
+    assert!(next(&rx).cancel.is_cancelled());
 }
 
 #[test]
