@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 const LIMIT: usize = 10 * 16_000;
 const ACTIVE: usize = 25; // 500 ms
-const PAUSE: usize = 19; // 380 ms
+const PAUSE: usize = 15; // 300 ms
 
 #[derive(Default)]
 pub(super) struct Scout {
@@ -56,6 +56,10 @@ impl Draft {
         {
             return None;
         }
+        #[cfg(target_os = "macos")]
+        if speech_detector::possible_word(tail, false) != Some(false) {
+            return None;
+        }
         self.output.get().cloned()
     }
 }
@@ -67,8 +71,20 @@ impl PauseChunks {
             && !whole
             && self.selection.model == TranscriptionModelId::CohereTranscribe2NanoMetal
         {
+            #[cfg(target_os = "macos")]
+            {
+                self.quick_release = true;
+                self.segmenter
+                    .preserve_context(std::time::Duration::from_secs(35));
+            }
             self.scout = Some(Scout::default());
         }
+    }
+
+    /// Remains true even after a discarded draft or a permanent chunk.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn quick_release(&self) -> bool {
+        self.quick_release
     }
 
     pub(crate) fn stop_drafting(&mut self) {

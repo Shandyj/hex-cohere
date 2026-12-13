@@ -59,6 +59,8 @@ pub struct PauseChunks {
     mixed_terms: bool,
     confirmed: Arc<AtomicUsize>,
     scout: Option<draft::Scout>,
+    #[cfg(target_os = "macos")]
+    quick_release: bool,
     cancel: CancelToken,
     in_flight: Arc<AtomicUsize>,
     requests: Arc<AtomicU64>,
@@ -85,6 +87,8 @@ impl PauseChunks {
             mixed_terms: false,
             confirmed: Arc::new(AtomicUsize::new(usize::MAX)),
             scout: None,
+            #[cfg(target_os = "macos")]
+            quick_release: false,
             cancel: CancelToken::new(),
             in_flight: Arc::new(AtomicUsize::new(0)),
             requests,

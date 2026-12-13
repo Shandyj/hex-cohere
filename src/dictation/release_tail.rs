@@ -1,6 +1,9 @@
 //! Where a shortcut finish's tail stands, and the poll a capture loop that
 //! reads microphone chunks does while it waits for the tail's audio.
 
+#[cfg(target_os = "macos")]
+pub(super) mod cohere;
+
 use std::time::Duration;
 #[cfg(not(target_os = "macos"))]
 use std::time::Instant;

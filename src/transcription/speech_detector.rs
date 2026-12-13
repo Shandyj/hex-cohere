@@ -111,6 +111,87 @@ pub(crate) fn contains_speech(samples: &[f32]) -> Option<bool> {
 /// microphone. Quiet speech sits tens of decibels above it.
 const DIGITAL_SILENCE_PEAK: f32 = 1.0e-4;
 
+/// A detector check for the macOS Metal draft and release path.
+/// Never load the detector, download it or queue behind a longer VAD run.
+#[cfg(target_os = "macos")]
+pub(crate) fn release_scores(samples: &[f32]) -> Option<Vec<f32>> {
+    fn probe(session: &mut VadSession, samples: &[f32]) -> Option<Vec<f32>> {
+        session
+            .run(
+                samples,
+                &VadOptions {
+                    threshold: THRESHOLD,
+                    min_speech_ms: 32,
+                    ..VadOptions::default()
+                },
+            )
+            .ok()
+            .map(|result| result.probs)
+    }
+    #[cfg(test)]
+    if BENCH.with(|session| session.borrow().is_some()) {
+        return BENCH.with(|session| probe(session.borrow_mut().as_mut()?, samples));
+    }
+    #[cfg(test)]
+    return OVERRIDE.with(|v| v.get().map(|heard| vec![if heard { 1. } else { 0. }; 2]));
+    #[cfg(not(test))]
+    {
+        let mut state = STATE.try_lock().ok()?;
+        let State::Loaded(session) = &mut *state else {
+            return None;
+        };
+        probe(session, samples)
+    }
+}
+
+/// A word can start too late to qualify as a whole utterance. Two consecutive
+/// Silero frames warrant keeping the tail or discarding a cached draft.
+#[cfg(target_os = "macos")]
+pub(crate) fn possible_word(samples: &[f32], at_end: bool) -> Option<bool> {
+    if !samples.iter().all(|s| s.is_finite()) {
+        return None;
+    }
+    let peak = samples.iter().fold(0f32, |p, x| p.max(x.abs()));
+    if peak < 0.0003 {
+        return Some(false);
+    }
+    let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt();
+    let gain = (0.035 / rms).min(0.85 / peak).clamp(1., 32.);
+    let raised: Vec<_> = samples.iter().map(|v| v * gain).collect();
+    let scores = release_scores(&raised)?;
+    if scores.is_empty() || scores.iter().any(|p| !p.is_finite()) {
+        return None;
+    }
+    Some(has_speech_pair(&scores, at_end))
+}
+
+// A draft misses any later speech. Growing a recording only makes sense
+// while speech appears to continue at the end of the available audio.
+#[cfg(target_os = "macos")]
+fn has_speech_pair(scores: &[f32], at_end: bool) -> bool {
+    let start = if at_end {
+        scores.len().saturating_sub(2)
+    } else {
+        0
+    };
+    scores[start..]
+        .windows(2)
+        .any(|w| w.iter().all(|p| f64::from(*p) >= THRESHOLD))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn a_final_pair_can_extend_capture_but_an_earlier_pair_only_invalidates_a_draft() {
+    let over = [0.8, 0.6, 0.07];
+    assert!(has_speech_pair(&over, false));
+    assert!(!has_speech_pair(&over, true));
+    assert!(has_speech_pair(&[0., 0.45, 0.41], true));
+    assert!(!has_speech_pair(&[0.95], true));
+    assert!(!has_speech_pair(&[0.8, 0., 0.6], false));
+    assert_eq!(possible_word(&[f32::NAN], false), None);
+    assert_eq!(possible_word(&[0.; 4000], true), Some(false));
+}
+
 /// Whether 16 kHz mono `samples` are digital silence, which needs no detector
 /// to rule out speech.
 fn digital_silence(samples: &[f32]) -> bool {

@@ -148,6 +148,8 @@ fn one_pending_decode_and_a_fresh_draft_only_after_speech_resumes() {
 #[test]
 fn sealing_a_permanent_prefix_supersedes_the_draft() {
     let (mut chunks, rx) = metal();
+    // Exercise the seam path even for this short fixture.
+    chunks.segmenter = PauseSegmenter::for_dictation();
     let audio = utterance(&[(5_200, 800)], f32::NEG_INFINITY);
     chunks.observe(&audio[..5_600 * 16]);
     let draft = next(&rx);
@@ -185,6 +187,8 @@ fn unstarted_unconfirmed_and_failed_drafts_are_never_reused() {
 fn each_unchanged_suffix_runs_silero_once_even_when_skipped() {
     for speech in [false, true] {
         let (mut chunks, rx) = metal();
+        // Exercise the seam path even for this short fixture.
+        chunks.segmenter = PauseSegmenter::for_dictation();
         let mut audio = utterance(&[(5_200, 800)], f32::NEG_INFINITY);
         chunks.observe(&audio);
         let mut cache = None;
@@ -252,4 +256,38 @@ fn no_draft_starts_after_release_or_past_ten_seconds() {
     let (mut chunks, rx) = metal();
     chunks.observe(&utterance(&[(9800, 400)], f32::NEG_INFINITY));
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn opted_in_metal_keeps_context_without_changing_the_regular_segmenter() {
+    let sample = utterance(&[(5_200, 800)], f32::NEG_INFINITY);
+    let (mut chunks, rx) = metal();
+    assert!(chunks.quick_release());
+    chunks.observe(&sample);
+    assert_eq!(chunks.submitted_chunks(), 0);
+    assert!(next(&rx).draft.is_some());
+
+    let (mut ordinary, _rx) = setup(
+        TranscriptionModelId::CohereTranscribe2NanoMetal,
+        false,
+        false,
+    );
+    assert!(!ordinary.quick_release());
+    ordinary.observe(&sample);
+    assert_eq!(ordinary.submitted_chunks(), 1);
+
+    let (mut long, rx) = metal();
+    long.observe(&utterance(&[(35 * 1_000 - 400, 800)], f32::NEG_INFINITY));
+    assert_eq!(long.submitted_chunks(), 1);
+    assert!(next(&rx).draft.is_none());
+}
+
+#[test]
+fn draft_boundary_is_measured_in_complete_frames() {
+    let (mut chunks, rx) = metal();
+    let audio = utterance(&[(1_800, 300)], f32::NEG_INFINITY);
+    chunks.observe(&audio[..audio.len() - 1]);
+    assert!(rx.try_recv().is_err());
+    chunks.observe(&audio);
+    assert!(next(&rx).draft.is_some());
 }

@@ -157,6 +157,13 @@ impl PauseSegmenter {
         )
     }
 
+    /// Defer the first eligible pause in each piece to preserve phrase
+    /// context for the opt-in Cohere Metal dictation path.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn preserve_context(&mut self, minimum: Duration) {
+        self.thresholds.minimum_piece = minimum;
+    }
+
     /// A segmenter tuned for meeting tracks: raises the ≥8 s pause threshold
     /// to 480 ms so short mid-clause breaths wait for a sentence pause or the
     /// chunker's soft-valley ceiling.
