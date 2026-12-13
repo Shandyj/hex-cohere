@@ -417,6 +417,12 @@ fn microphone_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
         None => tr_fill("{} is off while the lid is closed", built_in),
     };
     let microphone_note = listed.and_then(|devices| match &settings.microphone {
+        // Linux records through ALSA's default device, which here goes to a
+        // sound card directly, so no listed microphone is reached (#3970).
+        _ if devices.default_bypasses_sound_server => Some(
+            tr("Hex is recording from another sound card, not this microphone. Install pipewire-alsa, then restart Hex.")
+                .to_owned(),
+        ),
         Some(_) if saved_off.is_some() => saved_off.map(lid_note),
         Some(_) => missing.map(|saved| {
             if mac {
@@ -1373,7 +1379,7 @@ pub(super) fn quiet_select(
             }
         })
         .build(p.k, layer)
-        .on_press_tx(super::controls::revealing_press(
+        .on_press(super::controls::revealing_press(
             open,
             format!("{key}-content"),
             Some(format!("option{selected}")),

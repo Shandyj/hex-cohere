@@ -444,12 +444,10 @@ const MIN_WINDOW_SIZE: (f32, f32) = (860.0, 560.0);
 /// (AeroSpace, yabai) float: the first-run tour opens centred this way.
 #[cfg(target_os = "macos")]
 pub(crate) fn fixed_window() -> rune::WindowOptions {
-    rune::WindowOptions {
-        min_size: Some(WINDOW_SIZE),
-        max_size: Some(WINDOW_SIZE),
-        resizable: false,
-        ..Default::default()
-    }
+    rune::WindowOptions::default()
+        .min_size(WINDOW_SIZE)
+        .max_size(WINDOW_SIZE)
+        .resizable(false)
 }
 
 fn spec() -> AppSpec<Ui> {
@@ -523,7 +521,7 @@ pub(crate) struct Ui {
     open: Option<Menu>,
     // General
     microphones: Result<crate::audio::InputDevices, String>,
-    /// The [`crate::audio::input_route_generation`] `microphones` was listed at.
+    /// The [`crate::audio::input_listing_generation`] `microphones` was listed at.
     microphones_route: Option<u64>,
     /// The poll clock `microphones` was last listed at.
     microphones_listed_at: f64,
@@ -776,6 +774,7 @@ impl Ui {
         self.preparing.is_some()
             || self.microphones_listing.is_some()
             || self.platform.login_item.is_none()
+            || self.platform.login_item_checking
             || !matches!(self.capture, Capture::Idle)
             || self.draft_since.is_some()
             || self.tour.is_some()
@@ -971,7 +970,12 @@ impl Ui {
                 }
                 // Previews flip at once.
                 platform::PlatformHost::Fixture(_) => {
-                    self.platform.set_login_item(Some(Ok(*enabled)));
+                    let status = if *enabled {
+                        crate::desktop::login_item::LoginItemStatus::Enabled
+                    } else {
+                        crate::desktop::login_item::LoginItemStatus::Disabled
+                    };
+                    self.platform.set_login_item(Some(Ok(status)));
                 }
                 // The switch moves now; macOS's answer settles it.
                 platform::PlatformHost::Native(_) => {
@@ -1170,6 +1174,7 @@ impl Ui {
         }
         self.pane = pane;
         match pane {
+            Pane::General => self.host.refresh_login_item(&mut self.platform),
             Pane::History => self.history.reload(self.settings.labs.history_stats),
             Pane::HudLab => self.ask(platform::PlatformRequest::ConfigureHud(self.platform.hud)),
             #[cfg(hex_capture)]
@@ -1381,8 +1386,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     if lists_microphones
         && ui.live()
         && on_screen
-        && (ui.microphones_route != Some(crate::audio::input_route_generation())
-            || windows_fallback)
+        && (settings::microphones_outdated(ui) || windows_fallback)
     {
         settings::refresh_microphones(ui);
         ui.microphones_listed_at = clock;
@@ -1612,9 +1616,14 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
     explainer::window_focused(ui, focused, tx);
     if focused {
         ui.send(Request::Desktop(DesktopAction::WindowFocused));
-        // An agent installed since, or a link made in a terminal, shows.
+        // An agent installed since, or a link made in a terminal, shows;
+        // General and the onboarding finale also re-read Launch at login in
+        // case the user changed approval in OS startup settings.
         if ui.pane == Pane::General {
             agent_card::refresh(ui);
+        }
+        if ui.pane == Pane::General || ui.tour.is_some() {
+            ui.host.refresh_login_item(&mut ui.platform);
         }
     }
     // Screen Recording is often switched on in System Settings, so the
