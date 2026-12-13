@@ -1373,7 +1373,7 @@ pub(super) fn quiet_select(
             }
         })
         .build(p.k, layer)
-        .on_press_tx(super::controls::revealing_press(
+        .on_press(super::controls::revealing_press(
             open,
             format!("{key}-content"),
             Some(format!("option{selected}")),
