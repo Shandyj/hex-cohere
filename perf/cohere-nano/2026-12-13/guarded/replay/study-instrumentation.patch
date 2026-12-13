@@ -1,0 +1,1497 @@
+diff --git a/src/cohere_metal/mod.rs b/src/cohere_metal/mod.rs
+index de4289f6d..8fcf0ca9e 100644
+--- a/src/cohere_metal/mod.rs
++++ b/src/cohere_metal/mod.rs
+@@ -182,6 +182,8 @@ impl CohereMetal {
+             )
+         };
+         warm::inference(false);
++        #[cfg(test)]
++        crate::dictation::pause_study::count(samples.len(), started.elapsed());
+         if raw.is_null() {
+             return Err(take_error(error, "cohere-metal transcription failed"));
+         }
+diff --git a/src/dictation.rs b/src/dictation.rs
+index 68e4873d0..0ab857dc4 100644
+--- a/src/dictation.rs
++++ b/src/dictation.rs
+@@ -39,6 +39,8 @@ mod opening_head;
+ pub(crate) mod paste_last;
+ #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+ pub(crate) mod paste_target;
++#[cfg(all(test, target_os = "macos"))]
++pub(crate) mod pause_study;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+ pub(crate) mod processor;
+ #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+diff --git a/src/dictation/audio.rs b/src/dictation/audio.rs
+index 2851ec712..b3093e783 100644
+--- a/src/dictation/audio.rs
++++ b/src/dictation/audio.rs
+@@ -975,8 +975,9 @@ impl Owner {
+         tone: Duration,
+     ) -> (Duration, Option<RecoveringAudioInputEvent>) {
+         let started = Instant::now();
++        let mut cohere = super::release_tail::cohere::CohereTail::default();
+         loop {
+-            let state = self.capture.release_tail(ended_at, tone);
++            let state = cohere.next(&self.capture, ended_at, tone);
+             if let ReleaseTail::Through(tail) = state {
+                 if tail > POST_RELEASE_TAIL {
+                     tracing::debug!(
+diff --git a/src/dictation/pause_study.rs b/src/dictation/pause_study.rs
+new file mode 100644
+index 000000000..01a6d7c78
+--- /dev/null
++++ b/src/dictation/pause_study.rs
+@@ -0,0 +1,777 @@
++//! Temporary Mac-only experiment, never linked into the app.
++use super::*;
++use crate::cohere_metal::CohereMetal;
++use crate::transcription::engine::{Offline, PendingTranscript, Source};
++use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
++use crate::transcription::{Transcriber, WarmTranscriber, speech_detector};
++use std::io::{self, BufRead, IsTerminal, Read, Write};
++use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++use std::time::Instant;
++use transcribe_cpp::{Backend, Model, ModelOptions, VadOptions, VadSession};
++
++static KEEP_PACKET: AtomicUsize = AtomicUsize::new(0);
++pub fn keep_packet() -> bool {
++    KEEP_PACKET.load(Relaxed) != 0
++}
++static PROOF: AtomicUsize = AtomicUsize::new(1);
++pub fn proof() -> bool {
++    PROOF.load(Relaxed) != 0
++}
++static PAUSE: AtomicUsize = AtomicUsize::new(0);
++static CALLS: AtomicUsize = AtomicUsize::new(0);
++static SAMPLES: AtomicUsize = AtomicUsize::new(0);
++static WALL_US: AtomicUsize = AtomicUsize::new(0);
++static DRAFTS: AtomicUsize = AtomicUsize::new(0);
++
++pub fn count(len: usize, time: Duration) {
++    CALLS.fetch_add(1, Relaxed);
++    SAMPLES.fetch_add(len, Relaxed);
++    WALL_US.fetch_add(time.as_micros() as usize, Relaxed);
++}
++pub fn pause(default: usize) -> usize {
++    match PAUSE.load(Relaxed) {
++        0 => default,
++        frames => frames,
++    }
++}
++pub fn draft() {
++    DRAFTS.fetch_add(1, Relaxed);
++}
++
++fn selected() -> TranscriptionSelection {
++    TranscriptionSelection {
++        model: TranscriptionModelId::CohereTranscribe2NanoMetal,
++        language: "en".into(),
++    }
++}
++fn offline() -> Offline {
++    Box::new(move |model, samples| {
++        model
++            .activate(&selected())
++            .and_then(|active| active.transcribe_with_language(samples))
++            .map_err(|e| e.to_string())
++    })
++}
++
++// Whole-dictation Nano policy adapted from Suniye e0a82e9. Hex's existing
++// Silero 6.2 CPU model supplies scores in place of sherpa + Silero 5.
++#[derive(Default)]
++struct Window {
++    pad: bool,
++    read: usize,
++    spoken: usize,
++    active: bool,
++    quiet: usize,
++    last: Option<usize>,
++    pending: Option<(usize, PendingTranscript)>,
++    scan_us: u128,
++}
++fn detector() -> VadSession {
++    Model::load_with(
++        std::env::var("HEX_VAD_MODEL").unwrap(),
++        &ModelOptions {
++            backend: Backend::Cpu,
++            ..Default::default()
++        },
++    )
++    .unwrap()
++    .vad_session()
++    .unwrap()
++}
++
++impl Window {
++    fn feed(&mut self, stream: &mut VadSession, audio: &[f32]) {
++        if audio.len() <= self.read {
++            return;
++        }
++        let start = Instant::now();
++        let result = stream.stream_feed(&audio[self.read..]).unwrap();
++        self.read = audio.len();
++        for (i, p) in result.probs.into_iter().enumerate() {
++            if p >= 0.5 {
++                self.quiet = 0;
++                self.spoken += 1;
++                self.active |= self.spoken >= 5;
++            } else if p < 0.35 {
++                if !self.active {
++                    self.spoken = 0;
++                    continue;
++                }
++                self.quiet += 1;
++                if self.quiet * 512 >= 350 * 16 {
++                    let end = (result.first_frame as usize + i + 1 - self.quiet) * 512;
++                    let cut = end + 300 * 16;
++                    if cut <= 35 * 16_000 && cut <= self.read {
++                        self.last = Some(cut);
++                    }
++                    self.spoken = 0;
++                    self.active = false;
++                    self.quiet = 0;
++                }
++            }
++        }
++        self.scan_us += start.elapsed().as_micros();
++    }
++    fn padded(&self, x: &[f32], cut: usize) -> Vec<f32> {
++        let mut input = x[..cut].to_vec();
++        if self.pad {
++            input.resize((cut + 16_000).min(35 * 16_000), 0.);
++        }
++        input
++    }
++    fn poll(&mut self, engine: &TranscriptionEngine, stream: &mut VadSession, audio: &[f32]) {
++        self.feed(stream, audio);
++        if let Some(cut) = self.last
++            && self.pending.as_ref().map(|p| p.0) != Some(cut)
++        {
++            // A new cut is always at least 500 ms later in this replay.
++            // FIFO serializes the work. Keep only the newest handle.
++            let work = engine
++                .finish_with_chunks(None, None, self.padded(audio, cut), offline())
++                .unwrap();
++            self.pending = Some((cut, work));
++            draft();
++        }
++    }
++    fn final_cut(&self, speech: &mut VadSession, audio: &[f32]) -> Option<usize> {
++        let cut = self.last?;
++        if self.active {
++            return None;
++        }
++        let tail = &audio[cut..];
++        if tail.is_empty() {
++            return Some(cut);
++        }
++        let peak = tail.iter().fold(0f32, |a, x| a.max(x.abs()));
++        let rms = (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt();
++        let gain = (0.035 / rms).min(0.85 / peak).min(32.);
++        let mut raised = tail.to_vec();
++        if peak >= 0.0003 && gain >= 1.2 {
++            raised.iter_mut().for_each(|x| *x *= gain);
++        }
++        let probs = speech
++            .run(
++                &raised,
++                &VadOptions {
++                    threshold: 0.5,
++                    min_speech_ms: 32,
++                    ..Default::default()
++                },
++            )
++            .unwrap()
++            .probs;
++        (!probs.windows(2).any(|p| p[0] >= 0.4 && p[1] >= 0.4)).then_some(cut)
++    }
++}
++
++fn seals(capture: &DictationCapture) -> usize {
++    capture
++        .recording
++        .as_ref()
++        .unwrap()
++        .pause_chunks
++        .as_ref()
++        .map_or(0, |c| c.submitted_chunks())
++}
++fn advance(start: Instant, ms: usize) {
++    let duration = Duration::from_millis(ms as u64).saturating_sub(start.elapsed());
++    if !duration.is_zero() {
++        std::thread::sleep(duration);
++    }
++}
++
++// Test instrumentation only. No microphone, transcript history or output files.
++static GUARD: AtomicUsize = AtomicUsize::new(0);
++static VETOES: AtomicUsize = AtomicUsize::new(0);
++static CHECKS: AtomicUsize = AtomicUsize::new(0);
++thread_local! { static CHECKER:std::cell::RefCell<Option<VadSession>>=const{std::cell::RefCell::new(None)}; }
++fn second_look(session: &mut VadSession, tail: &[f32]) -> bool {
++    if tail.is_empty() {
++        return false;
++    }
++    let peak = tail.iter().fold(0f32, |v, s| v.max(s.abs()));
++    if peak < 0.0003 {
++        return false;
++    }
++    let rms = (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt();
++    let gain = (0.035 / rms).min(0.85 / peak).clamp(1., 32.);
++    let raised: Vec<f32> = tail.iter().map(|v| v * gain).collect();
++    session
++        .run(
++            &raised,
++            &VadOptions {
++                threshold: 0.4,
++                min_speech_ms: 32,
++                ..Default::default()
++            },
++        )
++        .map_or(true, |s| {
++            s.probs.windows(2).any(|p| p[0] >= 0.4 && p[1] >= 0.4)
++        })
++}
++pub fn veto(tail: &[f32]) -> bool {
++    if GUARD.load(Relaxed) == 0 {
++        return false;
++    }
++    CHECKS.fetch_add(1, Relaxed);
++    let result = CHECKER.with(|v| second_look(v.borrow_mut().as_mut().unwrap(), tail));
++    if result {
++        VETOES.fetch_add(1, Relaxed);
++    }
++    result
++}
++fn duration(n: usize) -> Duration {
++    Duration::from_nanos(n as u64 * 62_500)
++}
++fn elapsed(at: Instant) -> f64 {
++    at.elapsed().as_secs_f64() * 1000.
++}
++fn quiet_finish(
++    x: &[f32],
++    at: usize,
++    post: usize,
++    db: f32,
++    session: &mut VadSession,
++    strict: bool,
++    steady: bool,
++) -> bool {
++    if at < 16 * 500 || x.len() < at + post {
++        return false;
++    }
++    let w = &x[at - 240 * 16..at + post];
++    if steady {
++        let mut lo = f32::INFINITY;
++        let mut hi = f32::NEG_INFINITY;
++        for f in w.chunks_exact(320) {
++            let level = crate::transcription::pause_segmenter::SpeechFrames::level_db(f).max(-90.);
++            lo = lo.min(level);
++            hi = hi.max(level);
++        }
++        if hi - lo > 15.0 {
++            return false;
++        }
++    }
++    if w.chunks_exact(320)
++        .any(|f| crate::transcription::pause_segmenter::SpeechFrames::level_db(f) > db)
++    {
++        return false;
++    }
++    let raised: Vec<_> = w.iter().map(|x| (*x * 32.).clamp(-1., 1.)).collect();
++    let Ok(v) = session.run(
++        &raised,
++        &VadOptions {
++            threshold: 0.4,
++            min_speech_ms: 32,
++            ..VadOptions::default()
++        },
++    ) else {
++        return false;
++    };
++    if strict {
++        v.probs.iter().all(|&p| p < 0.15)
++    } else {
++        v.probs.iter().all(|&p| p < 0.4)
++    }
++}
++fn trial(
++    engine: &TranscriptionEngine,
++    stream: &mut VadSession,
++    speech: &mut VadSession,
++    x: &[f32],
++    at: usize,
++    mode: &str,
++    pace: &str,
++    policy: &str,
++    hi: Option<&[f32]>,
++) -> serde_json::Value {
++    PROOF.store(usize::from(mode.starts_with("proof")), Relaxed);
++    KEEP_PACKET.store(usize::from(mode == "proofPacket"), Relaxed);
++    assert!(at <= x.len() && at >= 4800);
++    let adaptive = matches!(
++        policy,
++        "adaptive" | "actual" | "actual48" | "actual24" | "bt24"
++    );
++    let tone = if matches!(policy, "actual" | "actual48" | "actual24") {
++        Duration::from_millis(100)
++    } else {
++        Duration::ZERO
++    };
++    let allow_early = mode.starts_with(['E', 'F', 'G', 'J']);
++    let trial_mode = allow_early || mode.starts_with('O');
++    let steady = mode.contains('R');
++    let use_overlap = mode.starts_with('O');
++    let post = if mode.contains("80") {
++        80
++    } else if mode.contains("120") {
++        120
++    } else if mode.contains("140") {
++        140
++    } else {
++        100
++    };
++    let cap_db = if mode.contains('S') {
++        -55.
++    } else if mode.contains('H') {
++        -52.
++    } else if mode.contains('L') {
++        -47.
++    } else {
++        -50.
++    };
++    let strict = mode.contains('V');
++    let mut early = false;
++    let mut attempt = false;
++    let mut preempt: Option<PendingTranscript> = None;
++    let mut overlapped = false;
++    if adaptive {
++        assert!(x.len() >= at + 9600);
++    }
++    let live = pace == "live";
++    let fast = pace == "bulk";
++    let full = mode == "full";
++    let window = matches!(mode, "C" | "Cpad" | "Cplain");
++    let use_guard = trial_mode || matches!(mode, "A" | "B" | "A10" | "A35" | "A5" | "B5" | "A380");
++    let mut win = Window {
++        pad: mode == "Cpad",
++        ..Window::default()
++    };
++    stream.stream_reset();
++    for counter in [&CALLS, &SAMPLES, &WALL_US, &DRAFTS, &VETOES, &CHECKS] {
++        counter.store(0, Relaxed);
++    }
++    PAUSE.store(
++        match mode {
++            "now" | "A380" => 19,
++            "off" | "full" | "proof" => 0,
++            "proof380" => 19,
++            _ => 15,
++        },
++        Relaxed,
++    );
++    GUARD.store(use_guard as usize, Relaxed);
++    let rate = match policy {
++        "actual48" => 48_000,
++        "actual24" | "bt24" => 24_000,
++        _ => 16_000,
++    };
++    let mut cap = DictationCapture::new(rate);
++    let feed = |begin: usize, end: usize| {
++        if let Some(hr) = hi {
++            &hr[begin * rate as usize / 16000..end * rate as usize / 16000]
++        } else {
++            &x[begin..end]
++        }
++    };
++    let origin = CaptureInstant::from_nanos(1_000_000_000);
++    let time = |n: usize| origin + duration(n);
++    cap.start_hotkey_at(origin, Duration::ZERO);
++    let mut epoch = None;
++    let mut prev = 0;
++    let mut last_request = 0;
++    let mut init = false;
++    let start_live = Instant::now();
++    let offset_packet = std::env::var_os("HEX_REPLAY_OFFGRID").is_some();
++    let packet = std::env::var("HEX_REPLAY_PACKET_MS")
++        .ok()
++        .and_then(|s| s.parse::<usize>().ok())
++        .unwrap_or(20)
++        * 16;
++    assert!((80..=1024).contains(&packet));
++    let mut begin = 0;
++    while begin < at {
++        let end = (begin + packet).min(at);
++        if live {
++            advance(start_live, end / 16);
++        } else if let Some((from, wall)) = epoch {
++            advance(wall, (end - from) / 16);
++            if end - from >= 4800 {
++                epoch = None;
++            }
++        }
++        cap.ingest(feed(begin, end), time(end));
++        if !init && cap.become_intentional(time(end)) {
++            init = true;
++            if live {
++                crate::cohere_metal::warm::hold_started();
++            }
++            if !window && !full {
++                let mut ch = engine.begin_pause_chunks().unwrap();
++                ch.enable_drafts(
++                    if trial_mode {
++                        mode.contains('B')
++                    } else {
++                        mode != "off"
++                    },
++                    false,
++                );
++                if mode == "proof18" {
++                    ch.delay_seals_for_study(18);
++                } else if mode == "proof10" {
++                    ch.delay_seals_for_study(10);
++                } else if mode == "proof5" {
++                    ch.delay_seals_for_study(5);
++                } else if mode.starts_with('F') || mode == "A35" {
++                    ch.delay_seals_for_study(35);
++                } else if mode.starts_with('G') {
++                    ch.delay_seals_for_study(18);
++                } else if matches!(mode, "B" | "A10")
++                    || mode.starts_with('J')
++                    || (trial_mode && mode.contains('B') && !mode.contains('D'))
++                {
++                    ch.delay_seals_for_study(10);
++                }
++                cap.recording.as_mut().unwrap().pause_chunks = Some(Box::new(ch));
++                cap.recording.as_mut().unwrap().feed_stream();
++            }
++        }
++        if window && end % 1600 == 0 {
++            win.poll(engine, stream, &x[..end]);
++        }
++        let sent = DRAFTS.load(Relaxed) + seals(&cap);
++        if sent > prev {
++            if fast {
++                if seals(&cap) > 0 {
++                    cap.recording
++                        .as_ref()
++                        .unwrap()
++                        .pause_chunks
++                        .as_ref()
++                        .unwrap()
++                        .wait_for_cached_piece();
++                } else {
++                    engine.run_and_wait(|_| ()).unwrap();
++                }
++            } else if !live {
++                epoch = Some((end, Instant::now()));
++            }
++            prev = sent;
++            last_request = end;
++        }
++        begin = end;
++    }
++    let started = Instant::now();
++    if live {
++        crate::cohere_metal::warm::hold_ended();
++    }
++    let released = time(at);
++    if window {
++        win.poll(engine, stream, &x[..at]);
++    }
++    cap.limit_stream_to(released, POST_RELEASE_TAIL);
++    let mut next = at;
++    let mut quiet_extend = false;
++    let mut cohere = release_tail::cohere::CohereTail::default();
++    let at_key = mode.starts_with("proofKey");
++    let offset = if mode.contains("40") { 40 * 16 } else { 0 };
++    let mut prefix = 0;
++    let mut launched = false;
++    let tail = loop {
++        // Experimental. See only audio that would already have made it
++        // through the streaming resampler. Never wait on the model here.
++        if at_key && !attempt && next >= at + offset {
++            attempt = true;
++            if let Some(rec) = cap.recording.as_ref()
++                && rec.voice.heard_speech
++                && rec.max_chunk_gap <= CHUNK_GAP_TOLERANCE
++                && !rec.limit_reached
++                && seals(&cap) == 0
++                && DRAFTS.load(Relaxed) == 0
++                && at >= 8000
++                && at + 1280 <= 35 * 16000
++            {
++                let heard = cap.recorded_from(0);
++                if heard.len() >= 8000
++                    && heard.len() <= next
++                    && next - heard.len() <= 120 * 16
++                    && release_tail::cohere::steady_room(&heard[heard.len() - 240 * 16..])
++                {
++                    prefix = heard.len();
++                    let mut work = heard.to_vec();
++                    if mode.contains("Pad") {
++                        work.resize(at + 1280, 0.);
++                    }
++                    preempt = Some(
++                        engine
++                            .finish_with_chunks(None, None, work, offline())
++                            .unwrap(),
++                    );
++                    launched = true;
++                    if fast {
++                        engine.run_and_wait(|_| ()).unwrap();
++                    }
++                }
++            }
++        }
++        if proof() {
++            let normal = cap.release_tail(released, tone);
++            let decision = cohere.next(&cap, released, tone);
++            if adaptive
++                && normal == ReleaseTail::Through(POST_RELEASE_TAIL)
++                && matches!(decision, ReleaseTail::Waiting { growing: true })
++            {
++                quiet_extend = true;
++            }
++            if let ReleaseTail::Through(t) = decision {
++                early = t < POST_RELEASE_TAIL && normal != decision;
++                if adaptive || early {
++                    break t;
++                }
++            }
++        }
++        if trial_mode
++            && !attempt
++            && next >= at + post * 16
++            && !(adaptive
++                && matches!(cap.release_tail(released,tone),ReleaseTail::Through(t) if t<POST_RELEASE_TAIL))
++        {
++            attempt = true;
++            let rec = cap.recording.as_ref().unwrap();
++            if rec.voice.heard_speech
++                && rec.max_chunk_gap <= CHUNK_GAP_TOLERANCE
++                && quiet_finish(&x[..next], at, post * 16, cap_db, speech, strict, steady)
++            {
++                if allow_early {
++                    early = true;
++                    break Duration::from_millis(post as u64);
++                }
++                if use_overlap
++                    && seals(&cap) == 0
++                    && DRAFTS.load(Relaxed) == 0
++                    && next <= 35 * 16000
++                {
++                    let mut work = x[..next].to_vec();
++                    if mode.contains('P') {
++                        work.resize(at + 3200, 0.);
++                    }
++                    preempt = Some(
++                        engine
++                            .finish_with_chunks(None, None, work, offline())
++                            .unwrap(),
++                    );
++                    if fast {
++                        engine.run_and_wait(|_| ()).unwrap();
++                    }
++                    draft();
++                }
++            }
++        }
++        if !proof() && adaptive && !quiet_extend {
++            if let ReleaseTail::Through(t) = cap.release_tail(released, tone) {
++                // Only additional capture for a possible weak unfinished word.
++                // Gain applies to VAD only, never to the model's audio.
++                if t == POST_RELEASE_TAIL
++                    && (matches!(mode, "B" | "C" | "Cpad" | "B5")
++                        || (trial_mode && mode.contains('Q')))
++                    && second_look(speech, &x[at..next])
++                {
++                    quiet_extend = true;
++                } else {
++                    break t;
++                }
++            }
++        }
++        if !proof() && quiet_extend && next >= at + 9600 {
++            break MAX_RELEASE_TAIL;
++        }
++        if !adaptive && next >= x.len() {
++            break duration(x.len() - at);
++        }
++        assert!(next < x.len());
++        let n = (next
++            + if offset_packet && next == at {
++                packet - at % packet
++            } else {
++                packet
++            })
++        .min(x.len());
++        if !fast {
++            advance(started, (n - at) / 16);
++        }
++        cap.ingest(feed(next, n), time(n));
++        next = n;
++    };
++    let tail_wait = elapsed(started);
++    let Finish::Transcribe(mut clip) = cap.finish_with_tail(released, tail) else {
++        panic!("unexpected tap")
++    };
++    let gate_start = Instant::now();
++    let silent = clip.is_near_silent();
++    let gate_ms = elapsed(gate_start);
++    let chunks = clip
++        .take_pause_chunks()
++        .filter(|c| c.reusable_for(&selected(), &[], false));
++    let sealed = chunks.as_ref().map_or(0, PauseChunks::submitted_chunks);
++    let mut samples = clip.into_transcription_samples();
++    let original_len = samples.len();
++    if !adaptive && !early {
++        assert_eq!(original_len, x.len());
++    }
++    let mut reused = None;
++    let mut last_cut = false;
++    let mut guarded = false;
++    let decode_start = Instant::now();
++    if allow_early && early && mode.contains('P') {
++        samples.resize(at + 3200, 0.);
++    }
++    if let Some(pending) = preempt
++        && !silent
++        && (if at_key {
++            // The unmodified release check must have seen a genuinely quiet
++            // ending. Verify that everything the model missed is in that window.
++            early
++                && !quiet_extend
++                && sealed == 0
++                && original_len == at + 1280
++                && prefix + 240 * 16 >= at
++        } else {
++            original_len == at + 3200
++                && quiet_finish(&samples, at, 3200, cap_db, speech, strict, steady)
++        })
++    {
++        let text = pending.wait().unwrap().text;
++        if !text.trim().is_empty() {
++            reused = Some(text);
++            overlapped = true;
++        }
++    }
++    if window && !silent {
++        win.feed(stream, &samples);
++        if let Some(cut) = win
++            .final_cut(speech, &samples)
++            .filter(|_| samples.len() <= 35 * 16_000)
++        {
++            last_cut = true;
++            if let Some((c, pending)) = win.pending.take()
++                && c == cut
++            {
++                let text = pending.wait().unwrap().text;
++                if !text.trim().is_empty() {
++                    reused = Some(text);
++                }
++            }
++            if reused.is_none() {
++                samples = win.padded(&samples, cut);
++            }
++        } else {
++            guarded = win.last.is_some();
++        }
++    }
++    let (path, text) = if silent && !full {
++        ("silent", String::new())
++    } else if let Some(text) = reused {
++        ("draft", text)
++    } else {
++        let answer = engine
++            .finish_with_chunks(None, chunks, samples, offline())
++            .unwrap()
++            .wait()
++            .unwrap();
++        let kind = if answer.source == Source::Chunked {
++            if sealed > 0 { "chunk" } else { "draft" }
++        } else {
++            "offline"
++        };
++        (kind, answer.text)
++    };
++    let wait = elapsed(started);
++    let decode_wait = elapsed(decode_start);
++    engine.run_and_wait(|_| ()).unwrap();
++    serde_json::json!({"mode":mode,"source":path,"key_ms":at as f64/16.,"kept_ms":original_len as f64/16.,
++        "tail_ms":tail.as_millis(),"tail_wait":tail_wait,"gate_ms":gate_ms,"decode_wait":decode_wait,
++        "wait_ms":wait,"asr_calls":CALLS.load(Relaxed),"model_ms":WALL_US.load(Relaxed) as f64/1000.,
++        "decoded_ms":SAMPLES.load(Relaxed)/16,"drafts":DRAFTS.load(Relaxed),"seals":sealed,
++        "scan_ms":win.scan_us as f64/1000.,"cut":last_cut,"checked":CHECKS.load(Relaxed),
++        "vetoes":VETOES.load(Relaxed),"rejected":guarded,"quiet_extend":quiet_extend,
++        "launched":launched,"prefix":prefix,"early":early,"overlap":overlapped,"attempt":attempt,"last_ms":if last_request>0{(at-last_request)/16}else{0},"silent_gate":silent,"text":text})
++}
++
++#[test]
++#[ignore = "controlled replay over private pipes, no live devices"]
++fn compare() {
++    let root = std::env::var("HEX_PAUSE_STUDY").unwrap();
++    assert!(
++        std::env::var("HEX_APPLICATION_SUPPORT_DIR")
++            .unwrap()
++            .starts_with(&root)
++    );
++    let model = CohereMetal::load(&selected()).unwrap();
++    let engine =
++        TranscriptionEngine::start(WarmTranscriber::serving(Transcriber::CohereMetal(model)))
++            .unwrap();
++    engine
++        .run_and_wait(|_| {
++            speech_detector::use_real_for_bench();
++            CHECKER.with(|slot| *slot.borrow_mut() = Some(detector()));
++        })
++        .unwrap();
++    speech_detector::use_real_for_bench();
++    let (mut stream, mut speech) = (detector(), detector());
++    let mut stdin = io::stdin().lock();
++    if std::env::var("HEX_LOCAL_REPLAY").as_deref() != Ok("pipe") {
++        let x = vec![0.0f32; 24000];
++        for mode in ["full", "off", "now", "A", "B", "C", "Cpad", "proof"] {
++            let r = trial(
++                &engine,
++                &mut stream,
++                &mut speech,
++                &x,
++                20800,
++                mode,
++                "bulk",
++                "fixed",
++                None,
++            );
++            assert_eq!(r["silent_gate"], true);
++        }
++        return;
++    }
++    assert!(!io::stdout().is_terminal() && !io::stdin().is_terminal());
++    loop {
++        let mut header = String::new();
++        if stdin.read_line(&mut header).unwrap() == 0 {
++            break;
++        }
++        let cols: Vec<_> = header.split_whitespace().collect();
++        let n: usize = cols[0].parse().unwrap();
++        assert!(n <= 16000 * 120);
++        let at: usize = cols[1].parse().unwrap();
++        let mut buf = vec![0u8; 4 * n];
++        stdin.read_exact(&mut buf).unwrap();
++        let x = buf
++            .chunks_exact(4)
++            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
++            .collect::<Vec<_>>();
++        let hi = if matches!(cols[3], "actual48" | "actual24" | "bt24") {
++            let len = if cols[3] == "actual48" {
++                3 * n
++            } else {
++                3 * n / 2
++            };
++            let mut extra = vec![0u8; 4 * len];
++            stdin.read_exact(&mut extra).unwrap();
++            Some(
++                extra
++                    .chunks_exact(4)
++                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
++                    .collect::<Vec<f32>>(),
++            )
++        } else {
++            None
++        };
++        for mode in cols[4].split(',') {
++            let row = trial(
++                &engine,
++                &mut stream,
++                &mut speech,
++                &x,
++                at,
++                mode,
++                cols[2],
++                cols[3],
++                hi.as_deref(),
++            );
++            println!("@@{row}");
++            io::stdout().flush().unwrap();
++        }
++    }
++}
+diff --git a/src/dictation/release_tail.rs b/src/dictation/release_tail.rs
+index 134299a5b..2b1557fce 100644
+--- a/src/dictation/release_tail.rs
++++ b/src/dictation/release_tail.rs
+@@ -1,6 +1,9 @@
+ //! Where a shortcut finish's tail stands, and the poll a capture loop that
+ //! reads microphone chunks does while it waits for the tail's audio.
+ 
++#[cfg(target_os = "macos")]
++pub(super) mod cohere;
++
+ use std::time::Duration;
+ #[cfg(not(target_os = "macos"))]
+ use std::time::Instant;
+@@ -119,7 +122,7 @@ pub(super) struct VoiceTrack {
+     frame: Vec<f32>,
+     /// Clip samples classified or waiting in `frame`.
+     pub(super) consumed: usize,
+-    heard_speech: bool,
++    pub(super) heard_speech: bool,
+     flags: VecDeque<FrameLevel>,
+     /// The frame index of `flags[0]`.
+     first: usize,
+diff --git a/src/dictation/release_tail/cohere.rs b/src/dictation/release_tail/cohere.rs
+new file mode 100644
+index 000000000..0cbb85e18
+--- /dev/null
++++ b/src/dictation/release_tail/cohere.rs
+@@ -0,0 +1,144 @@
++//! Extra checks for the opt-in Cohere Metal draft path. Steady background
++//! noise can keep the energy gate open even after a phrase has finished.
++//! Only the detector hears amplified samples.
++
++use super::{
++    CaptureInstant, DictationCapture, Duration, MAX_RELEASE_TAIL, POST_RELEASE_TAIL, ReleaseTail,
++};
++use crate::dictation::{
++    CHUNK_GAP_TOLERANCE, PARAKEET_SAMPLE_RATE, samples_for, try_resample_for_parakeet,
++};
++use crate::transcription::{
++    pause_segmenter::{FRAME_SAMPLES, SpeechFrames},
++    speech_detector,
++};
++
++const LOOKBACK: Duration = Duration::from_millis(240);
++// Three Silero frames before key-up retain the start of a weak syllable.
++const ONSET_CONTEXT: Duration = Duration::from_millis(96);
++const FRESH: Duration = Duration::from_millis(80);
++
++#[derive(Default)]
++pub(in crate::dictation) struct CohereTail {
++    checked: bool,
++    extending: bool,
++}
++
++impl CohereTail {
++    pub(in crate::dictation) fn next(
++        &mut self,
++        capture: &DictationCapture,
++        at: CaptureInstant,
++        tone: Duration,
++    ) -> ReleaseTail {
++        let normal = capture.release_tail(at, tone);
++        let Some(rec) = capture.recording.as_ref() else {
++            return normal;
++        };
++        if !rec.pause_chunks.as_ref().is_some_and(|c| c.quick_release())
++            || rec.limit_reached
++            || !rec.voice.heard_speech
++            || rec.max_chunk_gap > CHUNK_GAP_TOLERANCE
++        {
++            return normal;
++        }
++        let Some(elapsed) = rec
++            .recorded_through
++            .and_then(|t| t.checked_duration_since(at))
++        else {
++            return normal;
++        };
++        if self.extending {
++            return if elapsed < MAX_RELEASE_TAIL {
++                ReleaseTail::Waiting { growing: true }
++            } else {
++                ReleaseTail::Through(MAX_RELEASE_TAIL)
++            };
++        }
++        match normal {
++            ReleaseTail::Waiting { growing: false }
++                if !self.checked && (FRESH..POST_RELEASE_TAIL).contains(&elapsed) =>
++            {
++                self.checked = true;
++                if release_audio(capture, elapsed, LOOKBACK).is_some_and(|w| steady_room(&w)) {
++                    // Verify the whole arrival, but make the end independent of
++                    // how a device grouped the same quiet samples into packets.
++                    #[cfg(test)]
++                    if crate::dictation::pause_study::keep_packet() {
++                        return ReleaseTail::Through(elapsed);
++                    }
++                    return ReleaseTail::Through(FRESH);
++                }
++            }
++            ReleaseTail::Through(POST_RELEASE_TAIL)
++                if (POST_RELEASE_TAIL..MAX_RELEASE_TAIL).contains(&elapsed)
++                    && release_audio(capture, elapsed, ONSET_CONTEXT)
++                        .and_then(|w| speech_detector::possible_word(&w, true))
++                        == Some(true) =>
++            {
++                self.extending = true;
++                return ReleaseTail::Waiting { growing: true };
++            }
++            _ => {}
++        }
++        normal
++    }
++}
++
++/// Read the existing microphone ring. The streaming resampler can still
++/// be holding a partial block. Leave it untouched for the final decode.
++fn release_audio(
++    capture: &DictationCapture,
++    elapsed: Duration,
++    before: Duration,
++) -> Option<Vec<f32>> {
++    let rec = capture.recording.as_ref()?;
++    let rate = capture.sample_rate;
++    if rec.source_rate != rate
++        || rec.recorded_through != capture.ring_captured_through
++        || rec.source_samples < samples_for(elapsed + Duration::from_millis(500), rate)
++    {
++        return None;
++    }
++    let n = samples_for(before + elapsed, rate);
++    let start = capture.ring.len().checked_sub(n)?;
++    let audio: Vec<_> = capture.ring.range(start..).copied().collect();
++    if !audio.iter().all(|s| s.is_finite()) {
++        return None;
++    }
++    if rate == PARAKEET_SAMPLE_RATE {
++        return Some(audio);
++    }
++    try_resample_for_parakeet(&audio, rate)
++        .ok()
++        .filter(|w| w.len() >= samples_for(before + FRESH, PARAKEET_SAMPLE_RATE))
++}
++
++pub(in crate::dictation) fn steady_room(window: &[f32]) -> bool {
++    if window.len() < FRAME_SAMPLES {
++        return false;
++    }
++    // A rise from digital silence or a quiet microphone can be a new word.
++    let mut lo = f32::INFINITY;
++    let mut hi = f32::NEG_INFINITY;
++    let (frames, partial) = window.as_chunks::<FRAME_SAMPLES>();
++    let last = (!partial.is_empty()).then(|| &window[window.len() - FRAME_SAMPLES..]);
++    for frame in frames.iter().map(|f| f.as_slice()).chain(last) {
++        let level = SpeechFrames::level_db(frame).max(-90.);
++        lo = lo.min(level);
++        hi = hi.max(level);
++    }
++    if hi > -50. || hi - lo > 18. {
++        return false;
++    }
++    // One frame at half the normal speech threshold is enough to abstain.
++    let raised: Vec<_> = window.iter().map(|x| (x * 32.).clamp(-1., 1.)).collect();
++    speech_detector::release_scores(&raised).is_some_and(|p| {
++        !p.is_empty()
++            && p.iter()
++                .all(|&v| f64::from(v) < speech_detector::THRESHOLD / 2.)
++    })
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/src/dictation/release_tail/cohere/tests.rs b/src/dictation/release_tail/cohere/tests.rs
+new file mode 100644
+index 000000000..2ddb2921b
+--- /dev/null
++++ b/src/dictation/release_tail/cohere/tests.rs
+@@ -0,0 +1,181 @@
++use super::*;
++use crate::cohere_metal::CohereMetal;
++use crate::transcription::engine::TranscriptionEngine;
++use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
++use crate::transcription::{Transcriber, WarmTranscriber};
++
++fn sound(rate: u32, ms: usize, amplitude: f32) -> Vec<f32> {
++    (0..rate as usize * ms / 1000)
++        .map(|i| amplitude * (std::f32::consts::TAU * 200. * i as f32 / rate as f32).sin())
++        .collect()
++}
++
++fn recording(rate: u32, enabled: bool, whole: bool) -> (DictationCapture, CaptureInstant) {
++    let selection = TranscriptionSelection {
++        model: TranscriptionModelId::CohereTranscribe2NanoMetal,
++        language: "en".into(),
++    };
++    let engine = TranscriptionEngine::start(WarmTranscriber::serving(Transcriber::CohereMetal(
++        CohereMetal::for_test(&selection.language),
++    )))
++    .unwrap();
++    let mut chunks = engine.begin_pause_chunks().unwrap();
++    chunks.enable_drafts(enabled, whole);
++    let mut capture = DictationCapture::new(rate);
++    let start = CaptureInstant::from_nanos(1_000_000_000);
++    let at = start + Duration::from_secs(1);
++    capture.start_hotkey_at(start, Duration::ZERO);
++    let mut x = sound(rate, 100, 0.);
++    x.extend(sound(rate, 500, 0.12));
++    x.extend(sound(rate, 400, 0.001));
++    capture.ingest(&x, at);
++    assert!(capture.become_intentional(at));
++    capture.recording.as_mut().unwrap().pause_chunks = Some(Box::new(chunks));
++    capture.limit_stream_to(at, POST_RELEASE_TAIL);
++    (capture, at)
++}
++
++#[test]
++fn checks_fresh_quiet_without_waiting_for_a_full_resampler_block() {
++    let _silent = speech_detector::override_for_test(Some(false));
++    for rate in [16000, 24000, 44100, 48000, 96000] {
++        let (mut cap, at) = recording(rate, true, false);
++        let mut policy = CohereTail::default();
++        let mut decided = None;
++        for ms in (20..=200).step_by(20) {
++            cap.ingest(&sound(rate, 20, 0.001), at + Duration::from_millis(ms));
++            if let ReleaseTail::Through(t) = policy.next(&cap, at, Duration::ZERO) {
++                assert_eq!(t, Duration::from_millis(ms));
++                decided = Some(t);
++                break;
++            }
++        }
++        let t = decided.expect("a decision by 200 ms");
++        assert_eq!(t, FRESH, "{rate} Hz");
++        let crate::dictation::Finish::Transcribe(clip) = cap.finish_with_tail(at, t) else {
++            panic!("expected dictation")
++        };
++        assert_eq!(clip.tail_samples, samples_for(t, PARAKEET_SAMPLE_RATE));
++    }
++}
++
++#[test]
++fn disabled_whole_missing_detector_and_gaps_keep_the_original_wait() {
++    for (enabled, whole, gap, verdict) in [
++        (false, false, false, Some(false)),
++        (true, true, false, Some(false)),
++        (true, false, true, Some(false)),
++        (true, false, false, None),
++    ] {
++        let _detector = speech_detector::override_for_test(verdict);
++        let (mut cap, at) = recording(16000, enabled, whole);
++        cap.ingest(&sound(16000, 120, 0.001), at + Duration::from_millis(120));
++        if gap {
++            cap.recording.as_mut().unwrap().max_chunk_gap =
++                CHUNK_GAP_TOLERANCE + Duration::from_millis(1);
++        }
++        let original = cap.release_tail(at, Duration::ZERO);
++        assert_eq!(original, ReleaseTail::Waiting { growing: false });
++        assert_eq!(
++            CohereTail::default().next(&cap, at, Duration::ZERO),
++            original
++        );
++    }
++}
++
++#[test]
++fn an_energy_rise_or_nonfinite_partial_frame_cannot_end_capture() {
++    let _silent = speech_detector::override_for_test(Some(false));
++    let mut x = sound(16000, 320, 0.001);
++    assert!(steady_room(&x));
++    assert!(!steady_room(&x[..FRAME_SAMPLES - 1]));
++    x[FRAME_SAMPLES..2 * FRAME_SAMPLES].fill(0.);
++    assert!(!steady_room(&x));
++    let mut x = sound(16000, 320, 0.001);
++    x.push(0.1);
++    assert!(!steady_room(&x));
++    *x.last_mut().unwrap() = f32::NAN;
++    assert!(!steady_room(&x));
++}
++
++#[test]
++fn suspected_quiet_speech_gets_a_bounded_extension() {
++    let _speech = speech_detector::override_for_test(Some(true));
++    let (mut cap, at) = recording(16000, true, false);
++    let mut policy = CohereTail::default();
++    for ms in (20..=600).step_by(20) {
++        cap.ingest(&sound(16000, 20, 0.001), at + Duration::from_millis(ms));
++        let decision = policy.next(&cap, at, Duration::ZERO);
++        if ms < 200 {
++            assert_eq!(decision, ReleaseTail::Waiting { growing: false })
++        } else if ms < 600 {
++            assert_eq!(decision, ReleaseTail::Waiting { growing: true })
++        } else {
++            assert_eq!(decision, ReleaseTail::Through(MAX_RELEASE_TAIL))
++        }
++    }
++}
++
++#[test]
++fn an_off_grid_release_keeps_the_same_quiet_tail_regardless_of_packet_size() {
++    let _silent = speech_detector::override_for_test(Some(false));
++    let (mut cap, at) = recording(16000, true, false);
++    let at = at + Duration::from_nanos(37_072);
++    let mut policy = CohereTail::default();
++    let quiet = sound(16000, 101, 0.001);
++    let one_short = samples_for(FRESH, PARAKEET_SAMPLE_RATE);
++    cap.ingest(
++        &quiet[..one_short],
++        at + Duration::from_nanos((one_short as u64) * 62_500 - 37_072),
++    );
++    assert_eq!(
++        policy.next(&cap, at, Duration::ZERO),
++        ReleaseTail::Waiting { growing: false }
++    );
++    cap.ingest(
++        &quiet[one_short..],
++        at + Duration::from_nanos(101_000_000 - 37_072),
++    );
++    let ReleaseTail::Through(t) = policy.next(&cap, at, Duration::ZERO) else {
++        panic!("quiet after fractional release")
++    };
++    assert_eq!(t, FRESH);
++    let crate::dictation::Finish::Transcribe(clip) = cap.finish_with_tail(at, t) else {
++        panic!("expected clip")
++    };
++    // The 37,072 ns offset rounds to one extra sample at 16 kHz.
++    assert_eq!(clip.samples.len(), 16_001 + one_short);
++    assert_eq!(clip.tail_samples, one_short);
++}
++
++#[test]
++fn missing_stale_or_invalid_input_preserves_the_original_timing() {
++    let _silent = speech_detector::override_for_test(Some(false));
++    let (mut cap, at) = recording(48000, true, false);
++    cap.ingest(&sound(48000, 80, 0.001), at + FRESH);
++    assert_eq!(
++        CohereTail::default().next(&cap, at, Duration::ZERO),
++        ReleaseTail::Through(FRESH)
++    );
++    let normal = cap.release_tail(at, Duration::ZERO);
++    assert_eq!(normal, ReleaseTail::Waiting { growing: false });
++    cap.ring_captured_through = Some(at);
++    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
++    cap.ring_captured_through = Some(at + FRESH);
++    *cap.ring.back_mut().unwrap() = f32::NAN;
++    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
++    cap.ring.clear();
++    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
++}
++
++#[test]
++fn speech_in_a_late_packet_blocks_the_shortcut_even_beyond_the_cut() {
++    let _silent = speech_detector::override_for_test(Some(false));
++    let (mut cap, at) = recording(48000, true, false);
++    let mut packet = sound(48000, 80, 0.001);
++    packet.extend(sound(48000, 16, 0.1));
++    cap.ingest(&packet, at + Duration::from_millis(96));
++    let normal = cap.release_tail(at, Duration::ZERO);
++    assert_eq!(normal, ReleaseTail::Waiting { growing: false });
++    assert_eq!(CohereTail::default().next(&cap, at, Duration::ZERO), normal);
++}
+diff --git a/src/transcription/engine/pause_chunks.rs b/src/transcription/engine/pause_chunks.rs
+index f35982869..39ad1c658 100644
+--- a/src/transcription/engine/pause_chunks.rs
++++ b/src/transcription/engine/pause_chunks.rs
+@@ -59,6 +59,8 @@ pub struct PauseChunks {
+     mixed_terms: bool,
+     confirmed: Arc<AtomicUsize>,
+     scout: Option<draft::Scout>,
++    #[cfg(target_os = "macos")]
++    quick_release: bool,
+     cancel: CancelToken,
+     in_flight: Arc<AtomicUsize>,
+     requests: Arc<AtomicU64>,
+@@ -85,6 +87,8 @@ impl PauseChunks {
+             mixed_terms: false,
+             confirmed: Arc::new(AtomicUsize::new(usize::MAX)),
+             scout: None,
++            #[cfg(target_os = "macos")]
++            quick_release: false,
+             cancel: CancelToken::new(),
+             in_flight: Arc::new(AtomicUsize::new(0)),
+             requests,
+@@ -203,6 +207,28 @@ impl PauseChunks {
+         })
+     }
+ 
++    #[cfg(all(test, target_os = "macos"))]
++    pub(crate) fn wait_for_cached_piece(&self) {
++        // Command::Run clears the prefix cache on the worker. Observe
++        // completion through the same counter used for backpressure instead.
++        let start = Instant::now();
++        while self.in_flight.load(Ordering::Acquire) > 0 {
++            assert!(start.elapsed().as_secs() < 60);
++            std::thread::sleep(std::time::Duration::from_micros(80));
++        }
++    }
++
++    #[cfg(test)]
++    pub(crate) fn delay_seals_for_study(&mut self, seconds: u64) {
++        use std::time::Duration;
++        self.segmenter = PauseSegmenter::with_thresholds(
++            Duration::from_secs(seconds),
++            Duration::from_millis(650),
++            Duration::from_secs(18),
++            Duration::from_millis(480),
++        );
++    }
++
+     #[cfg(test)]
+     pub(crate) fn submitted_chunks(&self) -> usize {
+         self.submitted
+diff --git a/src/transcription/engine/pause_chunks/draft.rs b/src/transcription/engine/pause_chunks/draft.rs
+index 6af50b9a2..f92601f5f 100644
+--- a/src/transcription/engine/pause_chunks/draft.rs
++++ b/src/transcription/engine/pause_chunks/draft.rs
+@@ -7,7 +7,7 @@ use std::sync::OnceLock;
+ 
+ const LIMIT: usize = 10 * 16_000;
+ const ACTIVE: usize = 25; // 500 ms
+-const PAUSE: usize = 19; // 380 ms
++const PAUSE: usize = 15; // 300 ms
+ 
+ #[derive(Default)]
+ pub(super) struct Scout {
+@@ -53,6 +53,22 @@ impl Draft {
+             || !frames.iter().all(|frame| quiet(frame))
+             || (!partial.is_empty() && !quiet(&clip[clip.len() - FRAME_SAMPLES..]))
+             || !speech_detector::holds_no_speech(tail)
++            || {
++                #[cfg(all(test, target_os = "macos"))]
++                {
++                    crate::dictation::pause_study::veto(tail)
++                }
++                #[cfg(not(all(test, target_os = "macos")))]
++                {
++                    false
++                }
++            }
++        {
++            return None;
++        }
++        #[cfg(target_os = "macos")]
++        if crate::dictation::pause_study::proof()
++            && speech_detector::possible_word(tail, false) != Some(false)
+         {
+             return None;
+         }
+@@ -67,10 +83,22 @@ impl PauseChunks {
+             && !whole
+             && self.selection.model == TranscriptionModelId::CohereTranscribe2NanoMetal
+         {
++            #[cfg(target_os = "macos")]
++            if crate::dictation::pause_study::proof() {
++                self.quick_release = true;
++                self.segmenter
++                    .preserve_context(std::time::Duration::from_secs(35));
++            }
+             self.scout = Some(Scout::default());
+         }
+     }
+ 
++    /// Remains true even after a discarded draft or a permanent chunk.
++    #[cfg(target_os = "macos")]
++    pub(crate) fn quick_release(&self) -> bool {
++        self.quick_release
++    }
++
+     pub(crate) fn stop_drafting(&mut self) {
+         if let Some(scout) = &mut self.scout {
+             scout.stopped = true;
+@@ -131,9 +159,13 @@ impl PauseChunks {
+                 scout.draft = None;
+             }
+         }
++        #[cfg(all(test, target_os = "macos"))]
++        let pause = crate::dictation::pause_study::pause(PAUSE);
++        #[cfg(not(all(test, target_os = "macos")))]
++        let pause = PAUSE;
+         if scout.stopped
+             || scout.active < ACTIVE
+-            || scout.quiet < PAUSE
++            || scout.quiet < pause
+             || scout.draft.is_some()
+             || scout.busy.load(Ordering::Acquire) != 0
+             || crate::dictation::screen_vocabulary::awaiting_read()
+@@ -141,7 +173,7 @@ impl PauseChunks {
+             return;
+         }
+         let cut = scout.scanned;
+-        let floor = audio[cut - PAUSE * FRAME_SAMPLES..cut]
++        let floor = audio[cut - pause * FRAME_SAMPLES..cut]
+             .as_chunks::<FRAME_SAMPLES>()
+             .0
+             .iter()
+@@ -169,6 +201,8 @@ impl PauseChunks {
+         scout.busy.fetch_add(1, Ordering::AcqRel);
+         self.requests.fetch_add(1, Ordering::AcqRel);
+         if self.commands.send(command).is_ok() {
++            #[cfg(all(test, target_os = "macos"))]
++            crate::dictation::pause_study::draft();
+             scout.draft = Some(draft);
+         } else {
+             scout.busy.fetch_sub(1, Ordering::AcqRel);
+diff --git a/src/transcription/engine/pause_chunks/draft/tests.rs b/src/transcription/engine/pause_chunks/draft/tests.rs
+index 8bb0f7711..a5ab1d42b 100644
+--- a/src/transcription/engine/pause_chunks/draft/tests.rs
++++ b/src/transcription/engine/pause_chunks/draft/tests.rs
+@@ -148,6 +148,8 @@ fn one_pending_decode_and_a_fresh_draft_only_after_speech_resumes() {
+ #[test]
+ fn sealing_a_permanent_prefix_supersedes_the_draft() {
+     let (mut chunks, rx) = metal();
++    // Exercise the seam path even for this short fixture.
++    chunks.segmenter = PauseSegmenter::for_dictation();
+     let audio = utterance(&[(5_200, 800)], f32::NEG_INFINITY);
+     chunks.observe(&audio[..5_600 * 16]);
+     let draft = next(&rx);
+@@ -185,6 +187,8 @@ fn unstarted_unconfirmed_and_failed_drafts_are_never_reused() {
+ fn each_unchanged_suffix_runs_silero_once_even_when_skipped() {
+     for speech in [false, true] {
+         let (mut chunks, rx) = metal();
++        // Exercise the seam path even for this short fixture.
++        chunks.segmenter = PauseSegmenter::for_dictation();
+         let mut audio = utterance(&[(5_200, 800)], f32::NEG_INFINITY);
+         chunks.observe(&audio);
+         let mut cache = None;
+@@ -253,3 +257,37 @@ fn no_draft_starts_after_release_or_past_ten_seconds() {
+     chunks.observe(&utterance(&[(9800, 400)], f32::NEG_INFINITY));
+     assert!(rx.try_recv().is_err());
+ }
++
++#[test]
++fn opted_in_metal_keeps_context_without_changing_the_regular_segmenter() {
++    let sample = utterance(&[(5_200, 800)], f32::NEG_INFINITY);
++    let (mut chunks, rx) = metal();
++    assert!(chunks.quick_release());
++    chunks.observe(&sample);
++    assert_eq!(chunks.submitted_chunks(), 0);
++    assert!(next(&rx).draft.is_some());
++
++    let (mut ordinary, _rx) = setup(
++        TranscriptionModelId::CohereTranscribe2NanoMetal,
++        false,
++        false,
++    );
++    assert!(!ordinary.quick_release());
++    ordinary.observe(&sample);
++    assert_eq!(ordinary.submitted_chunks(), 1);
++
++    let (mut long, rx) = metal();
++    long.observe(&utterance(&[(35 * 1_000 - 400, 800)], f32::NEG_INFINITY));
++    assert_eq!(long.submitted_chunks(), 1);
++    assert!(next(&rx).draft.is_none());
++}
++
++#[test]
++fn draft_boundary_is_measured_in_complete_frames() {
++    let (mut chunks, rx) = metal();
++    let audio = utterance(&[(1_800, 300)], f32::NEG_INFINITY);
++    chunks.observe(&audio[..audio.len() - 1]);
++    assert!(rx.try_recv().is_err());
++    chunks.observe(&audio);
++    assert!(next(&rx).draft.is_some());
++}
+diff --git a/src/transcription/pause_segmenter.rs b/src/transcription/pause_segmenter.rs
+index d2ab016f1..63165a4a2 100644
+--- a/src/transcription/pause_segmenter.rs
++++ b/src/transcription/pause_segmenter.rs
+@@ -157,6 +157,13 @@ impl PauseSegmenter {
+         )
+     }
+ 
++    /// Defer the first eligible pause in each piece to preserve phrase
++    /// context for the opt-in Cohere Metal dictation path.
++    #[cfg(target_os = "macos")]
++    pub(crate) fn preserve_context(&mut self, minimum: Duration) {
++        self.thresholds.minimum_piece = minimum;
++    }
++
+     /// A segmenter tuned for meeting tracks: raises the ≥8 s pause threshold
+     /// to 480 ms so short mid-clause breaths wait for a sentence pause or the
+     /// chunker's soft-valley ceiling.
+diff --git a/src/transcription/speech_detector.rs b/src/transcription/speech_detector.rs
+index 549e1639e..19561b6c5 100644
+--- a/src/transcription/speech_detector.rs
++++ b/src/transcription/speech_detector.rs
+@@ -111,6 +111,87 @@ pub(crate) fn contains_speech(samples: &[f32]) -> Option<bool> {
+ /// microphone. Quiet speech sits tens of decibels above it.
+ const DIGITAL_SILENCE_PEAK: f32 = 1.0e-4;
+ 
++/// A detector check for the macOS Metal draft and release path.
++/// Never load the detector, download it or queue behind a longer VAD run.
++#[cfg(target_os = "macos")]
++pub(crate) fn release_scores(samples: &[f32]) -> Option<Vec<f32>> {
++    fn probe(session: &mut VadSession, samples: &[f32]) -> Option<Vec<f32>> {
++        session
++            .run(
++                samples,
++                &VadOptions {
++                    threshold: THRESHOLD,
++                    min_speech_ms: 32,
++                    ..VadOptions::default()
++                },
++            )
++            .ok()
++            .map(|result| result.probs)
++    }
++    #[cfg(test)]
++    if BENCH.with(|session| session.borrow().is_some()) {
++        return BENCH.with(|session| probe(session.borrow_mut().as_mut()?, samples));
++    }
++    #[cfg(test)]
++    return OVERRIDE.with(|v| v.get().map(|heard| vec![if heard { 1. } else { 0. }; 2]));
++    #[cfg(not(test))]
++    {
++        let mut state = STATE.try_lock().ok()?;
++        let State::Loaded(session) = &mut *state else {
++            return None;
++        };
++        probe(session, samples)
++    }
++}
++
++/// A word can start too late to qualify as a whole utterance. Two consecutive
++/// Silero frames warrant keeping the tail or discarding a cached draft.
++#[cfg(target_os = "macos")]
++pub(crate) fn possible_word(samples: &[f32], at_end: bool) -> Option<bool> {
++    if !samples.iter().all(|s| s.is_finite()) {
++        return None;
++    }
++    let peak = samples.iter().fold(0f32, |p, x| p.max(x.abs()));
++    if peak < 0.0003 {
++        return Some(false);
++    }
++    let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt();
++    let gain = (0.035 / rms).min(0.85 / peak).clamp(1., 32.);
++    let raised: Vec<_> = samples.iter().map(|v| v * gain).collect();
++    let scores = release_scores(&raised)?;
++    if scores.is_empty() || scores.iter().any(|p| !p.is_finite()) {
++        return None;
++    }
++    Some(has_speech_pair(&scores, at_end))
++}
++
++// A draft misses any later speech. Growing a recording only makes sense
++// while speech appears to continue at the end of the available audio.
++#[cfg(target_os = "macos")]
++fn has_speech_pair(scores: &[f32], at_end: bool) -> bool {
++    let start = if at_end {
++        scores.len().saturating_sub(2)
++    } else {
++        0
++    };
++    scores[start..]
++        .windows(2)
++        .any(|w| w.iter().all(|p| f64::from(*p) >= THRESHOLD))
++}
++
++#[cfg(all(test, target_os = "macos"))]
++#[test]
++fn a_final_pair_can_extend_capture_but_an_earlier_pair_only_invalidates_a_draft() {
++    let over = [0.8, 0.6, 0.07];
++    assert!(has_speech_pair(&over, false));
++    assert!(!has_speech_pair(&over, true));
++    assert!(has_speech_pair(&[0., 0.45, 0.41], true));
++    assert!(!has_speech_pair(&[0.95], true));
++    assert!(!has_speech_pair(&[0.8, 0., 0.6], false));
++    assert_eq!(possible_word(&[f32::NAN], false), None);
++    assert_eq!(possible_word(&[0.; 4000], true), Some(false));
++}
++
+ /// Whether 16 kHz mono `samples` are digital silence, which needs no detector
+ /// to rule out speech.
+ fn digital_silence(samples: &[f32]) -> bool {

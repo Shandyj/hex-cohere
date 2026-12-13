@@ -1,0 +1,19 @@
+set -eu
+export d="$(cd "$(dirname "$0")" && pwd)" RUSTUP_TOOLCHAIN=1.100.1
+export GGML_METAL_TENSOR_DISABLE=1 HEX_NO_AUDIO=1 HEX_APPLICATION_SUPPORT_DIR="$d/support" HEX_VAD_MODEL="${HEX_VAD_MODEL:-$HOME/Library/Application Support/hex/models/silero-vad-v6.2-F32.gguf}"
+export GIT_INDEX_FILE="$d/temp-index"
+cp .git/index "$GIT_INDEX_FILE"
+git update-index --force-remove ios/HEXShared/FullKeyboard/Autocorrect/AutocorrectEngine.swift
+files=(crates/capture/src/capture.rs src/transcription/subtitle_credits.rs)
+git diff --quiet -- "${files[@]}" || exit 2
+for f in "${files[@]}"; do cp "$f" "$d/$(basename "$f").orig"; done
+restore() {
+ for f in "${files[@]}"; do cp "$d/$(basename "$f").orig" "$f"; done
+}
+trap restore EXIT
+rustfmt --edition 2024 --config skip_children=true "${files[@]}"
+cargo() {
+    if [[ "$1" == test ]]; then shift; command cargo test --release --bin hex "$@"; else command cargo "$@"; fi
+}
+export -f cargo
+scripts/check pause_study::compare --ignored --nocapture --test-threads=1

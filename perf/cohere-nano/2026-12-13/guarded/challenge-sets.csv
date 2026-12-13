@@ -1,0 +1,836 @@
+replay,subset,arm,description,cases,words,errors,wer_percent,last_correct,gained_ending,lost_ending,lost_on_early_exit,blank,earlier_finishes,added_waits,drafts_sent,drafts_used,average_tail_ms_rounded
+recontrol,all,raw,Nano on saved audio,184,2402,58,2.41465,173,7,2,0,0,0,0,0,0,600
+recontrol,all,full,Full-pass Nano,184,2402,65,2.70608,167,0,1,0,0,0,0,0,0,100
+recontrol,all,off,Current Hex,184,2402,66,2.74771,168,0,0,0,0,0,0,0,0,100
+recontrol,all,now,Current with drafts,184,2402,66,2.74771,168,0,0,0,0,0,0,149,75,100
+recontrol,all,A,A · Earlier draft,184,2402,66,2.74771,168,0,0,0,0,0,0,174,99,100
+recontrol,all,B,B · Delay splitting,184,2402,60,2.49792,173,5,0,0,0,0,6,178,114,113
+recontrol,all,C,C · Full-context drafts,184,2402,61,2.53955,173,5,0,0,0,0,6,201,99,113
+recontrol,all,Cpad,C · With padding,184,2402,57,2.37302,173,5,0,0,0,0,6,201,99,113
+recontrol,all,proof,Guarded 35 s,184,2402,58,2.41465,175,7,0,0,0,0,8,178,114,117
+recontrol,all,proof18,Guarded 18 s,184,2402,58,2.41465,175,7,0,0,0,0,8,178,114,117
+recontrol,long,raw,Nano on saved audio,40,810,13,1.60494,36,0,1,0,0,0,0,0,0,600
+recontrol,long,full,Full-pass Nano,40,810,14,1.7284,36,0,1,0,0,0,0,0,0,44
+recontrol,long,off,Current Hex,40,810,15,1.85185,37,0,0,0,0,0,0,0,0,44
+recontrol,long,now,Current with drafts,40,810,15,1.85185,37,0,0,0,0,0,0,26,16,44
+recontrol,long,A,A · Earlier draft,40,810,15,1.85185,37,0,0,0,0,0,0,33,23,44
+recontrol,long,B,B · Delay splitting,40,810,14,1.7284,37,0,0,0,0,0,0,34,32,44
+recontrol,long,C,C · Full-context drafts,40,810,15,1.85185,37,0,0,0,0,0,0,46,23,44
+recontrol,long,Cpad,C · With padding,40,810,11,1.35802,37,0,0,0,0,0,0,46,23,44
+recontrol,long,proof,Guarded 35 s,40,810,14,1.7284,37,0,0,0,0,0,0,34,32,44
+recontrol,long,proof18,Guarded 18 s,40,810,14,1.7284,37,0,0,0,0,0,0,34,32,44
+recontrol,noise,raw,Nano on saved audio,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,600
+recontrol,noise,full,Full-pass Nano,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,40
+recontrol,noise,off,Current Hex,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,40
+recontrol,noise,now,Current with drafts,16,138,1,0.72464,16,0,0,0,0,0,0,14,7,40
+recontrol,noise,A,A · Earlier draft,16,138,1,0.72464,16,0,0,0,0,0,0,15,8,40
+recontrol,noise,B,B · Delay splitting,16,138,1,0.72464,16,0,0,0,0,0,0,15,8,40
+recontrol,noise,C,C · Full-context drafts,16,138,1,0.72464,16,0,0,0,0,0,0,14,14,40
+recontrol,noise,Cpad,C · With padding,16,138,1,0.72464,16,0,0,0,0,0,0,14,14,40
+recontrol,noise,proof,Guarded 35 s,16,138,1,0.72464,16,0,0,0,0,0,0,15,8,40
+recontrol,noise,proof18,Guarded 18 s,16,138,1,0.72464,16,0,0,0,0,0,0,15,8,40
+recontrol,onset,raw,Nano on saved audio,24,230,12,5.21739,23,7,0,0,0,0,0,0,0,600
+recontrol,onset,full,Full-pass Nano,24,230,19,8.26087,16,0,0,0,0,0,0,0,0,467
+recontrol,onset,off,Current Hex,24,230,19,8.26087,16,0,0,0,0,0,0,0,0,467
+recontrol,onset,now,Current with drafts,24,230,19,8.26087,16,0,0,0,0,0,0,24,0,467
+recontrol,onset,A,A · Earlier draft,24,230,19,8.26087,16,0,0,0,0,0,0,24,0,467
+recontrol,onset,B,B · Delay splitting,24,230,14,6.08696,21,5,0,0,0,0,6,24,0,567
+recontrol,onset,C,C · Full-context drafts,24,230,14,6.08696,21,5,0,0,0,0,6,26,0,567
+recontrol,onset,Cpad,C · With padding,24,230,14,6.08696,21,5,0,0,0,0,6,26,0,567
+recontrol,onset,proof,Guarded 35 s,24,230,12,5.21739,23,7,0,0,0,0,8,24,0,600
+recontrol,onset,proof18,Guarded 18 s,24,230,12,5.21739,23,7,0,0,0,0,8,24,0,600
+recontrol,resume,raw,Nano on saved audio,24,549,12,2.18579,23,0,1,0,0,0,0,0,0,600
+recontrol,resume,full,Full-pass Nano,24,549,11,2.00364,24,0,0,0,0,0,0,0,0,53
+recontrol,resume,off,Current Hex,24,549,11,2.00364,24,0,0,0,0,0,0,0,0,53
+recontrol,resume,now,Current with drafts,24,549,11,2.00364,24,0,0,0,0,0,0,34,4,53
+recontrol,resume,A,A · Earlier draft,24,549,11,2.00364,24,0,0,0,0,0,0,34,4,53
+recontrol,resume,B,B · Delay splitting,24,549,11,2.00364,24,0,0,0,0,0,0,37,10,53
+recontrol,resume,C,C · Full-context drafts,24,549,11,2.00364,24,0,0,0,0,0,0,53,16,53
+recontrol,resume,Cpad,C · With padding,24,549,11,2.00364,24,0,0,0,0,0,0,53,16,53
+recontrol,resume,proof,Guarded 35 s,24,549,11,2.00364,24,0,0,0,0,0,0,37,10,53
+recontrol,resume,proof18,Guarded 18 s,24,549,11,2.00364,24,0,0,0,0,0,0,37,10,53
+recontrol,short,raw,Nano on saved audio,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,600
+recontrol,short,full,Full-pass Nano,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,44
+recontrol,short,off,Current Hex,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,44
+recontrol,short,now,Current with drafts,80,675,20,2.96296,75,0,0,0,0,0,0,51,48,44
+recontrol,short,A,A · Earlier draft,80,675,20,2.96296,75,0,0,0,0,0,0,68,64,44
+recontrol,short,B,B · Delay splitting,80,675,20,2.96296,75,0,0,0,0,0,0,68,64,44
+recontrol,short,C,C · Full-context drafts,80,675,20,2.96296,75,0,0,0,0,0,0,62,46,44
+recontrol,short,Cpad,C · With padding,80,675,20,2.96296,75,0,0,0,0,0,0,62,46,44
+recontrol,short,proof,Guarded 35 s,80,675,20,2.96296,75,0,0,0,0,0,0,68,64,44
+recontrol,short,proof18,Guarded 18 s,80,675,20,2.96296,75,0,0,0,0,0,0,68,64,44
+multi,all,raw,Nano on saved audio,120,7006,392,5.5952,114,3,1,0,0,0,0,0,0,600
+multi,all,full,Full-pass Nano,120,7006,388,5.53811,114,3,1,0,0,0,0,0,0,58
+multi,all,off,Current Hex,120,7006,402,5.73794,112,0,0,0,0,0,0,0,0,58
+multi,all,now,Current with drafts,120,7006,402,5.73794,112,0,0,0,0,0,0,146,0,58
+multi,all,A,A · Earlier draft,120,7006,402,5.73794,112,0,0,0,0,0,0,159,0,58
+multi,all,B,B · Delay splitting,120,7006,406,5.79503,111,1,2,0,0,0,0,201,0,58
+multi,all,C,C · Full-context drafts,120,7006,390,5.56666,115,3,0,0,0,0,0,608,51,58
+multi,all,Cpad,C · With padding,120,7006,388,5.53811,114,3,1,0,0,0,0,608,51,58
+multi,all,proof,Guarded 35 s,120,7006,388,5.53811,114,3,1,0,0,0,0,201,0,58
+multi,all,proof18,Guarded 18 s,120,7006,389,5.55238,112,1,1,0,0,0,0,201,0,58
+multi,all,proof380,Guarded 35 s / 380 ms,120,7006,388,5.53811,114,3,1,0,0,0,0,184,0,58
+multi,gap_1000,raw,Nano on saved audio,30,1777,96,5.40236,27,2,1,0,0,0,0,0,0,600
+multi,gap_1000,full,Full-pass Nano,30,1777,93,5.23354,27,2,1,0,0,0,0,0,0,58
+multi,gap_1000,off,Current Hex,30,1777,95,5.34609,26,0,0,0,0,0,0,0,0,58
+multi,gap_1000,now,Current with drafts,30,1777,95,5.34609,26,0,0,0,0,0,0,39,0,58
+multi,gap_1000,A,A · Earlier draft,30,1777,95,5.34609,26,0,0,0,0,0,0,41,0,58
+multi,gap_1000,B,B · Delay splitting,30,1777,101,5.68374,24,0,2,0,0,0,0,52,0,58
+multi,gap_1000,C,C · Full-context drafts,30,1777,94,5.28981,28,2,0,0,0,0,0,155,10,58
+multi,gap_1000,Cpad,C · With padding,30,1777,93,5.23354,27,2,1,0,0,0,0,155,10,58
+multi,gap_1000,proof,Guarded 35 s,30,1777,93,5.23354,27,2,1,0,0,0,0,52,0,58
+multi,gap_1000,proof18,Guarded 18 s,30,1777,96,5.40236,26,1,1,0,0,0,0,52,0,58
+multi,gap_1000,proof380,Guarded 35 s / 380 ms,30,1777,93,5.23354,27,2,1,0,0,0,0,49,0,58
+multi,gap_280,raw,Nano on saved audio,30,1754,94,5.35918,29,0,0,0,0,0,0,0,0,600
+multi,gap_280,full,Full-pass Nano,30,1754,93,5.30217,29,0,0,0,0,0,0,0,0,59
+multi,gap_280,off,Current Hex,30,1754,99,5.64424,29,0,0,0,0,0,0,0,0,59
+multi,gap_280,now,Current with drafts,30,1754,99,5.64424,29,0,0,0,0,0,0,8,0,59
+multi,gap_280,A,A · Earlier draft,30,1754,99,5.64424,29,0,0,0,0,0,0,12,0,59
+multi,gap_280,B,B · Delay splitting,30,1754,99,5.64424,29,0,0,0,0,0,0,16,0,59
+multi,gap_280,C,C · Full-context drafts,30,1754,93,5.30217,29,0,0,0,0,0,0,88,14,59
+multi,gap_280,Cpad,C · With padding,30,1754,93,5.30217,29,0,0,0,0,0,0,88,14,59
+multi,gap_280,proof,Guarded 35 s,30,1754,93,5.30217,29,0,0,0,0,0,0,16,0,59
+multi,gap_280,proof18,Guarded 18 s,30,1754,91,5.18814,29,0,0,0,0,0,0,16,0,59
+multi,gap_280,proof380,Guarded 35 s / 380 ms,30,1754,93,5.30217,29,0,0,0,0,0,0,11,0,59
+multi,gap_520,raw,Nano on saved audio,30,1719,97,5.64282,29,1,0,0,0,0,0,0,0,600
+multi,gap_520,full,Full-pass Nano,30,1719,96,5.58464,29,1,0,0,0,0,0,0,0,59
+multi,gap_520,off,Current Hex,30,1719,99,5.75916,28,0,0,0,0,0,0,0,0,59
+multi,gap_520,now,Current with drafts,30,1719,99,5.75916,28,0,0,0,0,0,0,53,0,59
+multi,gap_520,A,A · Earlier draft,30,1719,99,5.75916,28,0,0,0,0,0,0,59,0,59
+multi,gap_520,B,B · Delay splitting,30,1719,98,5.70099,29,1,0,0,0,0,0,68,0,59
+multi,gap_520,C,C · Full-context drafts,30,1719,97,5.64282,29,1,0,0,0,0,0,184,14,59
+multi,gap_520,Cpad,C · With padding,30,1719,96,5.58464,29,1,0,0,0,0,0,184,14,59
+multi,gap_520,proof,Guarded 35 s,30,1719,96,5.58464,29,1,0,0,0,0,0,68,0,59
+multi,gap_520,proof18,Guarded 18 s,30,1719,97,5.64282,28,0,0,0,0,0,0,68,0,59
+multi,gap_520,proof380,Guarded 35 s / 380 ms,30,1719,96,5.58464,29,1,0,0,0,0,0,62,0,59
+multi,gap_720,raw,Nano on saved audio,30,1756,105,5.9795,29,0,0,0,0,0,0,0,0,600
+multi,gap_720,full,Full-pass Nano,30,1756,106,6.03645,29,0,0,0,0,0,0,0,0,57
+multi,gap_720,off,Current Hex,30,1756,109,6.20729,29,0,0,0,0,0,0,0,0,57
+multi,gap_720,now,Current with drafts,30,1756,109,6.20729,29,0,0,0,0,0,0,46,0,57
+multi,gap_720,A,A · Earlier draft,30,1756,109,6.20729,29,0,0,0,0,0,0,47,0,57
+multi,gap_720,B,B · Delay splitting,30,1756,108,6.15034,29,0,0,0,0,0,0,65,0,57
+multi,gap_720,C,C · Full-context drafts,30,1756,106,6.03645,29,0,0,0,0,0,0,181,13,57
+multi,gap_720,Cpad,C · With padding,30,1756,106,6.03645,29,0,0,0,0,0,0,181,13,57
+multi,gap_720,proof,Guarded 35 s,30,1756,106,6.03645,29,0,0,0,0,0,0,65,0,57
+multi,gap_720,proof18,Guarded 18 s,30,1756,105,5.9795,29,0,0,0,0,0,0,65,0,57
+multi,gap_720,proof380,Guarded 35 s / 380 ms,30,1756,106,6.03645,29,0,0,0,0,0,0,62,0,57
+multi,final_260,raw,Nano on saved audio,24,1351,82,6.06958,22,0,0,0,0,0,0,0,0,600
+multi,final_260,full,Full-pass Nano,24,1351,82,6.06958,22,0,0,0,0,0,0,0,0,40
+multi,final_260,off,Current Hex,24,1351,82,6.06958,22,0,0,0,0,0,0,0,0,40
+multi,final_260,now,Current with drafts,24,1351,82,6.06958,22,0,0,0,0,0,0,28,0,40
+multi,final_260,A,A · Earlier draft,24,1351,82,6.06958,22,0,0,0,0,0,0,31,0,40
+multi,final_260,B,B · Delay splitting,24,1351,85,6.29164,22,0,0,0,0,0,0,39,0,40
+multi,final_260,C,C · Full-context drafts,24,1351,82,6.06958,22,0,0,0,0,0,0,110,4,40
+multi,final_260,Cpad,C · With padding,24,1351,82,6.06958,22,0,0,0,0,0,0,110,4,40
+multi,final_260,proof,Guarded 35 s,24,1351,82,6.06958,22,0,0,0,0,0,0,39,0,40
+multi,final_260,proof18,Guarded 18 s,24,1351,85,6.29164,22,0,0,0,0,0,0,39,0,40
+multi,final_260,proof380,Guarded 35 s / 380 ms,24,1351,82,6.06958,22,0,0,0,0,0,0,36,0,40
+multi,final_340,raw,Nano on saved audio,24,1369,77,5.62454,23,1,0,0,0,0,0,0,0,600
+multi,final_340,full,Full-pass Nano,24,1369,77,5.62454,23,1,0,0,0,0,0,0,0,40
+multi,final_340,off,Current Hex,24,1369,79,5.77064,22,0,0,0,0,0,0,0,0,40
+multi,final_340,now,Current with drafts,24,1369,79,5.77064,22,0,0,0,0,0,0,29,0,40
+multi,final_340,A,A · Earlier draft,24,1369,79,5.77064,22,0,0,0,0,0,0,31,0,40
+multi,final_340,B,B · Delay splitting,24,1369,79,5.77064,21,0,1,0,0,0,0,43,0,40
+multi,final_340,C,C · Full-context drafts,24,1369,79,5.77064,23,1,0,0,0,0,0,121,2,40
+multi,final_340,Cpad,C · With padding,24,1369,77,5.62454,23,1,0,0,0,0,0,121,2,40
+multi,final_340,proof,Guarded 35 s,24,1369,77,5.62454,23,1,0,0,0,0,0,43,0,40
+multi,final_340,proof18,Guarded 18 s,24,1369,74,5.40541,23,1,0,0,0,0,0,43,0,40
+multi,final_340,proof380,Guarded 35 s / 380 ms,24,1369,77,5.62454,23,1,0,0,0,0,0,40,0,40
+multi,final_420,raw,Nano on saved audio,24,1473,77,5.22743,22,1,1,0,0,0,0,0,0,600
+multi,final_420,full,Full-pass Nano,24,1473,77,5.22743,22,1,1,0,0,0,0,0,0,40
+multi,final_420,off,Current Hex,24,1473,76,5.15954,22,0,0,0,0,0,0,0,0,40
+multi,final_420,now,Current with drafts,24,1473,76,5.15954,22,0,0,0,0,0,0,31,0,40
+multi,final_420,A,A · Earlier draft,24,1473,76,5.15954,22,0,0,0,0,0,0,33,0,40
+multi,final_420,B,B · Delay splitting,24,1473,82,5.56687,21,0,1,0,0,0,0,39,0,40
+multi,final_420,C,C · Full-context drafts,24,1473,76,5.15954,23,1,0,0,0,0,0,120,21,40
+multi,final_420,Cpad,C · With padding,24,1473,77,5.22743,22,1,1,0,0,0,0,120,21,40
+multi,final_420,proof,Guarded 35 s,24,1473,77,5.22743,22,1,1,0,0,0,0,39,0,40
+multi,final_420,proof18,Guarded 18 s,24,1473,76,5.15954,21,0,1,0,0,0,0,39,0,40
+multi,final_420,proof380,Guarded 35 s / 380 ms,24,1473,77,5.22743,22,1,1,0,0,0,0,37,0,40
+multi,final_620,raw,Nano on saved audio,12,632,44,6.96203,12,0,0,0,0,0,0,0,0,600
+multi,final_620,full,Full-pass Nano,12,632,44,6.96203,12,0,0,0,0,0,0,0,0,40
+multi,final_620,off,Current Hex,12,632,48,7.59494,12,0,0,0,0,0,0,0,0,40
+multi,final_620,now,Current with drafts,12,632,48,7.59494,12,0,0,0,0,0,0,18,0,40
+multi,final_620,A,A · Earlier draft,12,632,48,7.59494,12,0,0,0,0,0,0,20,0,40
+multi,final_620,B,B · Delay splitting,12,632,43,6.8038,12,0,0,0,0,0,0,22,0,40
+multi,final_620,C,C · Full-context drafts,12,632,44,6.96203,12,0,0,0,0,0,0,83,12,40
+multi,final_620,Cpad,C · With padding,12,632,44,6.96203,12,0,0,0,0,0,0,83,12,40
+multi,final_620,proof,Guarded 35 s,12,632,44,6.96203,12,0,0,0,0,0,0,22,0,40
+multi,final_620,proof18,Guarded 18 s,12,632,46,7.27848,12,0,0,0,0,0,0,22,0,40
+multi,final_620,proof380,Guarded 35 s / 380 ms,12,632,44,6.96203,12,0,0,0,0,0,0,19,0,40
+multi,final_80,raw,Nano on saved audio,24,1485,90,6.06061,24,0,0,0,0,0,0,0,0,600
+multi,final_80,full,Full-pass Nano,24,1485,86,5.79125,24,0,0,0,0,0,0,0,0,131
+multi,final_80,off,Current Hex,24,1485,91,6.12795,24,0,0,0,0,0,0,0,0,131
+multi,final_80,now,Current with drafts,24,1485,91,6.12795,24,0,0,0,0,0,0,26,0,131
+multi,final_80,A,A · Earlier draft,24,1485,91,6.12795,24,0,0,0,0,0,0,30,0,131
+multi,final_80,B,B · Delay splitting,24,1485,91,6.12795,24,0,0,0,0,0,0,40,0,131
+multi,final_80,C,C · Full-context drafts,24,1485,86,5.79125,24,0,0,0,0,0,0,121,0,131
+multi,final_80,Cpad,C · With padding,24,1485,86,5.79125,24,0,0,0,0,0,0,121,0,131
+multi,final_80,proof,Guarded 35 s,24,1485,86,5.79125,24,0,0,0,0,0,0,40,0,131
+multi,final_80,proof18,Guarded 18 s,24,1485,81,5.45455,24,0,0,0,0,0,0,40,0,131
+multi,final_80,proof380,Guarded 35 s / 380 ms,24,1485,86,5.79125,24,0,0,0,0,0,0,35,0,131
+multi,final_920,raw,Nano on saved audio,12,696,22,3.16092,11,1,0,0,0,0,0,0,0,600
+multi,final_920,full,Full-pass Nano,12,696,22,3.16092,11,1,0,0,0,0,0,0,0,40
+multi,final_920,off,Current Hex,12,696,26,3.73563,10,0,0,0,0,0,0,0,0,40
+multi,final_920,now,Current with drafts,12,696,26,3.73563,10,0,0,0,0,0,0,14,0,40
+multi,final_920,A,A · Earlier draft,12,696,26,3.73563,10,0,0,0,0,0,0,14,0,40
+multi,final_920,B,B · Delay splitting,12,696,26,3.73563,11,1,0,0,0,0,0,18,0,40
+multi,final_920,C,C · Full-context drafts,12,696,23,3.3046,11,1,0,0,0,0,0,53,12,40
+multi,final_920,Cpad,C · With padding,12,696,22,3.16092,11,1,0,0,0,0,0,53,12,40
+multi,final_920,proof,Guarded 35 s,12,696,22,3.16092,11,1,0,0,0,0,0,18,0,40
+multi,final_920,proof18,Guarded 18 s,12,696,27,3.87931,10,0,0,0,0,0,0,18,0,40
+multi,final_920,proof380,Guarded 35 s / 380 ms,12,696,22,3.16092,11,1,0,0,0,0,0,17,0,40
+multi,group_AMI-IHM,raw,Nano on saved audio,40,2239,253,11.29969,35,3,1,0,0,0,0,0,0,600
+multi,group_AMI-IHM,full,Full-pass Nano,40,2239,253,11.29969,35,3,1,0,0,0,0,0,0,58
+multi,group_AMI-IHM,off,Current Hex,40,2239,266,11.8803,33,0,0,0,0,0,0,0,0,58
+multi,group_AMI-IHM,now,Current with drafts,40,2239,266,11.8803,33,0,0,0,0,0,0,64,0,58
+multi,group_AMI-IHM,A,A · Earlier draft,40,2239,266,11.8803,33,0,0,0,0,0,0,67,0,58
+multi,group_AMI-IHM,B,B · Delay splitting,40,2239,267,11.92497,33,1,1,0,0,0,0,95,0,58
+multi,group_AMI-IHM,C,C · Full-context drafts,40,2239,255,11.38901,36,3,0,0,0,0,0,267,17,58
+multi,group_AMI-IHM,Cpad,C · With padding,40,2239,253,11.29969,35,3,1,0,0,0,0,267,17,58
+multi,group_AMI-IHM,proof,Guarded 35 s,40,2239,253,11.29969,35,3,1,0,0,0,0,95,0,58
+multi,group_AMI-IHM,proof18,Guarded 18 s,40,2239,256,11.43368,33,1,1,0,0,0,0,95,0,58
+multi,group_AMI-IHM,proof380,Guarded 35 s / 380 ms,40,2239,253,11.29969,35,3,1,0,0,0,0,89,0,58
+multi,group_LS test-clean,raw,Nano on saved audio,40,2404,50,2.07987,39,0,0,0,0,0,0,0,0,600
+multi,group_LS test-clean,full,Full-pass Nano,40,2404,50,2.07987,39,0,0,0,0,0,0,0,0,58
+multi,group_LS test-clean,off,Current Hex,40,2404,51,2.12146,39,0,0,0,0,0,0,0,0,58
+multi,group_LS test-clean,now,Current with drafts,40,2404,51,2.12146,39,0,0,0,0,0,0,36,0,58
+multi,group_LS test-clean,A,A · Earlier draft,40,2404,51,2.12146,39,0,0,0,0,0,0,41,0,58
+multi,group_LS test-clean,B,B · Delay splitting,40,2404,53,2.20466,39,0,0,0,0,0,0,45,0,58
+multi,group_LS test-clean,C,C · Full-context drafts,40,2404,50,2.07987,39,0,0,0,0,0,0,147,15,58
+multi,group_LS test-clean,Cpad,C · With padding,40,2404,50,2.07987,39,0,0,0,0,0,0,147,15,58
+multi,group_LS test-clean,proof,Guarded 35 s,40,2404,50,2.07987,39,0,0,0,0,0,0,45,0,58
+multi,group_LS test-clean,proof18,Guarded 18 s,40,2404,49,2.03827,39,0,0,0,0,0,0,45,0,58
+multi,group_LS test-clean,proof380,Guarded 35 s / 380 ms,40,2404,50,2.07987,39,0,0,0,0,0,0,40,0,58
+multi,group_LS test-other,raw,Nano on saved audio,40,2363,89,3.7664,40,0,0,0,0,0,0,0,0,600
+multi,group_LS test-other,full,Full-pass Nano,40,2363,85,3.59712,40,0,0,0,0,0,0,0,0,58
+multi,group_LS test-other,off,Current Hex,40,2363,85,3.59712,40,0,0,0,0,0,0,0,0,58
+multi,group_LS test-other,now,Current with drafts,40,2363,85,3.59712,40,0,0,0,0,0,0,46,0,58
+multi,group_LS test-other,A,A · Earlier draft,40,2363,85,3.59712,40,0,0,0,0,0,0,51,0,58
+multi,group_LS test-other,B,B · Delay splitting,40,2363,86,3.63944,39,0,1,0,0,0,0,61,0,58
+multi,group_LS test-other,C,C · Full-context drafts,40,2363,85,3.59712,40,0,0,0,0,0,0,194,19,58
+multi,group_LS test-other,Cpad,C · With padding,40,2363,85,3.59712,40,0,0,0,0,0,0,194,19,58
+multi,group_LS test-other,proof,Guarded 35 s,40,2363,85,3.59712,40,0,0,0,0,0,0,61,0,58
+multi,group_LS test-other,proof18,Guarded 18 s,40,2363,84,3.5548,40,0,0,0,0,0,0,61,0,58
+multi,group_LS test-other,proof380,Guarded 35 s / 380 ms,40,2363,85,3.59712,40,0,0,0,0,0,0,55,0,58
+multi,multi,raw,Nano on saved audio,120,7006,392,5.5952,114,3,1,0,0,0,0,0,0,600
+multi,multi,full,Full-pass Nano,120,7006,388,5.53811,114,3,1,0,0,0,0,0,0,58
+multi,multi,off,Current Hex,120,7006,402,5.73794,112,0,0,0,0,0,0,0,0,58
+multi,multi,now,Current with drafts,120,7006,402,5.73794,112,0,0,0,0,0,0,146,0,58
+multi,multi,A,A · Earlier draft,120,7006,402,5.73794,112,0,0,0,0,0,0,159,0,58
+multi,multi,B,B · Delay splitting,120,7006,406,5.79503,111,1,2,0,0,0,0,201,0,58
+multi,multi,C,C · Full-context drafts,120,7006,390,5.56666,115,3,0,0,0,0,0,608,51,58
+multi,multi,Cpad,C · With padding,120,7006,388,5.53811,114,3,1,0,0,0,0,608,51,58
+multi,multi,proof,Guarded 35 s,120,7006,388,5.53811,114,3,1,0,0,0,0,201,0,58
+multi,multi,proof18,Guarded 18 s,120,7006,389,5.55238,112,1,1,0,0,0,0,201,0,58
+multi,multi,proof380,Guarded 35 s / 380 ms,120,7006,388,5.53811,114,3,1,0,0,0,0,184,0,58
+endings,all,raw,Nano on saved audio,720,8571,191,2.22844,691,21,4,0,0,0,0,0,0,600
+endings,all,full,Full-pass Nano,720,8571,217,2.53179,674,0,0,0,0,0,0,0,0,205
+endings,all,off,Current Hex,720,8571,217,2.53179,674,0,0,0,0,0,0,0,0,205
+endings,all,proof,Guarded 35 s,720,8571,212,2.47346,679,6,1,0,0,9,176,73,8,302
+endings,all,proof18,Guarded 18 s,720,8571,212,2.47346,679,6,1,0,0,9,176,73,8,302
+endings,soft_0,raw,Nano on saved audio,240,2857,57,1.9951,234,2,1,0,0,0,0,0,0,600
+endings,soft_0,full,Full-pass Nano,240,2857,60,2.10011,233,0,0,0,0,0,0,0,0,249
+endings,soft_0,off,Current Hex,240,2857,60,2.10011,233,0,0,0,0,0,0,0,0,249
+endings,soft_0,proof,Guarded 35 s,240,2857,59,2.0651,234,1,0,0,0,0,23,22,0,287
+endings,soft_0,proof18,Guarded 18 s,240,2857,59,2.0651,234,1,0,0,0,0,23,22,0,287
+endings,soft_18,raw,Nano on saved audio,240,2857,61,2.13511,232,2,1,0,0,0,0,0,0,600
+endings,soft_18,full,Full-pass Nano,240,2857,66,2.31012,231,0,0,0,0,0,0,0,0,199
+endings,soft_18,off,Current Hex,240,2857,66,2.31012,231,0,0,0,0,0,0,0,0,199
+endings,soft_18,proof,Guarded 35 s,240,2857,64,2.24011,232,1,0,0,0,2,84,21,0,338
+endings,soft_18,proof18,Guarded 18 s,240,2857,64,2.24011,232,1,0,0,0,2,84,21,0,338
+endings,soft_28,raw,Nano on saved audio,240,2857,73,2.55513,225,17,2,0,0,0,0,0,0,600
+endings,soft_28,full,Full-pass Nano,240,2857,91,3.18516,210,0,0,0,0,0,0,0,0,166
+endings,soft_28,off,Current Hex,240,2857,91,3.18516,210,0,0,0,0,0,0,0,0,166
+endings,soft_28,proof,Guarded 35 s,240,2857,89,3.11516,213,4,1,0,0,7,69,30,8,279
+endings,soft_28,proof18,Guarded 18 s,240,2857,89,3.11516,213,4,1,0,0,7,69,30,8,279
+endings,remaining_0,raw,Nano on saved audio,120,1476,29,1.96477,117,1,0,0,0,0,0,0,0,600
+endings,remaining_0,full,Full-pass Nano,120,1476,29,1.96477,116,0,0,0,0,0,0,0,0,176
+endings,remaining_0,off,Current Hex,120,1476,29,1.96477,116,0,0,0,0,0,0,0,0,176
+endings,remaining_0,proof,Guarded 35 s,120,1476,29,1.96477,116,0,0,0,0,3,3,9,3,185
+endings,remaining_0,proof18,Guarded 18 s,120,1476,29,1.96477,116,0,0,0,0,3,3,9,3,185
+endings,remaining_120,raw,Nano on saved audio,120,1362,9,0.66079,117,5,0,0,0,0,0,0,0,600
+endings,remaining_120,full,Full-pass Nano,120,1362,16,1.17474,112,0,0,0,0,0,0,0,0,181
+endings,remaining_120,off,Current Hex,120,1362,16,1.17474,112,0,0,0,0,0,0,0,0,181
+endings,remaining_120,proof,Guarded 35 s,120,1362,14,1.0279,114,2,0,0,0,2,17,21,2,237
+endings,remaining_120,proof18,Guarded 18 s,120,1362,14,1.0279,114,2,0,0,0,2,17,21,2,237
+endings,remaining_180,raw,Nano on saved audio,120,1320,55,4.16667,112,4,3,0,0,0,0,0,0,600
+endings,remaining_180,full,Full-pass Nano,120,1320,59,4.4697,111,0,0,0,0,0,0,0,0,197
+endings,remaining_180,off,Current Hex,120,1320,59,4.4697,111,0,0,0,0,0,0,0,0,197
+endings,remaining_180,proof,Guarded 35 s,120,1320,55,4.16667,113,2,0,0,0,3,38,10,0,321
+endings,remaining_180,proof18,Guarded 18 s,120,1320,55,4.16667,113,2,0,0,0,3,38,10,0,321
+endings,remaining_240,raw,Nano on saved audio,120,1428,37,2.59104,113,3,0,0,0,0,0,0,0,600
+endings,remaining_240,full,Full-pass Nano,120,1428,40,2.80112,110,0,0,0,0,0,0,0,0,226
+endings,remaining_240,off,Current Hex,120,1428,40,2.80112,110,0,0,0,0,0,0,0,0,226
+endings,remaining_240,proof,Guarded 35 s,120,1428,40,2.80112,110,0,0,0,0,0,54,7,0,406
+endings,remaining_240,proof18,Guarded 18 s,120,1428,40,2.80112,110,0,0,0,0,0,54,7,0,406
+endings,remaining_300,raw,Nano on saved audio,120,1485,44,2.96296,114,7,1,0,0,0,0,0,0,600
+endings,remaining_300,full,Full-pass Nano,120,1485,53,3.56902,108,0,0,0,0,0,0,0,0,262
+endings,remaining_300,off,Current Hex,120,1485,53,3.56902,108,0,0,0,0,0,0,0,0,262
+endings,remaining_300,proof,Guarded 35 s,120,1485,53,3.56902,109,2,1,0,0,0,56,14,0,449
+endings,remaining_300,proof18,Guarded 18 s,120,1485,53,3.56902,109,2,1,0,0,0,56,14,0,449
+endings,remaining_60,raw,Nano on saved audio,120,1500,17,1.13333,118,1,0,0,0,0,0,0,0,600
+endings,remaining_60,full,Full-pass Nano,120,1500,20,1.33333,117,0,0,0,0,0,0,0,0,185
+endings,remaining_60,off,Current Hex,120,1500,20,1.33333,117,0,0,0,0,0,0,0,0,185
+endings,remaining_60,proof,Guarded 35 s,120,1500,21,1.4,117,0,0,0,0,1,8,12,3,212
+endings,remaining_60,proof18,Guarded 18 s,120,1500,21,1.4,117,0,0,0,0,1,8,12,3,212
+endings,bg_-63,raw,Nano on saved audio,360,4473,94,2.1015,339,17,4,0,0,0,0,0,0,600
+endings,bg_-63,full,Full-pass Nano,360,4473,110,2.4592,326,0,0,0,0,0,0,0,0,190
+endings,bg_-63,off,Current Hex,360,4473,110,2.4592,326,0,0,0,0,0,0,0,0,190
+endings,bg_-63,proof,Guarded 35 s,360,4473,107,2.39213,330,5,1,0,0,7,107,64,8,308
+endings,bg_-63,proof18,Guarded 18 s,360,4473,107,2.39213,330,5,1,0,0,7,107,64,8,308
+endings,bg_None,raw,Nano on saved audio,360,4098,97,2.36701,352,4,0,0,0,0,0,0,0,600
+endings,bg_None,full,Full-pass Nano,360,4098,107,2.61103,348,0,0,0,0,0,0,0,0,219
+endings,bg_None,off,Current Hex,360,4098,107,2.61103,348,0,0,0,0,0,0,0,0,219
+endings,bg_None,proof,Guarded 35 s,360,4098,105,2.56223,349,1,0,0,0,2,69,9,0,295
+endings,bg_None,proof18,Guarded 18 s,360,4098,105,2.56223,349,1,0,0,0,2,69,9,0,295
+endings,natural,raw,Nano on saved audio,720,8571,191,2.22844,691,21,4,0,0,0,0,0,0,600
+endings,natural,full,Full-pass Nano,720,8571,217,2.53179,674,0,0,0,0,0,0,0,0,205
+endings,natural,off,Current Hex,720,8571,217,2.53179,674,0,0,0,0,0,0,0,0,205
+endings,natural,proof,Guarded 35 s,720,8571,212,2.47346,679,6,1,0,0,9,176,73,8,302
+endings,natural,proof18,Guarded 18 s,720,8571,212,2.47346,679,6,1,0,0,9,176,73,8,302
+restarts,all,raw,Nano on saved audio,1176,12999,1196,9.20071,335,78,55,0,0,0,0,0,0,600
+restarts,all,full,Full-pass Nano,1176,12999,1234,9.49304,284,1,29,0,0,0,0,0,0,243
+restarts,all,off,Current Hex,1176,12999,1210,9.30841,312,0,0,0,0,0,0,0,0,243
+restarts,all,proof,Guarded 35 s,1176,12999,1210,9.30841,317,38,33,0,0,3,332,1263,5,355
+restarts,all,proof18,Guarded 18 s,1176,12999,1210,9.30841,317,38,33,0,0,3,332,1263,5,355
+restarts,delay_0,raw,Nano on saved audio,168,1857,168,9.04685,51,17,3,0,0,0,0,0,0,600
+restarts,delay_0,full,Full-pass Nano,168,1857,181,9.7469,36,0,1,0,0,0,0,0,0,299
+restarts,delay_0,off,Current Hex,168,1857,180,9.69305,37,0,0,0,0,0,0,0,0,299
+restarts,delay_0,proof,Guarded 35 s,168,1857,174,9.36995,45,9,1,0,0,1,60,183,3,441
+restarts,delay_0,proof18,Guarded 18 s,168,1857,174,9.36995,45,9,1,0,0,1,60,183,3,441
+restarts,delay_100,raw,Nano on saved audio,168,1857,173,9.3161,47,8,2,0,0,0,0,0,0,600
+restarts,delay_100,full,Full-pass Nano,168,1857,174,9.36995,40,0,1,0,0,0,0,0,0,234
+restarts,delay_100,off,Current Hex,168,1857,173,9.3161,41,0,0,0,0,0,0,0,0,234
+restarts,delay_100,proof,Guarded 35 s,168,1857,177,9.5315,42,3,2,0,0,0,56,184,0,367
+restarts,delay_100,proof18,Guarded 18 s,168,1857,177,9.5315,42,3,2,0,0,0,56,184,0,367
+restarts,delay_150,raw,Nano on saved audio,168,1857,164,8.83145,52,11,12,0,0,0,0,0,0,600
+restarts,delay_150,full,Full-pass Nano,168,1857,174,9.36995,45,0,8,0,0,0,0,0,0,219
+restarts,delay_150,off,Current Hex,168,1857,168,9.04685,53,0,0,0,0,0,0,0,0,219
+restarts,delay_150,proof,Guarded 35 s,168,1857,172,9.26225,48,3,8,0,0,1,47,178,0,330
+restarts,delay_150,proof18,Guarded 18 s,168,1857,172,9.26225,48,3,8,0,0,1,47,178,0,330
+restarts,delay_20,raw,Nano on saved audio,168,1857,171,9.2084,46,19,9,0,0,0,0,0,0,600
+restarts,delay_20,full,Full-pass Nano,168,1857,185,9.9623,30,0,6,0,0,0,0,0,0,296
+restarts,delay_20,off,Current Hex,168,1857,179,9.6392,36,0,0,0,0,0,0,0,0,296
+restarts,delay_20,proof,Guarded 35 s,168,1857,175,9.4238,41,11,6,0,0,1,63,178,2,445
+restarts,delay_20,proof18,Guarded 18 s,168,1857,175,9.4238,41,11,6,0,0,1,63,178,2,445
+restarts,delay_200,raw,Nano on saved audio,168,1857,171,9.2084,48,4,13,0,0,0,0,0,0,600
+restarts,delay_200,full,Full-pass Nano,168,1857,170,9.15455,50,0,7,0,0,0,0,0,0,212
+restarts,delay_200,off,Current Hex,168,1857,165,8.8853,57,0,0,0,0,0,0,0,0,212
+restarts,delay_200,proof,Guarded 35 s,168,1857,170,9.15455,50,1,8,0,0,0,21,178,0,262
+restarts,delay_200,proof18,Guarded 18 s,168,1857,170,9.15455,50,1,8,0,0,0,21,178,0,262
+restarts,delay_300,raw,Nano on saved audio,168,1857,174,9.36995,48,5,7,0,0,0,0,0,0,600
+restarts,delay_300,full,Full-pass Nano,168,1857,169,9.1007,48,0,2,0,0,0,0,0,0,172
+restarts,delay_300,off,Current Hex,168,1857,167,8.993,50,0,0,0,0,0,0,0,0,172
+restarts,delay_300,proof,Guarded 35 s,168,1857,171,9.2084,47,0,3,0,0,0,12,183,0,200
+restarts,delay_300,proof18,Guarded 18 s,168,1857,171,9.2084,47,0,3,0,0,0,12,183,0,200
+restarts,delay_60,raw,Nano on saved audio,168,1857,175,9.4238,43,14,9,0,0,0,0,0,0,600
+restarts,delay_60,full,Full-pass Nano,168,1857,181,9.7469,35,1,4,0,0,0,0,0,0,269
+restarts,delay_60,off,Current Hex,168,1857,178,9.58535,38,0,0,0,0,0,0,0,0,269
+restarts,delay_60,proof,Guarded 35 s,168,1857,171,9.2084,44,11,5,0,0,0,73,179,0,443
+restarts,delay_60,proof18,Guarded 18 s,168,1857,171,9.2084,44,11,5,0,0,0,73,179,0,443
+restarts,gap_480,raw,Nano on saved audio,396,4378,410,9.36501,101,23,7,0,0,0,0,0,0,600
+restarts,gap_480,full,Full-pass Nano,396,4378,425,9.70763,85,0,0,0,0,0,0,0,0,240
+restarts,gap_480,off,Current Hex,396,4378,425,9.70763,85,0,0,0,0,0,0,0,0,240
+restarts,gap_480,proof,Guarded 35 s,396,4378,419,9.57058,92,9,2,0,0,2,109,432,3,350
+restarts,gap_480,proof18,Guarded 18 s,396,4378,419,9.57058,92,9,2,0,0,2,109,432,3,350
+restarts,gap_700,raw,Nano on saved audio,396,4381,395,9.01621,114,28,22,0,0,0,0,0,0,600
+restarts,gap_700,full,Full-pass Nano,396,4381,413,9.42707,95,0,13,0,0,0,0,0,0,239
+restarts,gap_700,off,Current Hex,396,4381,401,9.15316,108,0,0,0,0,0,0,0,0,239
+restarts,gap_700,proof,Guarded 35 s,396,4381,401,9.15316,108,14,14,0,0,1,110,420,1,350
+restarts,gap_700,proof18,Guarded 18 s,396,4381,401,9.15316,108,14,14,0,0,1,110,420,1,350
+restarts,gap_900,raw,Nano on saved audio,384,4240,391,9.2217,120,27,26,0,0,0,0,0,0,600
+restarts,gap_900,full,Full-pass Nano,384,4240,396,9.33962,104,1,16,0,0,0,0,0,0,249
+restarts,gap_900,off,Current Hex,384,4240,384,9.0566,119,0,0,0,0,0,0,0,0,249
+restarts,gap_900,proof,Guarded 35 s,384,4240,390,9.19811,117,15,17,0,0,0,113,411,1,367
+restarts,gap_900,proof18,Guarded 18 s,384,4240,390,9.19811,117,15,17,0,0,0,113,411,1,367
+restarts,bg_-60,raw,Nano on saved audio,392,4304,408,9.47955,110,26,19,0,0,0,0,0,0,600
+restarts,bg_-60,full,Full-pass Nano,392,4304,418,9.7119,93,0,10,0,0,0,0,0,0,229
+restarts,bg_-60,off,Current Hex,392,4304,408,9.47955,103,0,0,0,0,0,0,0,0,229
+restarts,bg_-60,proof,Guarded 35 s,392,4304,415,9.64219,100,10,13,0,0,2,138,442,5,369
+restarts,bg_-60,proof18,Guarded 18 s,392,4304,415,9.64219,100,10,13,0,0,2,138,442,5,369
+restarts,bg_-67,raw,Nano on saved audio,392,4408,386,8.75681,116,24,18,0,0,0,0,0,0,600
+restarts,bg_-67,full,Full-pass Nano,392,4408,400,9.07441,99,1,12,0,0,0,0,0,0,244
+restarts,bg_-67,off,Current Hex,392,4408,390,8.84755,110,0,0,0,0,0,0,0,0,244
+restarts,bg_-67,proof,Guarded 35 s,392,4408,390,8.84755,111,13,12,0,0,1,112,418,0,358
+restarts,bg_-67,proof18,Guarded 18 s,392,4408,390,8.84755,111,13,12,0,0,1,112,418,0,358
+restarts,bg_None,raw,Nano on saved audio,392,4287,402,9.37719,109,28,18,0,0,0,0,0,0,600
+restarts,bg_None,full,Full-pass Nano,392,4287,416,9.70376,92,0,7,0,0,0,0,0,0,255
+restarts,bg_None,off,Current Hex,392,4287,412,9.61045,99,0,0,0,0,0,0,0,0,255
+restarts,bg_None,proof,Guarded 35 s,392,4287,405,9.44717,106,15,8,0,0,0,82,403,0,339
+restarts,bg_None,proof18,Guarded 18 s,392,4287,405,9.44717,106,15,8,0,0,0,82,403,0,339
+restarts,db_-23,raw,Nano on saved audio,294,3271,257,7.85692,134,15,11,0,0,0,0,0,0,600
+restarts,db_-23,full,Full-pass Nano,294,3271,263,8.04035,128,1,3,0,0,0,0,0,0,302
+restarts,db_-23,off,Current Hex,294,3271,261,7.97921,130,0,0,0,0,0,0,0,0,302
+restarts,db_-23,proof,Guarded 35 s,294,3271,261,7.97921,130,3,3,0,0,0,14,313,0,321
+restarts,db_-23,proof18,Guarded 18 s,294,3271,261,7.97921,130,3,3,0,0,0,14,313,0,321
+restarts,db_-37,raw,Nano on saved audio,294,3202,275,8.58838,114,23,18,0,0,0,0,0,0,600
+restarts,db_-37,full,Full-pass Nano,294,3202,279,8.7133,103,0,6,0,0,0,0,0,0,267
+restarts,db_-37,off,Current Hex,294,3202,274,8.55715,109,0,0,0,0,0,0,0,0,267
+restarts,db_-37,proof,Guarded 35 s,294,3202,278,8.68207,105,5,9,0,0,0,43,315,0,325
+restarts,db_-37,proof18,Guarded 18 s,294,3202,278,8.68207,105,5,9,0,0,0,43,315,0,325
+restarts,db_-49,raw,Nano on saved audio,294,3275,321,9.80153,57,24,14,0,0,0,0,0,0,600
+restarts,db_-49,full,Full-pass Nano,294,3275,340,10.38168,37,0,10,0,0,0,0,0,0,211
+restarts,db_-49,off,Current Hex,294,3275,330,10.07634,47,0,0,0,0,0,0,0,0,211
+restarts,db_-49,proof,Guarded 35 s,294,3275,329,10.0458,50,14,11,0,0,0,118,315,2,371
+restarts,db_-49,proof18,Guarded 18 s,294,3275,329,10.0458,50,14,11,0,0,0,118,315,2,371
+restarts,db_-55,raw,Nano on saved audio,294,3251,343,10.5506,30,16,12,0,0,0,0,0,0,600
+restarts,db_-55,full,Full-pass Nano,294,3251,352,10.82744,16,0,10,0,0,0,0,0,0,192
+restarts,db_-55,off,Current Hex,294,3251,345,10.61212,26,0,0,0,0,0,0,0,0,192
+restarts,db_-55,proof,Guarded 35 s,294,3251,342,10.51984,32,16,10,0,0,3,157,320,3,404
+restarts,db_-55,proof18,Guarded 18 s,294,3251,342,10.51984,32,16,10,0,0,3,157,320,3,404
+restarts,late,raw,Nano on saved audio,1176,12999,1196,9.20071,335,78,55,0,0,0,0,0,0,600
+restarts,late,full,Full-pass Nano,1176,12999,1234,9.49304,284,1,29,0,0,0,0,0,0,243
+restarts,late,off,Current Hex,1176,12999,1210,9.30841,312,0,0,0,0,0,0,0,0,243
+restarts,late,proof,Guarded 35 s,1176,12999,1210,9.30841,317,38,33,0,0,3,332,1263,5,355
+restarts,late,proof18,Guarded 18 s,1176,12999,1210,9.30841,317,38,33,0,0,3,332,1263,5,355
+post,all,raw,Nano on saved audio,504,5571,488,8.75965,161,128,1,0,0,0,0,0,0,600
+post,all,full,Full-pass Nano,504,5571,603,10.82391,33,0,1,0,0,0,0,0,0,117
+post,all,off,Current Hex,504,5571,602,10.80596,34,0,0,0,0,0,0,0,0,117
+post,all,proof,Guarded 35 s,504,5571,595,10.68031,37,4,1,0,0,1,20,549,393,132
+post,delay_-100,raw,Nano on saved audio,168,1857,165,8.8853,53,53,0,0,0,0,0,0,0,600
+post,delay_-100,full,Full-pass Nano,168,1857,210,11.30856,0,0,0,0,0,0,0,0,0,40
+post,delay_-100,off,Current Hex,168,1857,210,11.30856,0,0,0,0,0,0,0,0,0,40
+post,delay_-100,proof,Guarded 35 s,168,1857,208,11.20086,0,0,0,0,0,0,0,183,168,40
+post,delay_-150,raw,Nano on saved audio,168,1857,160,8.61605,55,55,0,0,0,0,0,0,0,600
+post,delay_-150,full,Full-pass Nano,168,1857,210,11.30856,0,0,0,0,0,0,0,0,0,40
+post,delay_-150,off,Current Hex,168,1857,210,11.30856,0,0,0,0,0,0,0,0,0,40
+post,delay_-150,proof,Guarded 35 s,168,1857,208,11.20086,0,0,0,0,0,0,0,183,168,40
+post,delay_-40,raw,Nano on saved audio,168,1857,163,8.7776,53,20,1,0,0,0,0,0,0,600
+post,delay_-40,full,Full-pass Nano,168,1857,183,9.8546,33,0,1,0,0,0,0,0,0,270
+post,delay_-40,off,Current Hex,168,1857,182,9.80075,34,0,0,0,0,0,0,0,0,270
+post,delay_-40,proof,Guarded 35 s,168,1857,179,9.6392,37,4,1,0,0,1,20,183,57,317
+post,gap_480,raw,Nano on saved audio,180,1992,180,9.03614,45,35,0,0,0,0,0,0,0,600
+post,gap_480,full,Full-pass Nano,180,1992,213,10.69277,10,0,0,0,0,0,0,0,0,116
+post,gap_480,off,Current Hex,180,1992,213,10.69277,10,0,0,0,0,0,0,0,0,116
+post,gap_480,proof,Guarded 35 s,180,1992,212,10.64257,11,1,0,0,0,0,4,201,143,124
+post,gap_700,raw,Nano on saved audio,180,2001,165,8.24588,60,47,0,0,0,0,0,0,0,600
+post,gap_700,full,Full-pass Nano,180,2001,215,10.74463,13,0,0,0,0,0,0,0,0,114
+post,gap_700,off,Current Hex,180,2001,215,10.74463,13,0,0,0,0,0,0,0,0,114
+post,gap_700,proof,Guarded 35 s,180,2001,209,10.44478,16,3,0,0,0,1,11,189,138,138
+post,gap_900,raw,Nano on saved audio,144,1578,143,9.0621,56,46,1,0,0,0,0,0,0,600
+post,gap_900,full,Full-pass Nano,144,1578,175,11.08999,10,0,1,0,0,0,0,0,0,122
+post,gap_900,off,Current Hex,144,1578,174,11.02662,11,0,0,0,0,0,0,0,0,122
+post,gap_900,proof,Guarded 35 s,144,1578,174,11.02662,10,0,1,0,0,0,5,159,112,135
+post,bg_-60,raw,Nano on saved audio,168,1770,188,10.62147,49,41,0,0,0,0,0,0,0,600
+post,bg_-60,full,Full-pass Nano,168,1770,220,12.42938,8,0,0,0,0,0,0,0,0,99
+post,bg_-60,off,Current Hex,168,1770,220,12.42938,8,0,0,0,0,0,0,0,0,99
+post,bg_-60,proof,Guarded 35 s,168,1770,220,12.42938,9,1,0,0,0,1,8,192,138,118
+post,bg_-67,raw,Nano on saved audio,168,2082,145,6.96446,53,41,1,0,0,0,0,0,0,600
+post,bg_-67,full,Full-pass Nano,168,2082,186,8.93372,12,0,1,0,0,0,0,0,0,118
+post,bg_-67,off,Current Hex,168,2082,185,8.88569,13,0,0,0,0,0,0,0,0,118
+post,bg_-67,proof,Guarded 35 s,168,2082,184,8.83766,12,0,1,0,0,0,3,180,131,125
+post,bg_None,raw,Nano on saved audio,168,1719,155,9.01687,59,46,0,0,0,0,0,0,0,600
+post,bg_None,full,Full-pass Nano,168,1719,197,11.46015,13,0,0,0,0,0,0,0,0,133
+post,bg_None,off,Current Hex,168,1719,197,11.46015,13,0,0,0,0,0,0,0,0,133
+post,bg_None,proof,Guarded 35 s,168,1719,191,11.11111,16,3,0,0,0,0,9,177,124,154
+post,db_-23,raw,Nano on saved audio,126,1389,104,7.4874,65,45,1,0,0,0,0,0,0,600
+post,db_-23,full,Full-pass Nano,126,1389,140,10.07919,20,0,1,0,0,0,0,0,0,188
+post,db_-23,off,Current Hex,126,1389,139,10.0072,21,0,0,0,0,0,0,0,0,188
+post,db_-23,proof,Guarded 35 s,126,1389,138,9.93521,20,0,1,0,0,0,0,132,84,188
+post,db_-37,raw,Nano on saved audio,126,1329,105,7.90068,54,43,0,0,0,0,0,0,0,600
+post,db_-37,full,Full-pass Nano,126,1329,146,10.9857,11,0,0,0,0,0,0,0,0,137
+post,db_-37,off,Current Hex,126,1329,146,10.9857,11,0,0,0,0,0,0,0,0,137
+post,db_-37,proof,Guarded 35 s,126,1329,145,10.91046,12,1,0,0,0,0,5,144,92,153
+post,db_-49,raw,Nano on saved audio,126,1536,132,8.59375,29,27,0,0,0,0,0,0,0,600
+post,db_-49,full,Full-pass Nano,126,1536,155,10.09115,2,0,0,0,0,0,0,0,0,89
+post,db_-49,off,Current Hex,126,1536,155,10.09115,2,0,0,0,0,0,0,0,0,89
+post,db_-49,proof,Guarded 35 s,126,1536,152,9.89583,3,1,0,0,0,1,10,132,101,119
+post,db_-55,raw,Nano on saved audio,126,1317,147,11.16173,13,13,0,0,0,0,0,0,0,600
+post,db_-55,full,Full-pass Nano,126,1317,162,12.30068,0,0,0,0,0,0,0,0,0,53
+post,db_-55,off,Current Hex,126,1317,162,12.30068,0,0,0,0,0,0,0,0,0,53
+post,db_-55,proof,Guarded 35 s,126,1317,160,12.14882,2,2,0,0,0,0,5,141,116,69
+post,post,raw,Nano on saved audio,504,5571,488,8.75965,161,128,1,0,0,0,0,0,0,600
+post,post,full,Full-pass Nano,504,5571,603,10.82391,33,0,1,0,0,0,0,0,0,117
+post,post,off,Current Hex,504,5571,602,10.80596,34,0,0,0,0,0,0,0,0,117
+post,post,proof,Guarded 35 s,504,5571,595,10.68031,37,4,1,0,0,1,20,549,393,132
+noaudio,all,raw,Nano on saved audio,96,0,0,,,,,0,96,0,0,0,0,600
+noaudio,all,full,Full-pass Nano,96,0,0,,,,,0,96,0,0,0,0,200
+noaudio,all,off,Current Hex,96,0,0,,,,,0,96,0,0,0,0,200
+noaudio,all,proof,Guarded 35 s,96,0,0,,,,,0,96,0,0,0,0,200
+noaudio,db_-25,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+noaudio,db_-25,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-25,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-25,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-37,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+noaudio,db_-37,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-37,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-37,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-48,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+noaudio,db_-48,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-48,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-48,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-58,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+noaudio,db_-58,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-58,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,db_-58,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+noaudio,kind_clicks,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+noaudio,kind_clicks,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_clicks,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_clicks,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_rumble,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+noaudio,kind_rumble,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_rumble,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_rumble,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_silent,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+noaudio,kind_silent,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_silent,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_silent,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_tone,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+noaudio,kind_tone,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_tone,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_tone,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_tone-white,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+noaudio,kind_tone-white,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_tone-white,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_tone-white,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_white,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+noaudio,kind_white,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_white,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,kind_white,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+noaudio,nonspeech,raw,Nano on saved audio,96,0,0,,,,,0,96,0,0,0,0,600
+noaudio,nonspeech,full,Full-pass Nano,96,0,0,,,,,0,96,0,0,0,0,200
+noaudio,nonspeech,off,Current Hex,96,0,0,,,,,0,96,0,0,0,0,200
+noaudio,nonspeech,proof,Guarded 35 s,96,0,0,,,,,0,96,0,0,0,0,200
+tones,all,raw,Nano on saved audio,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,600
+tones,all,full,Full-pass Nano,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,118
+tones,all,off,Current Hex,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,118
+tones,all,proof,Guarded 35 s,192,2000,69,3.45,180,0,0,0,0,11,0,244,98,111
+tones,delay_120,raw,Nano on saved audio,48,536,16,2.98507,48,0,0,0,0,0,0,0,0,600
+tones,delay_120,full,Full-pass Nano,48,536,16,2.98507,48,0,0,0,0,0,0,0,0,40
+tones,delay_120,off,Current Hex,48,536,16,2.98507,48,0,0,0,0,0,0,0,0,40
+tones,delay_120,proof,Guarded 35 s,48,536,16,2.98507,48,0,0,0,0,0,0,56,48,40
+tones,delay_15,raw,Nano on saved audio,48,532,20,3.7594,44,0,0,0,0,0,0,0,0,600
+tones,delay_15,full,Full-pass Nano,48,532,20,3.7594,44,0,0,0,0,0,0,0,0,200
+tones,delay_15,off,Current Hex,48,532,20,3.7594,44,0,0,0,0,0,0,0,0,200
+tones,delay_15,proof,Guarded 35 s,48,532,20,3.7594,44,0,0,0,0,5,0,72,0,188
+tones,delay_40,raw,Nano on saved audio,48,428,27,6.30841,44,0,0,0,0,0,0,0,0,600
+tones,delay_40,full,Full-pass Nano,48,428,27,6.30841,44,0,0,0,0,0,0,0,0,193
+tones,delay_40,off,Current Hex,48,428,27,6.30841,44,0,0,0,0,0,0,0,0,193
+tones,delay_40,proof,Guarded 35 s,48,428,29,6.7757,44,0,0,0,0,6,0,52,2,178
+tones,delay_75,raw,Nano on saved audio,48,504,4,0.79365,44,0,0,0,0,0,0,0,0,600
+tones,delay_75,full,Full-pass Nano,48,504,4,0.79365,44,0,0,0,0,0,0,0,0,40
+tones,delay_75,off,Current Hex,48,504,4,0.79365,44,0,0,0,0,0,0,0,0,40
+tones,delay_75,proof,Guarded 35 s,48,504,4,0.79365,44,0,0,0,0,0,0,64,48,40
+tones,db_-40,raw,Nano on saved audio,48,484,8,1.65289,48,0,0,0,0,0,0,0,0,600
+tones,db_-40,full,Full-pass Nano,48,484,8,1.65289,48,0,0,0,0,0,0,0,0,120
+tones,db_-40,off,Current Hex,48,484,8,1.65289,48,0,0,0,0,0,0,0,0,120
+tones,db_-40,proof,Guarded 35 s,48,484,8,1.65289,48,0,0,0,0,0,0,68,24,120
+tones,db_-48,raw,Nano on saved audio,48,472,12,2.54237,44,0,0,0,0,0,0,0,0,600
+tones,db_-48,full,Full-pass Nano,48,472,12,2.54237,44,0,0,0,0,0,0,0,0,120
+tones,db_-48,off,Current Hex,48,472,12,2.54237,44,0,0,0,0,0,0,0,0,120
+tones,db_-48,proof,Guarded 35 s,48,472,12,2.54237,44,0,0,0,0,0,0,60,24,120
+tones,db_-53,raw,Nano on saved audio,48,580,31,5.34483,44,0,0,0,0,0,0,0,0,600
+tones,db_-53,full,Full-pass Nano,48,580,31,5.34483,44,0,0,0,0,0,0,0,0,117
+tones,db_-53,off,Current Hex,48,580,31,5.34483,44,0,0,0,0,0,0,0,0,117
+tones,db_-53,proof,Guarded 35 s,48,580,33,5.68966,44,0,0,0,0,0,0,64,25,117
+tones,db_-58,raw,Nano on saved audio,48,464,16,3.44828,44,0,0,0,0,0,0,0,0,600
+tones,db_-58,full,Full-pass Nano,48,464,16,3.44828,44,0,0,0,0,0,0,0,0,117
+tones,db_-58,off,Current Hex,48,464,16,3.44828,44,0,0,0,0,0,0,0,0,117
+tones,db_-58,proof,Guarded 35 s,48,464,16,3.44828,44,0,0,0,0,11,0,52,25,89
+tones,kind_classic,raw,Nano on saved audio,48,500,16,3.2,45,0,0,0,0,0,0,0,0,600
+tones,kind_classic,full,Full-pass Nano,48,500,16,3.2,45,0,0,0,0,0,0,0,0,113
+tones,kind_classic,off,Current Hex,48,500,16,3.2,45,0,0,0,0,0,0,0,0,113
+tones,kind_classic,proof,Guarded 35 s,48,500,18,3.6,45,0,0,0,0,0,0,61,26,113
+tones,kind_click,raw,Nano on saved audio,48,500,17,3.4,45,0,0,0,0,0,0,0,0,600
+tones,kind_click,full,Full-pass Nano,48,500,17,3.4,45,0,0,0,0,0,0,0,0,120
+tones,kind_click,off,Current Hex,48,500,17,3.4,45,0,0,0,0,0,0,0,0,120
+tones,kind_click,proof,Guarded 35 s,48,500,17,3.4,45,0,0,0,0,0,0,61,24,120
+tones,kind_noise,raw,Nano on saved audio,48,500,16,3.2,45,0,0,0,0,0,0,0,0,600
+tones,kind_noise,full,Full-pass Nano,48,500,16,3.2,45,0,0,0,0,0,0,0,0,120
+tones,kind_noise,off,Current Hex,48,500,16,3.2,45,0,0,0,0,0,0,0,0,120
+tones,kind_noise,proof,Guarded 35 s,48,500,16,3.2,45,0,0,0,0,6,0,61,24,105
+tones,kind_soft,raw,Nano on saved audio,48,500,18,3.6,45,0,0,0,0,0,0,0,0,600
+tones,kind_soft,full,Full-pass Nano,48,500,18,3.6,45,0,0,0,0,0,0,0,0,120
+tones,kind_soft,off,Current Hex,48,500,18,3.6,45,0,0,0,0,0,0,0,0,120
+tones,kind_soft,proof,Guarded 35 s,48,500,18,3.6,45,0,0,0,0,5,0,61,24,108
+tones,tap,raw,Nano on saved audio,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,600
+tones,tap,full,Full-pass Nano,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,118
+tones,tap,off,Current Hex,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,118
+tones,tap,proof,Guarded 35 s,192,2000,69,3.45,180,0,0,0,0,11,0,244,98,111
+rate-control,all,raw,Nano on saved audio,184,2402,58,2.41465,173,10,2,0,0,0,0,0,0,600
+rate-control,all,full,Full-pass Nano,184,2402,66,2.74771,164,1,2,0,0,0,0,0,0,96
+rate-control,all,off,Current Hex,184,2402,67,2.78934,165,0,0,0,0,0,0,0,0,96
+rate-control,all,proof,Guarded 35 s,184,2402,58,2.41465,174,9,0,0,0,126,10,166,102,145
+rate-control,long,raw,Nano on saved audio,40,810,13,1.60494,36,1,1,0,0,0,0,0,0,600
+rate-control,long,full,Full-pass Nano,40,810,12,1.48148,36,1,1,0,0,0,0,0,0,44
+rate-control,long,off,Current Hex,40,810,14,1.7284,36,0,0,0,0,0,0,0,0,44
+rate-control,long,proof,Guarded 35 s,40,810,14,1.7284,37,1,0,0,0,33,0,30,28,77
+rate-control,noise,raw,Nano on saved audio,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,600
+rate-control,noise,full,Full-pass Nano,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,40
+rate-control,noise,off,Current Hex,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,40
+rate-control,noise,proof,Guarded 35 s,16,138,1,0.72464,16,0,0,0,0,8,0,15,8,60
+rate-control,onset,raw,Nano on saved audio,24,230,12,5.21739,23,9,0,0,0,0,0,0,0,600
+rate-control,onset,full,Full-pass Nano,24,230,21,9.13043,14,0,0,0,0,0,0,0,0,433
+rate-control,onset,off,Current Hex,24,230,21,9.13043,14,0,0,0,0,0,0,0,0,433
+rate-control,onset,proof,Guarded 35 s,24,230,13,5.65217,22,8,0,0,0,0,10,24,0,600
+rate-control,resume,raw,Nano on saved audio,24,549,12,2.18579,23,0,1,0,0,0,0,0,0,600
+rate-control,resume,full,Full-pass Nano,24,549,12,2.18579,23,0,1,0,0,0,0,0,0,53
+rate-control,resume,off,Current Hex,24,549,11,2.00364,24,0,0,0,0,0,0,0,0,53
+rate-control,resume,proof,Guarded 35 s,24,549,11,2.00364,24,0,0,0,0,13,0,37,10,75
+rate-control,short,raw,Nano on saved audio,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,600
+rate-control,short,full,Full-pass Nano,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,44
+rate-control,short,off,Current Hex,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,44
+rate-control,short,proof,Guarded 35 s,80,675,19,2.81481,75,0,0,0,0,72,0,60,56,80
+bt24-words,all,raw,Nano on saved audio,184,2402,58,2.41465,173,12,2,0,0,0,0,0,0,600
+bt24-words,all,full,Full-pass Nano,184,2402,69,2.87261,161,0,2,0,0,0,0,0,0,89
+bt24-words,all,off,Current Hex,184,2402,69,2.87261,163,0,0,0,0,0,0,0,0,89
+bt24-words,all,proof,Guarded 35 s,184,2402,59,2.45629,173,11,1,1,0,132,13,151,87,146
+bt24-words,all,proof18,Guarded 18 s,184,2402,59,2.45629,173,11,1,1,0,132,13,151,87,146
+bt24-words,long,raw,Nano on saved audio,40,810,13,1.60494,36,0,1,0,0,0,0,0,0,600
+bt24-words,long,full,Full-pass Nano,40,810,12,1.48148,36,0,1,0,0,0,0,0,0,44
+bt24-words,long,off,Current Hex,40,810,13,1.60494,37,0,0,0,0,0,0,0,0,44
+bt24-words,long,proof,Guarded 35 s,40,810,14,1.7284,37,0,0,0,0,36,0,25,23,80
+bt24-words,long,proof18,Guarded 18 s,40,810,14,1.7284,37,0,0,0,0,36,0,25,23,80
+bt24-words,noise,raw,Nano on saved audio,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,600
+bt24-words,noise,full,Full-pass Nano,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,40
+bt24-words,noise,off,Current Hex,16,138,1,0.72464,16,0,0,0,0,0,0,0,0,40
+bt24-words,noise,proof,Guarded 35 s,16,138,1,0.72464,16,0,0,0,0,8,0,14,7,60
+bt24-words,noise,proof18,Guarded 18 s,16,138,1,0.72464,16,0,0,0,0,8,0,14,7,60
+bt24-words,onset,raw,Nano on saved audio,24,230,12,5.21739,23,12,0,0,0,0,0,0,0,600
+bt24-words,onset,full,Full-pass Nano,24,230,24,10.43478,11,0,0,0,0,0,0,0,0,383
+bt24-words,onset,off,Current Hex,24,230,24,10.43478,11,0,0,0,0,0,0,0,0,383
+bt24-words,onset,proof,Guarded 35 s,24,230,13,5.65217,22,11,0,0,0,0,13,24,0,600
+bt24-words,onset,proof18,Guarded 18 s,24,230,13,5.65217,22,11,0,0,0,0,13,24,0,600
+bt24-words,resume,raw,Nano on saved audio,24,549,12,2.18579,23,0,1,0,0,0,0,0,0,600
+bt24-words,resume,full,Full-pass Nano,24,549,12,2.18579,23,0,1,0,0,0,0,0,0,53
+bt24-words,resume,off,Current Hex,24,549,11,2.00364,24,0,0,0,0,0,0,0,0,53
+bt24-words,resume,proof,Guarded 35 s,24,549,11,2.00364,24,0,0,0,0,16,0,37,10,80
+bt24-words,resume,proof18,Guarded 18 s,24,549,11,2.00364,24,0,0,0,0,16,0,37,10,80
+bt24-words,short,raw,Nano on saved audio,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,600
+bt24-words,short,full,Full-pass Nano,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,44
+bt24-words,short,off,Current Hex,80,675,20,2.96296,75,0,0,0,0,0,0,0,0,44
+bt24-words,short,proof,Guarded 35 s,80,675,20,2.96296,74,0,1,1,0,72,0,51,47,80
+bt24-words,short,proof18,Guarded 18 s,80,675,20,2.96296,74,0,1,1,0,72,0,51,47,80
+rate-endings,all,raw,Nano on saved audio,720,8571,191,2.22844,691,25,4,0,0,0,0,0,0,600
+rate-endings,all,full,Full-pass Nano,720,8571,218,2.54346,670,0,0,0,0,0,0,0,0,204
+rate-endings,all,off,Current Hex,720,8571,218,2.54346,670,0,0,0,0,0,0,0,0,204
+rate-endings,all,proof,Guarded 35 s,720,8571,209,2.43846,678,9,1,0,0,23,186,69,5,308
+rate-endings,soft_0,raw,Nano on saved audio,240,2857,57,1.9951,234,3,1,0,0,0,0,0,0,600
+rate-endings,soft_0,full,Full-pass Nano,240,2857,61,2.13511,232,0,0,0,0,0,0,0,0,248
+rate-endings,soft_0,off,Current Hex,240,2857,61,2.13511,232,0,0,0,0,0,0,0,0,248
+rate-endings,soft_0,proof,Guarded 35 s,240,2857,59,2.0651,234,2,0,0,0,0,32,21,0,302
+rate-endings,soft_18,raw,Nano on saved audio,240,2857,61,2.13511,232,5,1,0,0,0,0,0,0,600
+rate-endings,soft_18,full,Full-pass Nano,240,2857,69,2.41512,228,0,0,0,0,0,0,0,0,198
+rate-endings,soft_18,off,Current Hex,240,2857,69,2.41512,228,0,0,0,0,0,0,0,0,198
+rate-endings,soft_18,proof,Guarded 35 s,240,2857,64,2.24011,231,3,0,0,0,2,86,21,0,341
+rate-endings,soft_28,raw,Nano on saved audio,240,2857,73,2.55513,225,17,2,0,0,0,0,0,0,600
+rate-endings,soft_28,full,Full-pass Nano,240,2857,88,3.08015,210,0,0,0,0,0,0,0,0,166
+rate-endings,soft_28,off,Current Hex,240,2857,88,3.08015,210,0,0,0,0,0,0,0,0,166
+rate-endings,soft_28,proof,Guarded 35 s,240,2857,86,3.01015,213,4,1,0,0,21,68,27,5,280
+rate-endings,remaining_0,raw,Nano on saved audio,120,1476,29,1.96477,117,0,0,0,0,0,0,0,0,600
+rate-endings,remaining_0,full,Full-pass Nano,120,1476,27,1.82927,117,0,0,0,0,0,0,0,0,177
+rate-endings,remaining_0,off,Current Hex,120,1476,27,1.82927,117,0,0,0,0,0,0,0,0,177
+rate-endings,remaining_0,proof,Guarded 35 s,120,1476,27,1.82927,117,0,0,0,0,7,1,9,3,181
+rate-endings,remaining_120,raw,Nano on saved audio,120,1362,9,0.66079,117,9,0,0,0,0,0,0,0,600
+rate-endings,remaining_120,full,Full-pass Nano,120,1362,22,1.61527,108,0,0,0,0,0,0,0,0,181
+rate-endings,remaining_120,off,Current Hex,120,1362,22,1.61527,108,0,0,0,0,0,0,0,0,181
+rate-endings,remaining_120,proof,Guarded 35 s,120,1362,21,1.54185,109,1,0,0,0,5,16,20,1,234
+rate-endings,remaining_180,raw,Nano on saved audio,120,1320,55,4.16667,112,3,3,0,0,0,0,0,0,600
+rate-endings,remaining_180,full,Full-pass Nano,120,1320,58,4.39394,112,0,0,0,0,0,0,0,0,197
+rate-endings,remaining_180,off,Current Hex,120,1320,58,4.39394,112,0,0,0,0,0,0,0,0,197
+rate-endings,remaining_180,proof,Guarded 35 s,120,1320,54,4.09091,114,2,0,0,0,3,35,10,0,312
+rate-endings,remaining_240,raw,Nano on saved audio,120,1428,37,2.59104,113,4,0,0,0,0,0,0,0,600
+rate-endings,remaining_240,full,Full-pass Nano,120,1428,41,2.87115,109,0,0,0,0,0,0,0,0,224
+rate-endings,remaining_240,off,Current Hex,120,1428,41,2.87115,109,0,0,0,0,0,0,0,0,224
+rate-endings,remaining_240,proof,Guarded 35 s,120,1428,40,2.80112,110,1,0,0,0,2,64,6,0,438
+rate-endings,remaining_300,raw,Nano on saved audio,120,1485,44,2.96296,114,8,1,0,0,0,0,0,0,600
+rate-endings,remaining_300,full,Full-pass Nano,120,1485,51,3.43434,107,0,0,0,0,0,0,0,0,260
+rate-endings,remaining_300,off,Current Hex,120,1485,51,3.43434,107,0,0,0,0,0,0,0,0,260
+rate-endings,remaining_300,proof,Guarded 35 s,120,1485,48,3.23232,111,5,1,0,0,0,66,14,0,480
+rate-endings,remaining_60,raw,Nano on saved audio,120,1500,17,1.13333,118,1,0,0,0,0,0,0,0,600
+rate-endings,remaining_60,full,Full-pass Nano,120,1500,19,1.26667,117,0,0,0,0,0,0,0,0,186
+rate-endings,remaining_60,off,Current Hex,120,1500,19,1.26667,117,0,0,0,0,0,0,0,0,186
+rate-endings,remaining_60,proof,Guarded 35 s,120,1500,19,1.26667,117,0,0,0,0,6,4,10,1,201
+rate-endings,bg_-63,raw,Nano on saved audio,360,4473,94,2.1015,339,18,4,0,0,0,0,0,0,600
+rate-endings,bg_-63,full,Full-pass Nano,360,4473,110,2.4592,325,0,0,0,0,0,0,0,0,191
+rate-endings,bg_-63,off,Current Hex,360,4473,110,2.4592,325,0,0,0,0,0,0,0,0,191
+rate-endings,bg_-63,proof,Guarded 35 s,360,4473,106,2.36977,329,5,1,0,0,21,114,60,5,318
+rate-endings,bg_None,raw,Nano on saved audio,360,4098,97,2.36701,352,7,0,0,0,0,0,0,0,600
+rate-endings,bg_None,full,Full-pass Nano,360,4098,108,2.63543,345,0,0,0,0,0,0,0,0,218
+rate-endings,bg_None,off,Current Hex,360,4098,108,2.63543,345,0,0,0,0,0,0,0,0,218
+rate-endings,bg_None,proof,Guarded 35 s,360,4098,103,2.51342,349,4,0,0,0,2,72,9,0,298
+rate-endings,natural,raw,Nano on saved audio,720,8571,191,2.22844,691,25,4,0,0,0,0,0,0,600
+rate-endings,natural,full,Full-pass Nano,720,8571,218,2.54346,670,0,0,0,0,0,0,0,0,204
+rate-endings,natural,off,Current Hex,720,8571,218,2.54346,670,0,0,0,0,0,0,0,0,204
+rate-endings,natural,proof,Guarded 35 s,720,8571,209,2.43846,678,9,1,0,0,23,186,69,5,308
+rate-restarts,all,raw,Nano on saved audio,1176,12999,1196,9.20071,335,77,55,0,0,0,0,0,0,600
+rate-restarts,all,full,Full-pass Nano,1176,12999,1224,9.41611,284,1,30,0,0,0,0,0,0,242
+rate-restarts,all,off,Current Hex,1176,12999,1197,9.2084,313,0,0,0,0,0,0,0,0,242
+rate-restarts,all,proof,Guarded 35 s,1176,12999,1203,9.25456,322,43,34,0,0,4,404,1257,4,379
+rate-restarts,delay_0,raw,Nano on saved audio,168,1857,168,9.04685,51,18,3,0,0,0,0,0,0,600
+rate-restarts,delay_0,full,Full-pass Nano,168,1857,180,9.69305,35,0,1,0,0,0,0,0,0,297
+rate-restarts,delay_0,off,Current Hex,168,1857,179,9.6392,36,0,0,0,0,0,0,0,0,297
+rate-restarts,delay_0,proof,Guarded 35 s,168,1857,171,9.2084,48,13,1,0,0,2,75,181,3,475
+rate-restarts,delay_100,raw,Nano on saved audio,168,1857,173,9.3161,47,7,2,0,0,0,0,0,0,600
+rate-restarts,delay_100,full,Full-pass Nano,168,1857,173,9.3161,41,0,1,0,0,0,0,0,0,232
+rate-restarts,delay_100,off,Current Hex,168,1857,172,9.26225,42,0,0,0,0,0,0,0,0,232
+rate-restarts,delay_100,proof,Guarded 35 s,168,1857,175,9.4238,44,4,2,0,0,0,65,183,0,386
+rate-restarts,delay_150,raw,Nano on saved audio,168,1857,164,8.83145,52,9,10,0,0,0,0,0,0,600
+rate-restarts,delay_150,full,Full-pass Nano,168,1857,171,9.2084,45,0,8,0,0,0,0,0,0,217
+rate-restarts,delay_150,off,Current Hex,168,1857,163,8.7776,53,0,0,0,0,0,0,0,0,217
+rate-restarts,delay_150,proof,Guarded 35 s,168,1857,170,9.15455,47,1,7,0,0,0,52,178,0,341
+rate-restarts,delay_20,raw,Nano on saved audio,168,1857,171,9.2084,46,19,12,0,0,0,0,0,0,600
+rate-restarts,delay_20,full,Full-pass Nano,168,1857,180,9.69305,32,0,7,0,0,0,0,0,0,296
+rate-restarts,delay_20,off,Current Hex,168,1857,173,9.3161,39,0,0,0,0,0,0,0,0,296
+rate-restarts,delay_20,proof,Guarded 35 s,168,1857,168,9.04685,46,14,7,0,0,1,85,178,1,498
+rate-restarts,delay_200,raw,Nano on saved audio,168,1857,171,9.2084,48,5,12,0,0,0,0,0,0,600
+rate-restarts,delay_200,full,Full-pass Nano,168,1857,171,9.2084,48,0,7,0,0,0,0,0,0,212
+rate-restarts,delay_200,off,Current Hex,168,1857,166,8.93915,55,0,0,0,0,0,0,0,0,212
+rate-restarts,delay_200,proof,Guarded 35 s,168,1857,172,9.26225,48,1,8,0,0,0,24,177,0,269
+rate-restarts,delay_300,raw,Nano on saved audio,168,1857,174,9.36995,48,5,6,0,0,0,0,0,0,600
+rate-restarts,delay_300,full,Full-pass Nano,168,1857,169,9.1007,47,0,2,0,0,0,0,0,0,172
+rate-restarts,delay_300,off,Current Hex,168,1857,167,8.993,49,0,0,0,0,0,0,0,0,172
+rate-restarts,delay_300,proof,Guarded 35 s,168,1857,171,9.2084,46,0,3,0,0,1,14,183,0,206
+rate-restarts,delay_60,raw,Nano on saved audio,168,1857,175,9.4238,43,14,10,0,0,0,0,0,0,600
+rate-restarts,delay_60,full,Full-pass Nano,168,1857,180,9.69305,36,1,4,0,0,0,0,0,0,267
+rate-restarts,delay_60,off,Current Hex,168,1857,177,9.5315,39,0,0,0,0,0,0,0,0,267
+rate-restarts,delay_60,proof,Guarded 35 s,168,1857,176,9.47765,43,10,6,0,0,0,89,177,0,479
+rate-restarts,gap_480,raw,Nano on saved audio,396,4378,410,9.36501,101,23,7,0,0,0,0,0,0,600
+rate-restarts,gap_480,full,Full-pass Nano,396,4378,420,9.59342,85,0,0,0,0,0,0,0,0,240
+rate-restarts,gap_480,off,Current Hex,396,4378,420,9.59342,85,0,0,0,0,0,0,0,0,240
+rate-restarts,gap_480,proof,Guarded 35 s,396,4378,411,9.38785,97,14,2,0,0,1,130,429,3,371
+rate-restarts,gap_700,raw,Nano on saved audio,396,4381,395,9.01621,114,27,21,0,0,0,0,0,0,600
+rate-restarts,gap_700,full,Full-pass Nano,396,4381,412,9.40425,95,0,13,0,0,0,0,0,0,238
+rate-restarts,gap_700,off,Current Hex,396,4381,400,9.13034,108,0,0,0,0,0,0,0,0,238
+rate-restarts,gap_700,proof,Guarded 35 s,396,4381,400,9.13034,110,15,13,0,0,1,146,418,1,385
+rate-restarts,gap_900,raw,Nano on saved audio,384,4240,391,9.2217,120,27,27,0,0,0,0,0,0,600
+rate-restarts,gap_900,full,Full-pass Nano,384,4240,392,9.24528,104,1,17,0,0,0,0,0,0,247
+rate-restarts,gap_900,off,Current Hex,384,4240,377,8.89151,120,0,0,0,0,0,0,0,0,247
+rate-restarts,gap_900,proof,Guarded 35 s,384,4240,392,9.24528,115,14,19,0,0,2,128,410,0,380
+rate-restarts,bg_-60,raw,Nano on saved audio,392,4304,408,9.47955,110,24,19,0,0,0,0,0,0,600
+rate-restarts,bg_-60,full,Full-pass Nano,392,4304,415,9.64219,94,0,11,0,0,0,0,0,0,228
+rate-restarts,bg_-60,off,Current Hex,392,4304,404,9.38662,105,0,0,0,0,0,0,0,0,228
+rate-restarts,bg_-60,proof,Guarded 35 s,392,4304,415,9.64219,104,14,15,0,0,3,167,441,4,399
+rate-restarts,bg_-67,raw,Nano on saved audio,392,4408,386,8.75681,116,24,18,0,0,0,0,0,0,600
+rate-restarts,bg_-67,full,Full-pass Nano,392,4408,400,9.07441,99,1,12,0,0,0,0,0,0,243
+rate-restarts,bg_-67,off,Current Hex,392,4408,390,8.84755,110,0,0,0,0,0,0,0,0,243
+rate-restarts,bg_-67,proof,Guarded 35 s,392,4408,388,8.80218,114,16,12,0,0,1,148,413,0,394
+rate-restarts,bg_None,raw,Nano on saved audio,392,4287,402,9.37719,109,29,18,0,0,0,0,0,0,600
+rate-restarts,bg_None,full,Full-pass Nano,392,4287,409,9.54047,91,0,7,0,0,0,0,0,0,254
+rate-restarts,bg_None,off,Current Hex,392,4287,403,9.40051,98,0,0,0,0,0,0,0,0,254
+rate-restarts,bg_None,proof,Guarded 35 s,392,4287,400,9.33053,104,13,7,0,0,0,89,403,0,344
+rate-restarts,db_-23,raw,Nano on saved audio,294,3271,257,7.85692,134,14,13,0,0,0,0,0,0,600
+rate-restarts,db_-23,full,Full-pass Nano,294,3271,257,7.85692,131,1,3,0,0,0,0,0,0,302
+rate-restarts,db_-23,off,Current Hex,294,3271,255,7.79578,133,0,0,0,0,0,0,0,0,302
+rate-restarts,db_-23,proof,Guarded 35 s,294,3271,257,7.85692,134,4,3,0,0,0,26,312,0,338
+rate-restarts,db_-37,raw,Nano on saved audio,294,3202,275,8.58838,114,22,17,0,0,0,0,0,0,600
+rate-restarts,db_-37,full,Full-pass Nano,294,3202,277,8.65084,103,0,6,0,0,0,0,0,0,265
+rate-restarts,db_-37,off,Current Hex,294,3202,272,8.49469,109,0,0,0,0,0,0,0,0,265
+rate-restarts,db_-37,proof,Guarded 35 s,294,3202,273,8.52592,111,12,10,0,0,0,68,314,0,358
+rate-restarts,db_-49,raw,Nano on saved audio,294,3275,321,9.80153,57,25,13,0,0,0,0,0,0,600
+rate-restarts,db_-49,full,Full-pass Nano,294,3275,339,10.35115,34,0,11,0,0,0,0,0,0,208
+rate-restarts,db_-49,off,Current Hex,294,3275,328,10.01527,45,0,0,0,0,0,0,0,0,208
+rate-restarts,db_-49,proof,Guarded 35 s,294,3275,326,9.9542,52,17,10,0,0,1,148,313,1,409
+rate-restarts,db_-55,raw,Nano on saved audio,294,3251,343,10.5506,30,16,12,0,0,0,0,0,0,600
+rate-restarts,db_-55,full,Full-pass Nano,294,3251,351,10.79668,16,0,10,0,0,0,0,0,0,191
+rate-restarts,db_-55,off,Current Hex,294,3251,342,10.51984,26,0,0,0,0,0,0,0,0,191
+rate-restarts,db_-55,proof,Guarded 35 s,294,3251,347,10.67364,25,10,11,0,0,3,162,318,3,412
+rate-restarts,late,raw,Nano on saved audio,1176,12999,1196,9.20071,335,77,55,0,0,0,0,0,0,600
+rate-restarts,late,full,Full-pass Nano,1176,12999,1224,9.41611,284,1,30,0,0,0,0,0,0,242
+rate-restarts,late,off,Current Hex,1176,12999,1197,9.2084,313,0,0,0,0,0,0,0,0,242
+rate-restarts,late,proof,Guarded 35 s,1176,12999,1203,9.25456,322,43,34,0,0,4,404,1257,4,379
+rate-tones,all,raw,Nano on saved audio,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,600
+rate-tones,all,full,Full-pass Nano,192,2000,69,3.45,180,0,0,0,0,0,0,0,0,118
+rate-tones,all,off,Current Hex,192,2000,69,3.45,180,0,0,0,0,0,0,0,0,118
+rate-tones,all,proof,Guarded 35 s,192,2000,69,3.45,180,0,0,0,0,77,0,244,82,127
+rate-tones,delay_120,raw,Nano on saved audio,48,536,16,2.98507,48,0,0,0,0,0,0,0,0,600
+rate-tones,delay_120,full,Full-pass Nano,48,536,16,2.98507,48,0,0,0,0,0,0,0,0,40
+rate-tones,delay_120,off,Current Hex,48,536,16,2.98507,48,0,0,0,0,0,0,0,0,40
+rate-tones,delay_120,proof,Guarded 35 s,48,536,16,2.98507,48,0,0,0,0,44,0,56,48,77
+rate-tones,delay_15,raw,Nano on saved audio,48,532,20,3.7594,44,0,0,0,0,0,0,0,0,600
+rate-tones,delay_15,full,Full-pass Nano,48,532,20,3.7594,44,0,0,0,0,0,0,0,0,200
+rate-tones,delay_15,off,Current Hex,48,532,20,3.7594,44,0,0,0,0,0,0,0,0,200
+rate-tones,delay_15,proof,Guarded 35 s,48,532,20,3.7594,44,0,0,0,0,3,0,72,0,192
+rate-tones,delay_40,raw,Nano on saved audio,48,428,27,6.30841,44,0,0,0,0,0,0,0,0,600
+rate-tones,delay_40,full,Full-pass Nano,48,428,29,6.7757,44,0,0,0,0,0,0,0,0,193
+rate-tones,delay_40,off,Current Hex,48,428,29,6.7757,44,0,0,0,0,0,0,0,0,193
+rate-tones,delay_40,proof,Guarded 35 s,48,428,29,6.7757,44,0,0,0,0,6,0,52,2,178
+rate-tones,delay_75,raw,Nano on saved audio,48,504,4,0.79365,44,0,0,0,0,0,0,0,0,600
+rate-tones,delay_75,full,Full-pass Nano,48,504,4,0.79365,44,0,0,0,0,0,0,0,0,40
+rate-tones,delay_75,off,Current Hex,48,504,4,0.79365,44,0,0,0,0,0,0,0,0,40
+rate-tones,delay_75,proof,Guarded 35 s,48,504,4,0.79365,44,0,0,0,0,24,0,64,32,60
+rate-tones,db_-40,raw,Nano on saved audio,48,484,8,1.65289,48,0,0,0,0,0,0,0,0,600
+rate-tones,db_-40,full,Full-pass Nano,48,484,8,1.65289,48,0,0,0,0,0,0,0,0,120
+rate-tones,db_-40,off,Current Hex,48,484,8,1.65289,48,0,0,0,0,0,0,0,0,120
+rate-tones,db_-40,proof,Guarded 35 s,48,484,8,1.65289,48,0,0,0,0,11,0,68,21,129
+rate-tones,db_-48,raw,Nano on saved audio,48,472,12,2.54237,44,0,0,0,0,0,0,0,0,600
+rate-tones,db_-48,full,Full-pass Nano,48,472,12,2.54237,44,0,0,0,0,0,0,0,0,120
+rate-tones,db_-48,off,Current Hex,48,472,12,2.54237,44,0,0,0,0,0,0,0,0,120
+rate-tones,db_-48,proof,Guarded 35 s,48,472,12,2.54237,44,0,0,0,0,18,0,60,21,135
+rate-tones,db_-53,raw,Nano on saved audio,48,580,31,5.34483,44,0,0,0,0,0,0,0,0,600
+rate-tones,db_-53,full,Full-pass Nano,48,580,33,5.68966,44,0,0,0,0,0,0,0,0,117
+rate-tones,db_-53,off,Current Hex,48,580,33,5.68966,44,0,0,0,0,0,0,0,0,117
+rate-tones,db_-53,proof,Guarded 35 s,48,580,33,5.68966,44,0,0,0,0,17,0,64,22,131
+rate-tones,db_-58,raw,Nano on saved audio,48,464,16,3.44828,44,0,0,0,0,0,0,0,0,600
+rate-tones,db_-58,full,Full-pass Nano,48,464,16,3.44828,44,0,0,0,0,0,0,0,0,117
+rate-tones,db_-58,off,Current Hex,48,464,16,3.44828,44,0,0,0,0,0,0,0,0,117
+rate-tones,db_-58,proof,Guarded 35 s,48,464,16,3.44828,44,0,0,0,0,31,0,52,18,112
+rate-tones,kind_classic,raw,Nano on saved audio,48,500,16,3.2,45,0,0,0,0,0,0,0,0,600
+rate-tones,kind_classic,full,Full-pass Nano,48,500,18,3.6,45,0,0,0,0,0,0,0,0,113
+rate-tones,kind_classic,off,Current Hex,48,500,18,3.6,45,0,0,0,0,0,0,0,0,113
+rate-tones,kind_classic,proof,Guarded 35 s,48,500,18,3.6,45,0,0,0,0,22,0,61,23,132
+rate-tones,kind_click,raw,Nano on saved audio,48,500,17,3.4,45,0,0,0,0,0,0,0,0,600
+rate-tones,kind_click,full,Full-pass Nano,48,500,17,3.4,45,0,0,0,0,0,0,0,0,120
+rate-tones,kind_click,off,Current Hex,48,500,17,3.4,45,0,0,0,0,0,0,0,0,120
+rate-tones,kind_click,proof,Guarded 35 s,48,500,17,3.4,45,0,0,0,0,13,0,61,22,131
+rate-tones,kind_noise,raw,Nano on saved audio,48,500,16,3.2,45,0,0,0,0,0,0,0,0,600
+rate-tones,kind_noise,full,Full-pass Nano,48,500,16,3.2,45,0,0,0,0,0,0,0,0,120
+rate-tones,kind_noise,off,Current Hex,48,500,16,3.2,45,0,0,0,0,0,0,0,0,120
+rate-tones,kind_noise,proof,Guarded 35 s,48,500,16,3.2,45,0,0,0,0,20,0,61,21,117
+rate-tones,kind_soft,raw,Nano on saved audio,48,500,18,3.6,45,0,0,0,0,0,0,0,0,600
+rate-tones,kind_soft,full,Full-pass Nano,48,500,18,3.6,45,0,0,0,0,0,0,0,0,120
+rate-tones,kind_soft,off,Current Hex,48,500,18,3.6,45,0,0,0,0,0,0,0,0,120
+rate-tones,kind_soft,proof,Guarded 35 s,48,500,18,3.6,45,0,0,0,0,22,0,61,16,128
+rate-tones,tap,raw,Nano on saved audio,192,2000,67,3.35,180,0,0,0,0,0,0,0,0,600
+rate-tones,tap,full,Full-pass Nano,192,2000,69,3.45,180,0,0,0,0,0,0,0,0,118
+rate-tones,tap,off,Current Hex,192,2000,69,3.45,180,0,0,0,0,0,0,0,0,118
+rate-tones,tap,proof,Guarded 35 s,192,2000,69,3.45,180,0,0,0,0,77,0,244,82,127
+rate-silent,all,raw,Nano on saved audio,96,0,0,,,,,0,96,0,0,0,0,600
+rate-silent,all,full,Full-pass Nano,96,0,0,,,,,0,96,0,0,0,0,200
+rate-silent,all,off,Current Hex,96,0,0,,,,,0,96,0,0,0,0,200
+rate-silent,all,proof,Guarded 35 s,96,0,0,,,,,0,96,0,0,0,0,200
+rate-silent,db_-25,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+rate-silent,db_-25,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-25,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-25,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-37,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+rate-silent,db_-37,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-37,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-37,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-48,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+rate-silent,db_-48,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-48,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-48,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-58,raw,Nano on saved audio,24,0,0,,,,,0,24,0,0,0,0,600
+rate-silent,db_-58,full,Full-pass Nano,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-58,off,Current Hex,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,db_-58,proof,Guarded 35 s,24,0,0,,,,,0,24,0,0,0,0,200
+rate-silent,kind_clicks,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+rate-silent,kind_clicks,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_clicks,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_clicks,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_rumble,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+rate-silent,kind_rumble,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_rumble,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_rumble,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_silent,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+rate-silent,kind_silent,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_silent,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_silent,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_tone,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+rate-silent,kind_tone,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_tone,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_tone,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_tone-white,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+rate-silent,kind_tone-white,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_tone-white,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_tone-white,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_white,raw,Nano on saved audio,16,0,0,,,,,0,16,0,0,0,0,600
+rate-silent,kind_white,full,Full-pass Nano,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_white,off,Current Hex,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,kind_white,proof,Guarded 35 s,16,0,0,,,,,0,16,0,0,0,0,200
+rate-silent,nonspeech,raw,Nano on saved audio,96,0,0,,,,,0,96,0,0,0,0,600
+rate-silent,nonspeech,full,Full-pass Nano,96,0,0,,,,,0,96,0,0,0,0,200
+rate-silent,nonspeech,off,Current Hex,96,0,0,,,,,0,96,0,0,0,0,200
+rate-silent,nonspeech,proof,Guarded 35 s,96,0,0,,,,,0,96,0,0,0,0,200

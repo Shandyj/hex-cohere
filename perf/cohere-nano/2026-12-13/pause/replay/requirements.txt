@@ -1,0 +1,4 @@
+soundfile==0.14.0
+numpy==2.5.5
+rapidfuzz==3.14.7
+transformers==4.57.3

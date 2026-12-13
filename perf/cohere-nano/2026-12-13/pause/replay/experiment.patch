@@ -1,0 +1,451 @@
+diff --git a/src/cohere_metal/mod.rs b/src/cohere_metal/mod.rs
+index de4289f6d..8fcf0ca9e 100644
+--- a/src/cohere_metal/mod.rs
++++ b/src/cohere_metal/mod.rs
+@@ -182,6 +182,8 @@ impl CohereMetal {
+             )
+         };
+         warm::inference(false);
++        #[cfg(test)]
++        crate::dictation::pause_study::count(samples.len(), started.elapsed());
+         if raw.is_null() {
+             return Err(take_error(error, "cohere-metal transcription failed"));
+         }
+diff --git a/src/dictation.rs b/src/dictation.rs
+index 68e4873d0..0ab857dc4 100644
+--- a/src/dictation.rs
++++ b/src/dictation.rs
+@@ -39,6 +39,8 @@ mod opening_head;
+ pub(crate) mod paste_last;
+ #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+ pub(crate) mod paste_target;
++#[cfg(all(test, target_os = "macos"))]
++pub(crate) mod pause_study;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+ pub(crate) mod processor;
+ #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+diff --git a/src/transcription/engine/pause_chunks.rs b/src/transcription/engine/pause_chunks.rs
+index f35982869..23cc9ab54 100644
+--- a/src/transcription/engine/pause_chunks.rs
++++ b/src/transcription/engine/pause_chunks.rs
+@@ -203,6 +203,17 @@ impl PauseChunks {
+         })
+     }
+ 
++    #[cfg(test)]
++    pub(crate) fn delay_seals_for_study(&mut self) {
++        use std::time::Duration;
++        self.segmenter = PauseSegmenter::with_thresholds(
++            Duration::from_secs(10),
++            Duration::from_millis(650),
++            Duration::from_secs(18),
++            Duration::from_millis(480),
++        );
++    }
++
+     #[cfg(test)]
+     pub(crate) fn submitted_chunks(&self) -> usize {
+         self.submitted
+diff --git a/src/transcription/engine/pause_chunks/draft.rs b/src/transcription/engine/pause_chunks/draft.rs
+index 6af50b9a2..75fcabc0e 100644
+--- a/src/transcription/engine/pause_chunks/draft.rs
++++ b/src/transcription/engine/pause_chunks/draft.rs
+@@ -131,9 +131,13 @@ impl PauseChunks {
+                 scout.draft = None;
+             }
+         }
++        #[cfg(all(test, target_os = "macos"))]
++        let pause = crate::dictation::pause_study::pause(PAUSE);
++        #[cfg(not(all(test, target_os = "macos")))]
++        let pause = PAUSE;
+         if scout.stopped
+             || scout.active < ACTIVE
+-            || scout.quiet < PAUSE
++            || scout.quiet < pause
+             || scout.draft.is_some()
+             || scout.busy.load(Ordering::Acquire) != 0
+             || crate::dictation::screen_vocabulary::awaiting_read()
+@@ -141,7 +145,7 @@ impl PauseChunks {
+             return;
+         }
+         let cut = scout.scanned;
+-        let floor = audio[cut - PAUSE * FRAME_SAMPLES..cut]
++        let floor = audio[cut - pause * FRAME_SAMPLES..cut]
+             .as_chunks::<FRAME_SAMPLES>()
+             .0
+             .iter()
+@@ -169,6 +173,8 @@ impl PauseChunks {
+         scout.busy.fetch_add(1, Ordering::AcqRel);
+         self.requests.fetch_add(1, Ordering::AcqRel);
+         if self.commands.send(command).is_ok() {
++            #[cfg(all(test, target_os = "macos"))]
++            crate::dictation::pause_study::draft();
+             scout.draft = Some(draft);
+         } else {
+             scout.busy.fetch_sub(1, Ordering::AcqRel);
+diff --git a/src/dictation/pause_study.rs b/src/dictation/pause_study.rs
+new file mode 100644
+index 000000000..61b9dbf63
+--- /dev/null
++++ b/src/dictation/pause_study.rs
+@@ -0,0 +1,360 @@
++//! Temporary Mac-only experiment, never linked into the app.
++use super::*;
++use crate::cohere_metal::CohereMetal;
++use crate::transcription::engine::{Offline, PendingTranscript, Source};
++use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
++use crate::transcription::{Transcriber, WarmTranscriber, speech_detector};
++use std::io::Write;
++use std::path::Path;
++use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++use std::time::Instant;
++use transcribe_cpp::{Backend, Model, ModelOptions, VadOptions, VadSession};
++
++static PAUSE: AtomicUsize = AtomicUsize::new(0);
++static CALLS: AtomicUsize = AtomicUsize::new(0);
++static SAMPLES: AtomicUsize = AtomicUsize::new(0);
++static WALL_US: AtomicUsize = AtomicUsize::new(0);
++static DRAFTS: AtomicUsize = AtomicUsize::new(0);
++
++pub fn count(len: usize, time: Duration) {
++    CALLS.fetch_add(1, Relaxed);
++    SAMPLES.fetch_add(len, Relaxed);
++    WALL_US.fetch_add(time.as_micros() as usize, Relaxed);
++}
++pub fn pause(default: usize) -> usize {
++    match PAUSE.load(Relaxed) {
++        0 => default,
++        frames => frames,
++    }
++}
++pub fn draft() {
++    DRAFTS.fetch_add(1, Relaxed);
++}
++
++fn selected() -> TranscriptionSelection {
++    TranscriptionSelection {
++        model: TranscriptionModelId::CohereTranscribe2NanoMetal,
++        language: "en".into(),
++    }
++}
++fn offline() -> Offline {
++    Box::new(move |model, samples| {
++        model
++            .activate(&selected())
++            .and_then(|active| active.transcribe_with_language(samples))
++            .map_err(|e| e.to_string())
++    })
++}
++
++// Whole-dictation Nano policy adapted from Suniye e0a82e9. Hex's existing
++// Silero 6.2 CPU model supplies scores in place of sherpa + Silero 5.
++#[derive(Default)]
++struct Window {
++    read: usize,
++    spoken: usize,
++    active: bool,
++    quiet: usize,
++    last: Option<usize>,
++    pending: Option<(usize, PendingTranscript)>,
++    scan_us: u128,
++}
++fn detector() -> VadSession {
++    Model::load_with(
++        std::env::var("HEX_VAD_MODEL").unwrap(),
++        &ModelOptions {
++            backend: Backend::Cpu,
++            ..Default::default()
++        },
++    )
++    .unwrap()
++    .vad_session()
++    .unwrap()
++}
++
++impl Window {
++    fn feed(&mut self, stream: &mut VadSession, audio: &[f32]) {
++        if audio.len() <= self.read {
++            return;
++        }
++        let start = Instant::now();
++        let result = stream.stream_feed(&audio[self.read..]).unwrap();
++        self.read = audio.len();
++        for (i, p) in result.probs.into_iter().enumerate() {
++            if p >= 0.5 {
++                self.quiet = 0;
++                self.spoken += 1;
++                self.active |= self.spoken >= 5;
++            } else if p < 0.35 {
++                if !self.active {
++                    self.spoken = 0;
++                    continue;
++                }
++                self.quiet += 1;
++                if self.quiet * 512 >= 350 * 16 {
++                    let end = (result.first_frame as usize + i + 1 - self.quiet) * 512;
++                    let cut = end + 300 * 16;
++                    if cut + 16_000 <= 35 * 16_000 {
++                        self.last = Some(cut);
++                    }
++                    self.spoken = 0;
++                    self.active = false;
++                    self.quiet = 0;
++                }
++            }
++        }
++        self.scan_us += start.elapsed().as_micros();
++    }
++    fn padded(x: &[f32], cut: usize) -> Vec<f32> {
++        let mut input = x[..cut].to_vec();
++        input.resize(cut + 16_000, 0.);
++        input
++    }
++    fn poll(&mut self, engine: &TranscriptionEngine, stream: &mut VadSession, audio: &[f32]) {
++        self.feed(stream, audio);
++        if let Some(cut) = self.last
++            && self.pending.as_ref().map(|p| p.0) != Some(cut)
++        {
++            // A new cut is always at least 500 ms later in this replay.
++            // FIFO serializes the work. Keep only the newest handle.
++            let work = engine
++                .finish_with_chunks(None, None, Self::padded(audio, cut), offline())
++                .unwrap();
++            self.pending = Some((cut, work));
++            draft();
++        }
++    }
++    fn final_cut(&self, speech: &mut VadSession, audio: &[f32]) -> Option<usize> {
++        let cut = self.last?;
++        if self.active {
++            return None;
++        }
++        let tail = &audio[cut..];
++        if tail.is_empty() {
++            return Some(cut);
++        }
++        let peak = tail.iter().fold(0f32, |a, x| a.max(x.abs()));
++        let rms = (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt();
++        let gain = (0.035 / rms).min(0.85 / peak).min(32.);
++        let mut raised = tail.to_vec();
++        if peak >= 0.003 && gain >= 1.2 {
++            raised.iter_mut().for_each(|x| *x *= gain);
++        }
++        let probs = speech
++            .run(
++                &raised,
++                &VadOptions {
++                    threshold: 0.5,
++                    min_speech_ms: 32,
++                    ..Default::default()
++                },
++            )
++            .unwrap()
++            .probs;
++        (!probs.windows(2).any(|p| p[0] >= 0.5 && p[1] >= 0.5)).then_some(cut)
++    }
++}
++
++fn seals(capture: &DictationCapture) -> usize {
++    capture
++        .recording
++        .as_ref()
++        .unwrap()
++        .pause_chunks
++        .as_ref()
++        .map_or(0, |c| c.submitted_chunks())
++}
++fn advance(start: Instant, ms: usize) {
++    let duration = Duration::from_millis(ms as u64).saturating_sub(start.elapsed());
++    if !duration.is_zero() {
++        std::thread::sleep(duration);
++    }
++}
++
++fn trial(
++    engine: &TranscriptionEngine,
++    stream: &mut VadSession,
++    speech: &mut VadSession,
++    x: &[f32],
++    at: usize,
++    mode: &str,
++    key: &str,
++    repeat: usize,
++) -> serde_json::Value {
++    assert_eq!(at % 320, 0);
++    assert!(x.len() >= at + 9600);
++    let suniye = mode.starts_with("sun");
++    let mut win = Window::default();
++    stream.stream_reset();
++    for counter in [&CALLS, &SAMPLES, &WALL_US, &DRAFTS] {
++        counter.store(0, Relaxed);
++    }
++    PAUSE.store(
++        match mode {
++            "h260" => 13,
++            "h300" | "single300" => 15,
++            "h360" => 18,
++            "h460" => 23,
++            _ => 0,
++        },
++        Relaxed,
++    );
++    let mut cap = DictationCapture::new(16_000);
++    let origin = CaptureInstant::from_nanos(1_000_000_000);
++    let time = |n: usize| origin + Duration::from_micros(n as u64 * 1_000_000 / 16_000);
++    cap.start_hotkey_at(origin, Duration::ZERO);
++    let mut epoch = None;
++    let mut prev = 0;
++    for end in (320..=at).step_by(320) {
++        // Only fast-forward idle audio. Pace audio while a real decoder
++        // could be running so its overlap with key-up is measured.
++        if let Some((from, wall)) = epoch {
++            advance(wall, (end - from) / 16);
++            if end - from >= 3200 {
++                epoch = None;
++            }
++        }
++        cap.ingest(&x[end - 320..end], time(end));
++        if cap.become_intentional(time(end)) && !suniye {
++            let mut chunks = engine.begin_pause_chunks().unwrap();
++            chunks.enable_drafts(mode != "off", false);
++            if mode == "single" || mode == "single300" {
++                chunks.delay_seals_for_study();
++            }
++            cap.recording.as_mut().unwrap().pause_chunks = Some(Box::new(chunks));
++            cap.recording.as_mut().unwrap().feed_stream();
++        }
++        if suniye && end % 1600 == 0 {
++            win.poll(engine, stream, &x[..end]);
++        }
++        let sent = DRAFTS.load(Relaxed) + seals(&cap);
++        if sent > prev {
++            epoch = Some((end, Instant::now()));
++            prev = sent;
++        }
++    }
++    let started = Instant::now();
++    let released = time(at);
++    let mut padded = false;
++    if suniye {
++        win.poll(engine, stream, &x[..at]);
++        padded = win.final_cut(speech, &x[..at]).is_some();
++    }
++    cap.limit_stream_to(released, POST_RELEASE_TAIL);
++    let tail = if mode == "sunSkip" && padded {
++        Duration::ZERO
++    } else {
++        let wait = Instant::now();
++        let mut next = at;
++        loop {
++            if let ReleaseTail::Through(t) = cap.release_tail(released, Duration::ZERO) {
++                break t;
++            }
++            next += 320;
++            advance(wait, (next - at) / 16);
++            cap.ingest(&x[next - 320..next], time(next));
++        }
++    };
++    let Finish::Transcribe(mut clip) = cap.finish_with_tail(released, tail) else {
++        panic!("discard {key}")
++    };
++    let silent = clip.is_near_silent();
++    let chunks = clip
++        .take_pause_chunks()
++        .filter(|c| c.reusable_for(&selected(), &[], false));
++    let sealed = chunks.as_ref().map_or(0, PauseChunks::submitted_chunks);
++    let mut samples = clip.into_transcription_samples();
++    let mut reused = None;
++    if suniye {
++        win.feed(stream, &samples);
++        if let Some(cut) = win.final_cut(speech, &samples) {
++            if let Some((c, pending)) = win.pending.take()
++                && c == cut
++            {
++                let text = pending.wait().unwrap().text;
++                if !text.trim().is_empty() {
++                    reused = Some(text);
++                }
++            }
++            if reused.is_none() {
++                samples = Window::padded(&samples, cut);
++            }
++        }
++    }
++    let (path, text) = if silent {
++        ("silent", String::new())
++    } else if let Some(text) = reused {
++        ("draft", text)
++    } else {
++        let answer = engine
++            .finish_with_chunks(None, chunks, samples, offline())
++            .unwrap()
++            .wait()
++            .unwrap();
++        let kind = if answer.source == Source::Chunked {
++            if sealed > 0 { "chunk" } else { "draft" }
++        } else {
++            "offline"
++        };
++        (kind, answer.text)
++    };
++    let latency = started.elapsed().as_secs_f64() * 1000.;
++    engine.run_and_wait(|_| ()).unwrap();
++    serde_json::json!({"id":key,"mode":mode,"repeat":repeat,"source":path,
++        "key_ms":at/16,"tail_ms":tail.as_millis(),"wait_ms":latency,
++        "asr_calls":CALLS.load(Relaxed),"model_ms":WALL_US.load(Relaxed) as f64/1000.,
++        "decoded_ms":SAMPLES.load(Relaxed)/16,"drafts":DRAFTS.load(Relaxed),"seals":sealed,
++        "scan_ms":win.scan_us as f64/1000.,"padded":padded,"text":text})
++}
++
++#[test]
++#[ignore = "requires isolated public fixture set and Q8+Q4 Metal"]
++fn compare() {
++    let root = std::env::var("HEX_PAUSE_STUDY").unwrap();
++    assert!(
++        std::env::var("HEX_APPLICATION_SUPPORT_DIR")
++            .unwrap()
++            .starts_with(&root)
++    );
++    let dir = Path::new(&root);
++    let mut file = std::fs::File::create(dir.join(std::env::var("HEX_OUT").unwrap())).unwrap();
++    let model = CohereMetal::load(&selected()).unwrap();
++    let engine =
++        TranscriptionEngine::start(WarmTranscriber::serving(Transcriber::CohereMetal(model)))
++            .unwrap();
++    engine
++        .run_and_wait(|_| speech_detector::use_real_for_bench())
++        .unwrap();
++    speech_detector::use_real_for_bench();
++    let (mut stream, mut tail) = (detector(), detector());
++    let modes = std::env::var("HEX_MODES").unwrap();
++    let policies = modes.split(',').collect::<Vec<_>>();
++    let repeats = std::env::var("HEX_REPEATS")
++        .unwrap()
++        .parse::<usize>()
++        .unwrap();
++    for r in 0..repeats {
++        for (i, line) in std::fs::read_to_string(dir.join(std::env::var("HEX_CASES").unwrap()))
++            .unwrap()
++            .lines()
++            .enumerate()
++        {
++            let (name, n) = line.split_once(' ').unwrap();
++            let at = n.parse::<usize>().unwrap();
++            let bytes = std::fs::read(dir.join("audio").join(format!("{name}.pcm"))).unwrap();
++            let x = bytes
++                .chunks_exact(4)
++                .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
++                .collect::<Vec<_>>();
++            if i == 0 && r == 0 {
++                for _ in 0..3 {
++                    let _ = trial(&engine, &mut stream, &mut tail, &x, at, "off", name, r);
++                }
++            }
++            for j in 0..policies.len() {
++                let mode = policies[(i + j + r) % policies.len()];
++                let row = trial(&engine, &mut stream, &mut tail, &x, at, mode, name, r);
++                writeln!(file, "{row}").unwrap();
++            }
++        }
++    }
++}

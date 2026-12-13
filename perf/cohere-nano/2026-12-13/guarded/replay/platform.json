@@ -1,0 +1,28 @@
+{
+  "os": "27.2.1",
+  "chip": "Apple M4",
+  "cpu_count": "10",
+  "ram": 16.0,
+  "python": "3.13.3",
+  "packages": {
+    "numpy": "2.5.5",
+    "transformers": "4.57.3",
+    "RapidFuzz": "3.14.7",
+    "soundfile": "0.14.0",
+    "soxr": "1.2.0",
+    "pyarrow": "26.0.1"
+  },
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "hex": "89c55746b4693888238d737855d345624ce628ea",
+  "metal": "e7611bee7006809b59dbf3233b163e1f16e95718",
+  "sha256": {
+    "weights.bin": "611d35c61de34ddea2b4671a5b60ee4dd01d93dd563df1a953e6f509bd55629e",
+    "index.json": "af3daac0b9a218d74a8322bbe0f0896d6de3fcbc5a801ad195973d39fe0bb9e0",
+    "vocab.json": "71fdbd5e26b07d5310d59ab46e3dda6e2bc9f143e9ed21a4c47b14ab1604517e",
+    "alignment.json": "8d9588869cf05c4244e33fd797fafb38677d30ff9fc18f27f50a805d228551f3",
+    "VAD": "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+    "Alignment.metal": "c584f909fd18265fd7063d48f3d3452c17c4e0729db21d173231f485f7b7f68d",
+    "Compact.metal": "08e5be0816785b057c8471274c1a4ca7525bd83c01f144eb7aae6dad4becac77",
+    "Kernels.metal": "18a85ddfd2bf0cb69d6de3471ab5ff8dace12d1f94da36092948ae187e04da71"
+  }
+}

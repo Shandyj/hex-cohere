@@ -1,0 +1,9 @@
+arm,description,fresh_processes,clips_per_process,peak_footprint_median_MiB,min_MiB,max_MiB,peak_rss_median_MiB,median_calls
+full,Full-pass Nano,3,162,175.84496,175.07932,182.62619,152.6875,162
+off,Current Hex,3,162,181.06374,176.93871,184.17309,157.85938,285
+now,Current with drafts,3,162,181.65744,178.48559,182.15746,158.53125,292
+A,A · Earlier draft,3,162,181.12621,177.81371,182.75121,158.0,297
+B,B · Delay splitting,3,162,179.15744,178.71994,179.40746,156.17188,232
+C,C · Full-context drafts,3,162,180.37621,179.65746,186.23559,157.70312,398
+Cpad,C · With padding,3,162,187.98559,186.79813,192.01688,165.375,398
+proof,Guarded 35 s,3,162,184.04809,183.68871,184.18871,161.79688,184

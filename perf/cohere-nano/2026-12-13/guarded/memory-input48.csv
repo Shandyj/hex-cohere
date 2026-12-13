@@ -1,0 +1,4 @@
+arm,description,fresh_processes,clips_per_process,peak_footprint_median_MiB,min_MiB,max_MiB,peak_rss_median_MiB,median_calls
+full,Full-pass Nano,3,162,228.39188,226.32932,229.28249,206.125,162
+off,Current Hex,3,162,235.11063,229.34496,236.26688,212.6875,285
+proof,Guarded 35 s,3,162,233.89188,230.36063,235.17313,212.4375,184

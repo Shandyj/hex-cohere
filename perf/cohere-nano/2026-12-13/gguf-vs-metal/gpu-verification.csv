@@ -1,0 +1,7 @@
+mode,stage,buffers,errors,gpu_ns,delta_buffers,delta_gpu_ns
+g,load,23,0,62086528,23,62086528
+g,short,65,0,113889258,42,51802730
+g,long,307,0,411112180,242,297222922
+m,load,0,0,0,0,0
+m,short,9,0,62101911,9,62101911
+m,long,26,0,237351653,17,175249742
