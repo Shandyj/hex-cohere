@@ -470,7 +470,7 @@ pub(super) const KEYS: &[Key] = &[
     ),
     key(
         "labs.unload_idle_minutes",
-        Kind::NumberChoice(&["5", "15", "30", "60"]),
+        Kind::NumberChoice(&["1", "5", "15", "30", "60"]),
         "Minutes unused before Labs › Free memory when idle unloads the model",
     ),
     key(
@@ -530,6 +530,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.keep_on_clipboard",
         Kind::Bool,
         "Labs: leave the dictation on the clipboard after pasting instead of restoring what was there",
+    ),
+    key(
+        "labs.paste_dictation_audio",
+        Kind::Bool,
+        "Labs: paste the dictation's audio alongside the words when dictating into the OpenCode desktop app, without saving anything to disk (macOS)",
     ),
     key(
         "labs.copy_only",
