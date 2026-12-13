@@ -171,6 +171,7 @@ impl CohereMetal {
         let language_c = CString::new(language)?;
         let started = Instant::now();
         let mut error = ptr::null_mut();
+        warm::inference(true);
         let raw = unsafe {
             hex_cohere_metal_transcribe(
                 self.engine.expect("native cohere-metal engine").as_ptr(),
@@ -180,6 +181,7 @@ impl CohereMetal {
                 &mut error,
             )
         };
+        warm::inference(false);
         if raw.is_null() {
             return Err(take_error(error, "cohere-metal transcription failed"));
         }

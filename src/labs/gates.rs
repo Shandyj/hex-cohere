@@ -523,6 +523,10 @@ pub fn whole_dictation() -> bool {
     feature_on(Feature::WholeDictation)
 }
 
+pub fn cohere_pause_draft() -> bool {
+    feature_on(Feature::CoherePauseDraft)
+}
+
 /// Labs › Backup microphone: a saved microphone that opens but delivers only
 /// silence hands that dictation to [`backup_microphone_device`] (macOS; read
 /// as each dictation stream opens).

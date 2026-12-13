@@ -90,12 +90,19 @@ pub(crate) fn detect_speech(samples: &[f32]) -> SpeechDetection {
 pub(crate) fn contains_speech(samples: &[f32]) -> Option<bool> {
     #[cfg(test)]
     {
+        CALLS.set(CALLS.get() + 1);
+        #[cfg(target_os = "macos")]
+        if BENCH.with(|session| session.borrow().is_some()) {
+            return BENCH.with(|session| {
+                hears_speech(session.borrow_mut().as_mut().unwrap(), samples).ok()
+            });
+        }
         let _ = samples;
         OVERRIDE.with(|verdict| verdict.get())
     }
     #[cfg(not(test))]
     {
-        heard(samples).map(|segments| !segments.is_empty())
+        with_detector(|session| hears_speech(session, samples))
     }
 }
 
@@ -191,10 +198,15 @@ pub(crate) fn edge_bounds(len: usize, bounds: Range<usize>, margin: usize) -> Ra
 /// The detector's segments, or `None` when it is unavailable or failed.
 #[cfg(not(test))]
 fn heard(samples: &[f32]) -> Option<Vec<VadSegment>> {
+    with_detector(|session| segments(session, samples))
+}
+
+#[cfg(not(test))]
+fn with_detector<T>(run: impl FnOnce(&mut VadSession) -> Result<T>) -> Option<T> {
     let mut state = lock_state();
     let session = loaded_session(&mut state)?;
-    match segments(session, samples) {
-        Ok(segments) => Some(segments),
+    match run(session) {
+        Ok(value) => Some(value),
         Err(error) => {
             if !RUN_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
                 tracing::warn!(%error, "speech detection failed");
@@ -288,6 +300,40 @@ fn load(path: &Path) -> Result<VadSession> {
     Ok(model.vad_session()?)
 }
 
+/// Silero scores 512-sample frames. Six consecutive complete positive
+/// frames are longer than 160 ms even if the very next frame ends speech.
+/// A prefix's *last segment* alone isn't proof: offline segmentation treats
+/// the artificial end as the end of any pending silence.
+fn hears_speech(session: &mut VadSession, samples: &[f32]) -> Result<bool> {
+    const FRAME: usize = 512;
+    const BLOCK: usize = 32 * FRAME;
+    if samples.len() <= BLOCK {
+        return Ok(!segments(session, samples)?.is_empty());
+    }
+    let prefix = &samples[..BLOCK];
+    if prefix.iter().any(|&x| x != 0.) {
+        session.stream_reset();
+        let result = session.stream_feed(prefix);
+        session.stream_reset();
+        let mut active = 0;
+        for p in result?.probs {
+            if f64::from(p) >= THRESHOLD {
+                active += FRAME;
+                if active > MIN_SPEECH_MS as usize * 16 {
+                    return Ok(true);
+                }
+            } else {
+                active = 0;
+            }
+        }
+    } else if samples[BLOCK..].iter().all(|&x| x == 0.) {
+        return Ok(false);
+    }
+    // No decisive run. Let native segmentation apply its exact hysteresis,
+    // minimum duration and final padding, with all recurrent context.
+    Ok(!segments(session, samples)?.is_empty())
+}
+
 /// Whether one run hears speech, for the ignored tests that load the real
 /// detector.
 #[cfg(test)]
@@ -304,12 +350,29 @@ fn segments(session: &mut VadSession, samples: &[f32]) -> Result<Vec<VadSegment>
     Ok(session.run(samples, &options)?.segments)
 }
 
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    static BENCH: std::cell::RefCell<Option<VadSession>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn use_real_for_bench() {
+    let model = std::env::var("HEX_VAD_MODEL").unwrap();
+    BENCH.with(|session| *session.borrow_mut() = Some(load(Path::new(&model)).unwrap()));
+}
+
 #[cfg(test)]
 thread_local! {
+    static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static BOUNDS_OVERRIDE: std::cell::Cell<Option<Option<(usize, usize)>>> =
         const { std::cell::Cell::new(None) };
     static DOWNLOAD_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn calls_for_test() -> usize {
+    CALLS.get()
 }
 
 /// How many detector downloads this thread requested.
@@ -457,6 +520,24 @@ mod tests {
         let mut reader = hound::WavReader::open(std::env::var(variable).unwrap()).unwrap();
         assert_eq!(reader.spec().sample_rate, 16_000);
         reader.samples::<f32>().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    #[ignore = "requires HEX_VAD_MODEL and a public HEX_VAD_SPEECH_WAV"]
+    fn boolean_detection_matches_native_segments() {
+        let mut session = load(Path::new(&std::env::var("HEX_VAD_MODEL").unwrap())).unwrap();
+        let speech = clip("HEX_VAD_SPEECH_WAV");
+        for (delay, gain, expected) in [
+            (0, 1., true),
+            (6, 1., true),
+            (0, 0.08, true),
+            (0, 0., false),
+        ] {
+            let mut samples = vec![0.; delay * 16_000];
+            samples.extend(speech.iter().map(|x| x * gain));
+            assert_eq!(detect(&mut session, &samples).unwrap(), expected);
+            assert_eq!(hears_speech(&mut session, &samples).unwrap(), expected);
+        }
     }
 
     #[test]

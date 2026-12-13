@@ -500,6 +500,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: transcribe a long dictation as one whole clip after release instead of in pause-separated chunks while recording",
     ),
     key(
+        "labs.cohere_pause_draft",
+        Kind::Bool,
+        "Draft short Cohere Metal hotkey dictations during pauses when Transcribe in one go is off (macOS)",
+    ),
+    key(
         "labs.backup_microphone",
         Kind::Bool,
         "Labs: when the saved microphone opens but delivers only silence, that dictation records \

@@ -1110,6 +1110,17 @@
       "title": "Transcribe in one go"
     },
     {
+      "added": "2026-12-13",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "cohere-pause-draft",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Cohere Metal starts transcribing short dictations during a pause. If you keep talking, Hex discards the draft.",
+      "title": "Draft during pauses"
+    },
+    {
       "added": "2026-12-10",
       "group": "dictation",
       "groupTitle": "Dictation",

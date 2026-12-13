@@ -28,6 +28,9 @@ enum Step {
 struct WarmState {
     interval: Duration,
     held: bool,
+    generation: u64,
+    inferring: bool,
+    last_inference: Option<Instant>,
     next_tick: Option<Instant>,
 }
 
@@ -36,6 +39,9 @@ impl WarmState {
         Self {
             interval,
             held: false,
+            generation: 0,
+            inferring: false,
+            last_inference: None,
             next_tick: None,
         }
     }
@@ -58,9 +64,19 @@ impl WarmState {
         if !self.held {
             return false;
         }
+        self.generation = self.generation.wrapping_add(1);
         self.held = false;
         self.next_tick = None;
         true
+    }
+
+    fn may_enqueue(&self, generation: u64, now: Instant) -> bool {
+        self.held
+            && self.generation == generation
+            && !self.inferring
+            && self
+                .last_inference
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(100))
     }
 
     /// Decides the worker's next action at `now`.
@@ -152,11 +168,15 @@ impl Ticker {
                     guard = next;
                 }
                 Step::Tick => {
+                    let generation = guard.warm.generation;
                     drop(guard);
-                    if is_loaded() {
+                    let loaded = is_loaded();
+                    guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    // Serialize only the async enqueue with release. Once handed
+                    // to Swift a pass cannot be recalled from its dispatch queue.
+                    if loaded && guard.warm.may_enqueue(generation, Instant::now()) {
                         let _ = keep_warm();
                     }
-                    guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
                 }
             }
         }
@@ -197,7 +217,26 @@ pub(super) fn loaded_changed() {
     TICKER.loaded_changed();
 }
 
+/// Never enqueue a periodic pass behind real inference on the serial GPU queue.
+pub(super) fn inference(active: bool) {
+    let mut guard = TICKER
+        .state
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    guard.warm.inferring = active;
+    if !active {
+        guard.warm.last_inference = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HOLD_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn hold_started() {
+    #[cfg(test)]
+    HOLD_STARTS.with(|calls| calls.set(calls.get() + 1));
     TICKER.hold_started();
 }
 
@@ -298,6 +337,33 @@ mod tests {
         // Starting a second hold ticks again immediately.
         assert!(state.hold_started(t0 + Duration::from_millis(2_000)));
         assert_eq!(state.step(t0 + Duration::from_millis(2_000)), Step::Tick);
+    }
+
+    #[test]
+    fn release_invalidates_a_due_tick_even_across_a_new_hold() {
+        let now = Instant::now();
+        let mut state = WarmState::new(TICK_INTERVAL);
+        state.hold_started(now);
+        let queued = state.generation;
+        assert_eq!(state.step(now), Step::Tick);
+        state.hold_ended();
+        assert!(!state.may_enqueue(queued, now));
+        state.hold_started(now);
+        assert!(!state.may_enqueue(queued, now));
+        assert!(state.may_enqueue(state.generation, now));
+    }
+
+    #[test]
+    fn periodic_warm_waits_for_real_inference_and_its_cooldown() {
+        let now = Instant::now();
+        let mut state = WarmState::new(TICK_INTERVAL);
+        state.hold_started(now);
+        state.inferring = true;
+        assert!(!state.may_enqueue(state.generation, now));
+        state.inferring = false;
+        state.last_inference = Some(now);
+        assert!(!state.may_enqueue(state.generation, now + Duration::from_millis(99)));
+        assert!(state.may_enqueue(state.generation, now + Duration::from_millis(100)));
     }
 
     #[test]

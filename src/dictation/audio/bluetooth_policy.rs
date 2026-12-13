@@ -236,6 +236,18 @@ impl super::Owner {
             .map_or(Duration::ZERO, |window| window.min(BLUETOOTH_BURST_WINDOW))
     }
 
+    // While draining, the recording still owns the tail but the key is up.
+    pub(super) fn held_hotkey(&self) -> bool {
+        !self.finishing
+            && matches!(
+                self.slot,
+                super::CaptureSlot::Recording {
+                    kind: super::CaptureKind::Hotkey
+                }
+            )
+            && self.capture.is_intentional()
+    }
+
     pub(super) fn finish_capture(
         &mut self,
         at: CaptureInstant,
@@ -245,6 +257,7 @@ impl super::Owner {
         crate::audio::airpods_stereo::note_dictation_activity();
         // fork: stop keep-warm at release so a pass in flight ends during the tail.
         crate::cohere_metal::warm::hold_ended();
+        self.finishing = true;
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
         let bluetooth = self.teardowns_bluetooth();
@@ -265,6 +278,7 @@ impl super::Owner {
         } else {
             (tail, None)
         };
+        self.finishing = false;
         self.capture.apply_suppression_report();
         let environment = bluetooth
             .then(|| self.capture.take_recording_environment())
@@ -285,6 +299,11 @@ impl super::Owner {
             self.teardown_bluetooth_environment(environment, announced);
         }
         if let Finish::Transcribe(clip) = &mut finish {
+            if deferred.is_some()
+                && let Some(chunks) = &mut clip.pause_chunks
+            {
+                chunks.discard_draft();
+            }
             clip.set_source(self.clip_source());
             if clip.is_digital_silence() {
                 self.reopen_silent_stream();

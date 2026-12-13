@@ -146,6 +146,8 @@ pub struct LabsSettings {
     pub dictation_mic: bool,
     /// fork: long dictations skip pause chunks (Labs › Transcribe in one go).
     pub whole_dictation: bool,
+    /// Draft short hotkey dictations during pauses on Cohere Metal.
+    pub cohere_pause_draft: bool,
     /// When the saved microphone opens but delivers only silence, such as a
     /// wireless receiver whose transmitter is off, that dictation records
     /// from `backup_microphone_device` instead (macOS; Labs › Backup
@@ -665,6 +667,7 @@ impl Default for LabsSettings {
             keep_bluetooth_mic_warm: false,
             dictation_mic: false,
             whole_dictation: false,
+            cohere_pause_draft: false,
             backup_microphone: false,
             backup_microphone_device: None,
             airpods_direct_capture: false,

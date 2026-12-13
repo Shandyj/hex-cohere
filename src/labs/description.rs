@@ -333,6 +333,9 @@ impl Feature {
             Self::WholeDictation => {
                 "Transcribe a long dictation as one whole clip after release instead of decoding pause-separated chunks while recording: can be more accurate, pastes later"
             }
+            Self::CoherePauseDraft => {
+                "Draft short Cohere Metal hotkey dictations during pauses when Transcribe in one go is off (macOS)"
+            }
             Self::AirPodsDirectCapture => {
                 "Capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP on Linux, keeping stereo A2DP playback active, preserving pre-press speech from AirPods hardware memory, and restoring stem media controls after release; off, zero background sockets or threads run (Linux)"
             }

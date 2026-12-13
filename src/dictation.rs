@@ -9,6 +9,8 @@ pub(crate) mod caret_prompt;
 pub(crate) mod caret_text;
 pub(crate) mod cleanup;
 pub(crate) mod clipboard_phrase;
+#[cfg(all(test, target_os = "macos"))]
+mod cohere_bench;
 #[cfg(target_os = "macos")]
 pub(crate) mod config;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
@@ -437,6 +439,13 @@ impl DictationClip {
             return true;
         }
         let released = self.samples.len().saturating_sub(self.tail_samples);
+        if self
+            .pause_chunks
+            .as_ref()
+            .is_some_and(|chunks| chunks.confirmed_speech(released))
+        {
+            return false;
+        }
         let started = std::time::Instant::now();
         match crate::transcription::speech_detector::contains_speech(&self.samples[..released]) {
             Some(false) => {
@@ -943,6 +952,9 @@ impl Recording {
                 stream.feed(fresh);
             }
         } else if let Some(chunks) = &mut self.pause_chunks {
+            if self.max_chunk_gap > CHUNK_GAP_TOLERANCE {
+                chunks.discard_draft();
+            }
             chunks.observe(&recorded[..available]);
         }
     }
@@ -1382,6 +1394,13 @@ impl DictationCapture {
         }
         if recording.stream.is_none() {
             recording.pause_chunks = engine.begin_pause_chunks().map(Box::new);
+            if let Some(chunks) = &mut recording.pause_chunks {
+                // On macOS only the intentional hotkey path opens a stream.
+                chunks.enable_drafts(
+                    crate::labs::cohere_pause_draft(),
+                    crate::labs::whole_dictation(),
+                );
+            }
         }
         recording.show_live_text = recording.stream.is_some()
             && (crate::labs::live_text() || crate::dictation::live_text::board_demanded());
@@ -1456,6 +1475,9 @@ impl DictationCapture {
             + ended_at.duration_since(recording.started_at)
             + tail.min(release_tail::MIN_RELEASE_TAIL);
         recording.feed_limit = Some(samples_for(through, PARAKEET_SAMPLE_RATE));
+        if let Some(chunks) = &mut recording.pause_chunks {
+            chunks.stop_drafting();
+        }
     }
 
     /// Finishes at the exact `ended_at` event, keeping audio through
@@ -1470,6 +1492,12 @@ impl DictationCapture {
         };
 
         let stream = recording.stream.take();
+        if recording.feed_limit.is_none()
+            && let Some(chunks) = &mut recording.pause_chunks
+        {
+            // Lost microphone, no normal hotkey release.
+            chunks.discard_draft();
+        }
         let pause_chunks = recording.pause_chunks.take();
         let kept_tail = recording
             .recorded_through

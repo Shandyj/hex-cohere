@@ -883,6 +883,15 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     // fork: every OS's dictation can skip pause chunks.
     rows.push(row(Feature::WholeDictation, Some(&TIMER)));
+    // This experiment only affects the Swift model. Keep its switch
+    // reachable after switching away so an opt-in can still be undone.
+    if caps.os == super::platform::Os::Macos
+        && (settings.transcription.model
+            == crate::transcription::models::TranscriptionModelId::CohereTranscribe2NanoMetal
+            || settings.labs.cohere_pause_draft)
+    {
+        rows.push(row(Feature::CoherePauseDraft, Some(&TIMER)));
+    }
     rows.push(row(Feature::UnloadIdle, Some(&TIMER)));
     rows.push(row(Feature::SpokenFormatting, None));
     rows.push(row(Feature::SpokenSymbols, None));
@@ -1403,6 +1412,23 @@ fn keep_microphone_open_for(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 mod tests {
     use super::*;
     use crate::transcription::models::{CustomModelId, TranscriptionModelId};
+
+    #[test]
+    fn pause_draft_lab_follows_metal_and_stays_reachable_when_enabled() {
+        let mut ui = super::super::scenes::mac_fixture();
+        let visible = |ui: &Ui| {
+            shown(ui)
+                .iter()
+                .any(|r| r.lab == Lab::Feature(Feature::CoherePauseDraft))
+        };
+        assert!(!visible(&ui));
+        ui.settings.transcription.model = TranscriptionModelId::CohereTranscribe2NanoMetal;
+        assert!(visible(&ui));
+        assert!(!ui.settings.labs.cohere_pause_draft);
+        ui.settings.labs.cohere_pause_draft = true;
+        ui.settings.transcription.model = TranscriptionModelId::CohereTranscribe2Nano;
+        assert!(visible(&ui));
+    }
 
     fn custom_model() -> TranscriptionModelId {
         TranscriptionModelId::Custom(

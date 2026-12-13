@@ -117,6 +117,7 @@ impl Feature {
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
             Self::DictationMic => "Pick the microphone from the CLI",
             Self::WholeDictation => "Transcribe in one go",
+            Self::CoherePauseDraft => "Draft during pauses",
             Self::BackupMicrophone => "Backup microphone",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
             Self::AirpodsStereo => "Keep AirPods in stereo",
@@ -455,6 +456,9 @@ impl Feature {
             }
             Self::WholeDictation => {
                 "Long dictations are transcribed in one go when you stop, not piece by piece at each pause. It can be more accurate, and the text arrives a little later."
+            }
+            Self::CoherePauseDraft => {
+                "Cohere Metal starts transcribing short dictations during a pause. If you keep talking, Hex discards the draft."
             }
             Self::BackupMicrophone => {
                 "When your microphone is connected but silent, like a wireless receiver whose transmitter is off, the backup records that dictation. The next one tries your microphone again."

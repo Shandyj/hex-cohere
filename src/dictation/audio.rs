@@ -239,6 +239,7 @@ struct Owner {
     /// back the microphone's first audio on macOS (#3127). A Bluetooth
     /// input waits for audio above its profile-switch silence (#3521).
     first_audio: FirstAudio,
+    finishing: bool,
     /// When the timeline last had a gap or the stream last failed.
     discontinuity_at: Option<Instant>,
     /// Labs › Stop phrase: this capture's detector, fresh for every capture
@@ -709,6 +710,7 @@ impl Owner {
             last_captured_through: None,
             engine,
             stream_opened_at,
+            finishing: false,
             first_audio: FirstAudio::default(),
             discontinuity_at: None,
             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
@@ -1172,16 +1174,7 @@ impl Owner {
                         self.pending_input.oldest(),
                     );
                 }
-                // Short taps and shortcut chords never send audio; the
-                // stream starts with the backlog once the hold counts. Only
-                // hotkey captures stream; programmatic ones need no speed-up.
-                if matches!(
-                    self.slot,
-                    CaptureSlot::Recording {
-                        kind: CaptureKind::Hotkey
-                    }
-                ) && self.capture.is_intentional()
-                {
+                if self.held_hotkey() {
                     crate::cohere_metal::warm::hold_started();
                     if !crate::dictation::screen_vocabulary::awaiting_read()
                         && let Some(engine) = &self.engine
@@ -2171,6 +2164,22 @@ pub(crate) mod tests {
             reply,
         }));
         released
+    }
+
+    #[test]
+    fn release_drain_never_restarts_the_warm_hold() {
+        use crate::cohere_metal::warm::HOLD_STARTS;
+        let (mut owner, _audio, feed) = owner_for_test(true);
+        let release = intentional_capture(&mut owner, capture_time()) + Duration::from_millis(10);
+        feed.send((vec![0.25; 480], release)).unwrap();
+        feed.send((vec![0.25; 1920], release + Duration::from_millis(40)))
+            .unwrap();
+        HOLD_STARTS.set(0);
+        let Finish::Transcribe(clip) = finish_after(&mut owner, release, POST_RELEASE_TAIL) else {
+            panic!("expected a complete clip");
+        };
+        assert!(clip.tail_samples >= 640);
+        assert_eq!(HOLD_STARTS.get(), 0);
     }
 
     fn finish_after(owner: &mut Owner, at: CaptureInstant, tail: Duration) -> Finish {

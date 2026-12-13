@@ -122,6 +122,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
         Feature::DictationMic => "lab-dictation-mic",
         Feature::WholeDictation => "lab-whole-dictation",
+        Feature::CoherePauseDraft => "lab-cohere-pause-draft",
         Feature::BackupMicrophone => "lab-backup-microphone",
         Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
         Feature::AirpodsStereo => "lab-airpods-stereo",

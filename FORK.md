@@ -27,6 +27,11 @@ in **Hex-Cohere-Metal.app**. It uses an independent update feed.
 - The engine stays warm during speech. Labs → Dictation → Transcribe in one
   go disables pause-based chunks across models. Long audio still respects the
   35-second limit per Cohere chunk.
+- With Cohere Metal selected, Labs → Draft during pauses is an opt-in
+  experiment for hotkey dictations up to 10 seconds. After a quiet pause
+  Hex can prepare a draft on the same worker. It checks the release tail
+  before reuse and falls back if speech resumes. Transcribe in one go
+  disables drafts. The CLI key is `labs.cohere_pause_draft`.
 
 ## English dictation
 

@@ -3,7 +3,7 @@
 //!
 //! When a capture has no live stream (for example Unified English with Live
 //! Text off, or a non-streaming GGUF model), short dictations (<5 s) send
-//! nothing until release and take the single-clip offline path untouched. Once
+//! nothing until release unless Cohere Metal pause drafts are enabled. Once
 //! the speaker talks past the dictation minimum and pauses cleanly, each
 //! sealed chunk runs through the exact same offline whole-clip decoder on the
 //! single [`TranscriptionEngine`] thread while capture continues. Release then
@@ -14,6 +14,8 @@
 //! read found by then ([`crate::dictation::screen_vocabulary::live`]). Release
 //! keeps the chunks only when every one heard exactly the capture's final
 //! terms; a read that landed after a chunk sealed decodes the whole clip.
+
+mod draft;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -43,8 +45,7 @@ const CHUNK_TAIL_SAMPLES: usize = 1_280;
 
 /// One capture's background pause-chunk pre-encoder.
 ///
-/// Short dictations that never cross a pause cut submit zero commands and fall
-/// straight through to the untouched single-clip offline path. Dropping before
+/// Drafts are optional and independent of sealed chunks. Dropping before
 /// finish (cancel, short tap, near-silent discard, or model/vocabulary
 /// mismatch) aborts any in-flight chunk and discards cached results.
 pub struct PauseChunks {
@@ -56,6 +57,8 @@ pub struct PauseChunks {
     /// they differed from one chunk to the next.
     heard: Option<Vec<String>>,
     mixed_terms: bool,
+    confirmed: Arc<AtomicUsize>,
+    scout: Option<draft::Scout>,
     cancel: CancelToken,
     in_flight: Arc<AtomicUsize>,
     requests: Arc<AtomicU64>,
@@ -80,6 +83,8 @@ impl PauseChunks {
             screen_terms: crate::dictation::screen_vocabulary::live,
             heard: None,
             mixed_terms: false,
+            confirmed: Arc::new(AtomicUsize::new(usize::MAX)),
+            scout: None,
             cancel: CancelToken::new(),
             in_flight: Arc::new(AtomicUsize::new(0)),
             requests,
@@ -117,6 +122,8 @@ impl PauseChunks {
             self.requests.fetch_add(1, Ordering::AcqRel);
             let command = Command::PreEncodeChunk(PreEncodeChunk {
                 session: self.id,
+                confirmed: self.confirmed.clone(),
+                draft: None,
                 selection: self.selection.clone(),
                 cancel: self.cancel.clone(),
                 in_flight: self.in_flight.clone(),
@@ -134,6 +141,7 @@ impl PauseChunks {
                 self.in_flight.fetch_sub(1, Ordering::AcqRel);
             }
         }
+        self.observe_draft(recorded);
     }
 
     /// Whether the chunks were encoded against `selection`. A capture whose
@@ -154,7 +162,7 @@ impl PauseChunks {
         screen_terms: &[String],
         uses_terms: bool,
     ) -> bool {
-        if !self.matches_selection(selection) {
+        if !self.matches_selection(selection) || !self.draft_matches(screen_terms) {
             return false;
         }
         let heard_these = self.submitted == 0
@@ -182,7 +190,11 @@ impl PauseChunks {
     /// the finish takes the ordinary single-clip path.
     pub(super) fn into_finish(mut self) -> Option<PauseChunkFinish> {
         self.finished = true;
-        (self.submitted > 0).then(|| PauseChunkFinish {
+        if self.submitted == 0 {
+            return self.finish_draft();
+        }
+        Some(PauseChunkFinish {
+            draft: None,
             session: self.id,
             sealed_end: self.sealed_end,
             model: self.selection.model,
@@ -217,6 +229,8 @@ impl Drop for PauseChunks {
 
 /// One sealed pause-separated chunk queued for offline decoding on the engine.
 pub(crate) struct PreEncodeChunk {
+    confirmed: Arc<AtomicUsize>,
+    draft: Option<Arc<std::sync::OnceLock<Heard>>>,
     pub(super) session: u64,
     pub(super) selection: TranscriptionSelection,
     pub(super) cancel: CancelToken,
@@ -229,6 +243,7 @@ pub(crate) struct PreEncodeChunk {
 /// Finish-time descriptor verifying that the engine's cached chunks cover
 /// `0..sealed_end` of the final clip contiguously.
 pub(crate) struct PauseChunkFinish {
+    draft: Option<Box<draft::Draft>>,
     pub(super) session: u64,
     pub(super) sealed_end: usize,
     model: crate::transcription::models::TranscriptionModelId,
@@ -287,6 +302,22 @@ pub(super) fn handle_chunk(
     if chunk.cancel.is_cancelled() {
         return;
     }
+    if let Some(output) = chunk.draft {
+        if crate::transcription::speech_detector::contains_speech(&chunk.samples) == Some(true)
+            && !chunk.cancel.is_cancelled()
+        {
+            chunk
+                .confirmed
+                .store(chunk.samples.len(), Ordering::Release);
+            if let Ok(heard) = run_chunk(&chunk.selection, chunk.samples, &chunk.cancel)
+                && !chunk.cancel.is_cancelled()
+                && !heard.text.trim().is_empty()
+            {
+                let _ = output.set(heard);
+            }
+        }
+        return;
+    }
     let entry = match cache {
         Some(existing) if existing.session == chunk.session => existing,
         slot => slot.insert(ChunkCache {
@@ -303,7 +334,13 @@ pub(super) fn handle_chunk(
         return;
     }
     let chunk_len = chunk.samples.len();
-    let unheard = detector_heard_nothing(&chunk.samples);
+    let verdict = crate::transcription::speech_detector::contains_speech(&chunk.samples);
+    if verdict == Some(true) {
+        chunk
+            .confirmed
+            .fetch_min(entry.covered_samples + chunk_len, Ordering::Release);
+    }
+    let unheard = verdict == Some(false);
     if !worth_decoding(unheard, &chunk.samples) {
         entry.covered_samples += chunk_len;
         return;
@@ -533,6 +570,10 @@ impl Worker {
         }
         let started = Instant::now();
         self.start(&job);
+        if let Some(draft) = finish.draft {
+            self.finish_speculation(*draft, clip, offline, started, job);
+            return;
+        }
         // Active terms keep their own capital at a chunk start ("Alice",
         // "Monday"); the saved list and the capture's screen terms both apply.
         let mut terms = finish.screen_terms.clone();
@@ -559,9 +600,12 @@ impl Worker {
             )
         };
         let sealed_tail = &clip[finish.sealed_end..];
-        let tail_skipped = sealed_tail.is_empty()
-            || !worth_decoding(detector_heard_nothing(sealed_tail), sealed_tail);
+        let sealed_unheard = !sealed_tail.is_empty() && detector_heard_nothing(sealed_tail);
+        let tail_skipped = sealed_tail.is_empty() || !worth_decoding(sealed_unheard, sealed_tail);
         let windows = super::pause_seams::seam_windows(&prefix.texts, !tail_skipped);
+        // Keep the base call intact. Stable and dev each replace it with
+        // a different signature when the fork is merged onto that channel.
+        #[rustfmt::skip]
         let (prefix, tail_start) = if windows.is_empty() {
             (prefix.texts, finish.sealed_end)
         } else {
@@ -597,9 +641,7 @@ impl Worker {
                 }
             }
         };
-        let tail = clip[tail_start..].to_vec();
-        let tail_ms = tail.len() / 16;
-        let unheard = !tail.is_empty() && detector_heard_nothing(&tail);
+        let tail_ms = (clip.len() - tail_start) / 16;
         if tail_skipped {
             let text = join_transcripts(prefix, "", &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
@@ -627,6 +669,12 @@ impl Worker {
             };
             job.finish(Err(reason));
             return;
+        };
+        let tail = clip[tail_start..].to_vec();
+        let unheard = if tail_start == finish.sealed_end {
+            sealed_unheard
+        } else {
+            !tail.is_empty() && detector_heard_nothing(&tail)
         };
         let tail = trim_leading_silence(tail);
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
