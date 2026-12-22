@@ -1,10 +1,10 @@
 //! Keep-warm ticker while the dictation hotkey is held, and one-shot re-warm
 //! after the Mac wakes from sleep.
 //!
-//! Metal shader pipelines and GPU clocks cool down after ~20 s of idle time,
-//! adding ~35–45 ms to the first dictation. Ticking `keep_warm_async()` every
-//! 200 ms while the person speaks keeps the GPU warm without blocking capture,
-//! and a single pass on wake warms it back up after sleep.
+//! Metal pipelines, clocks and mapped weights can go cold after a period
+//! of inactivity. The bridge primes both models at load. During a hold it
+//! uses a lightweight weight read for the full model and the existing silent
+//! pass for Nano. The capture thread never waits on the GPU.
 
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Once};
 use std::thread::{self, JoinHandle};
@@ -498,8 +498,13 @@ mod tests {
         let canceled = AtomicBool::new(false);
         let downloaded = AtomicU64::new(0);
         let stage = AtomicU8::new(0);
-        let installed = crate::cohere_metal::bundle::install(&canceled, &downloaded, &stage)
-            .expect("install cohere-metal bundle into temp app support dir");
+        let installed = crate::cohere_metal::bundle::install(
+            crate::transcription::models::TranscriptionModelId::CohereTranscribe2NanoMetal,
+            &canceled,
+            &downloaded,
+            &stage,
+        )
+        .expect("install cohere-metal bundle into temp app support dir");
         eprintln!("installed bundle at {}", installed.display());
 
         let selection = crate::transcription::models::TranscriptionSelection {

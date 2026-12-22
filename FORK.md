@@ -15,15 +15,28 @@ in **Hex-Cohere-Metal.app**. It uses an independent update feed.
 - Moving from Hex Test? Quit it first and install the new app manually once.
   Both use `anomaly.hex.test` and the same Hex Test settings, history and
   models. Run only one at a time. The official **Hex.app** stays separate.
-- Choose **Cohere Transcribe 2 Nano (cohere-metal, 8-bit)** on macOS 26 or
-  later with an Apple M3 or newer. Hex downloads the [pinned Nano export](https://huggingface.co/Xylene33/cohere-transcribe-2.0-nano-metal-q8q4/tree/606b4964f50c1a5682b8f0e3280401228a08e19d)
-  on demand (about 486 MB). This community export of [Cohere's Apache 2.0 model](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
-  uses a q8 encoder and q4 decoder. The [installer](src/cohere_metal/bundle.rs)
-  checks all four sizes and SHA-256 hashes. The existing local export at
-  `~/.cache/cohere-metal/nano-q8q4` still works and takes priority.
-- Unsupported machines hide Metal and fall back to GGUF Nano for a saved
-  Metal selection. No model conversion, Python or compiler is needed to
-  install a release. Hex-Cohere-Metal does not install a CLI symlink.
+- On macOS 26 or later with an Apple M3 or newer, the English picker
+  shows **Cohere Transcribe 2**, **Cohere 2 Nano** (the default for new
+  English selections) and **Parakeet Unified English**, in that order.
+  The two Swift models start their descriptions with **cohere-metal**.
+  Changing channels preserves your existing model choice.
+- Select the [full 2.15B export](https://huggingface.co/jshandy/cohere-transcribe-2.0-metal-q8q4-head-q8/tree/217405df0ec51b953ad432b275ed40a5d78ddd6e)
+  for a larger model (2.16 GB) or the [Nano export](https://huggingface.co/Xylene33/cohere-transcribe-2.0-nano-metal-q8q4/tree/606b4964f50c1a5682b8f0e3280401228a08e19d)
+  for a smaller download (486 MB). Both have a q8 encoder. The full
+  model keeps its output head at q8 and packs recurrent projections at
+  q4. Nano uses a q4 decoder. Parakeet streams while you speak.
+- The picker omits a word error comparison when only a single model
+  in the Metal group has a figure. The upstream estimate for Unified
+  has no recorded dataset or test conditions. Results on one speaker
+  do not establish accuracy for other speakers.
+- The [installer](src/cohere_metal/bundle.rs) downloads pinned model
+  files from Hugging Face on demand. Interrupted downloads resume and
+  each size and SHA-256 digest is checked before installation. No account,
+  Python, conversion or compiler is needed. Existing local exports under
+  `~/.cache/cohere-metal/` take priority, including `full-q8q4-head-q8`,
+  `full-q8` and `nano-q8q4`. Stable and Dev share installed models.
+- Unsupported machines hide Metal and use the corresponding GGUF size
+  for a saved Metal selection. Hex-Cohere-Metal skips CLI symlink installation.
 - The engine stays warm during speech. Labs → Dictation → Transcribe in one
   go disables pause-based chunks across models. Long audio still respects the
   35-second limit per Cohere chunk.
@@ -81,14 +94,13 @@ See [the original Hex documentation](docs/README.md) for general features.
 ## Release channels
 
 **Stable** is the [default download](https://github.com/Shandyj/hex-cohere/releases/latest).
-It follows the latest published Hex desktop release and a reviewed Swift
-commit pinned in the workflow. Build 6 receives this channel through the
-existing signed update URL. For Hex v3.8.1 only, the workflow backports
-[language reporting](https://github.com/anomalyco/hex/commit/83deabf8bb9fe4040ba4042cd6285dcc22059d54)
-for English cleanup and UK formatting. Stable keeps that tag’s GGUF dependency
-and hides developer-only labs.
+It follows the latest published Hex desktop release and hides developer-only
+labs. The 3.9.1 build backports the upstream [idle worker fix](https://github.com/anomalyco/hex/commit/d799f93842a081bb4bfdd41639565fd46511c81d)
+and [speech recovery over steady noise](https://github.com/anomalyco/hex/commit/38b50f12f08f5245d22a863f802443af088918dd).
 
-**Dev** prereleases track Hex dev and cohere-metal main. Both channels use
+**Dev** prereleases follow Hex dev. Both channels pin the same reviewed
+Swift engine so the bridge and bundled Metal kernels stay compatible.
+The upstream watcher tracks new Swift changes separately. Both channels use
 the same app and data. Choose **General → Update channel**, confirm
 **Switch to Stable** or **Switch to Dev** and use **Restart to update**.
 A switch can install an earlier build. Allow the app to finish a recording
@@ -100,7 +112,7 @@ checks hourly at minute 23 for Dev and 53 for Stable. **Run workflow** on
 `cohere-dev` accepts either channel. Both use
 `cohere-<channel>-<hex SHA>-<swift SHA>-<fork SHA>` with 12-digit prefixes.
 Existing releases skip compilation. Each job applies changes relative to
-the fork base `3acd4fb37613` to the selected Hex revision and restores the
+the fork base `d36b0d6f464b` to the selected Hex revision and restores the
 fork’s trusted workflows. Update that base when rebasing the integration.
 Successful source snapshots go to `cohere-stable` or `cohere-tested` (Dev).
 A conflict, failed build or failed updater test blocks publication.

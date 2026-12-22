@@ -164,6 +164,22 @@ impl PauseSegmenter {
         self.thresholds.minimum_piece = minimum;
     }
 
+    /// An early dictation cut saves work, but must not restart the wait for
+    /// the first model window. Keep the noise floor and resume the normal
+    /// long-pause rule at that boundary. Later windows start at their cut.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn preserve_dictation_window(&mut self, window: Duration) {
+        let mut thresholds = Self::for_dictation().thresholds;
+        let elapsed = Duration::from_millis((self.piece_start / (SAMPLE_RATE / 1_000)) as u64);
+        thresholds.minimum_piece = if self.position < samples(window) {
+            window.saturating_sub(elapsed).max(thresholds.minimum_piece)
+        } else {
+            window
+        };
+        thresholds.long_piece = thresholds.long_piece.saturating_sub(elapsed);
+        self.thresholds = thresholds;
+    }
+
     /// A segmenter tuned for meeting tracks: raises the ≥8 s pause threshold
     /// to 480 ms so short mid-clause breaths wait for a sentence pause or the
     /// chunker's soft-valley ceiling.

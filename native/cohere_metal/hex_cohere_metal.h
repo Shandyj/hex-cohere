@@ -29,9 +29,9 @@
 // Cheap after the first call (the answer is cached for the process).
 int32_t hex_cohere_metal_supported(char **reason);
 
-// Loads the model folder (weights.bin, index.json, vocab.json,
-// alignment.json) with the 4-bit decoder (DecoderPrecision.int4, the Nano
-// "8-bit" bundle's configuration), then queues one best-effort keepWarm pass.
+// Loads weights.bin, index.json, vocab.json and optional alignment data.
+// The packed decoder can use both q4 and q8 projections. A best-effort
+// clean-mode decode primes the pipelines once.
 // Transcription and release wait for that pass on the same serial queue.
 // Returns an opaque engine handle, or NULL with *error set. Also becomes the
 // "current" engine used by hex_cohere_metal_keep_warm_async.
@@ -45,7 +45,15 @@ void *hex_cohere_metal_load(const char *folder_utf8, char **error);
 char *hex_cohere_metal_transcribe(void *engine, const float *samples, size_t count,
                                   const char *language, char **error);
 
-// Queues one keepWarm pass on the CURRENT engine and returns immediately.
+// Same clean decode, with an optional cancellation check for a disposable
+// draft. The callback must be thread-safe. Both token and callback are
+// borrowed only until return. Cancelled jobs return NULL and set *error.
+char *hex_cohere_metal_transcribe_cancellable(
+    void *engine, const float *samples, size_t count, const char *language,
+    const void *token, int32_t (*cancelled)(const void *), char **error);
+
+// Queues maintenance on the current engine and returns immediately.
+// The full model reads a weight asynchronously. Nano decodes silence.
 // At most one pass is queued or running at a time: returns 1 when it queued
 // one, 0 when it skipped (no engine loaded, or a pass is already in flight).
 // Errors inside the pass are swallowed (logged to stderr once).

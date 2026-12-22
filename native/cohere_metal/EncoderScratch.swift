@@ -4,6 +4,35 @@ extension Engine {
     private static let stripeRows = 192
     private static let channelBytes = 256 * MemoryLayout<Float16>.stride
 
+    // Only the full model's disposable drafts use this path. Keep one
+    // batch in flight so a failed release check returns the shared scratch
+    // to the real request after at most that batch. Carry the same residual
+    // across batches without changing a layer's arithmetic or audio context.
+    private func encodeDraft(samples: Int, T: Int, T1: Int, T2: Int, T3: Int,
+                             cancelled: () -> Bool) throws -> Double {
+        let batch = 6
+        var seconds = 0.0
+        for start in stride(from: 0, to: encRefs.layers.count, by: batch) {
+            if cancelled() { throw CancellationError() }
+            guard let cb = gpu.queue.makeCommandBuffer() else {
+                throw EngineError.badModel("could not allocate draft command buffer")
+            }
+            let pass = Pass(cb)
+            if start == 0 {
+                encodeMel(pass, samples: samples, T: T, audio: audioBuf, mel: melBuf, stats: melStats)
+            }
+            let end = min(start + batch, encRefs.layers.count)
+            encodeEncoder(pass, T: T, T1: T1, T2: T2, T3: T3, layers: start..<end)
+            pass.end()
+            cb.commit()
+            cb.waitUntilCompleted()
+            if let error = cb.error { throw error }
+            seconds += cb.gpuEndTime - cb.gpuStartTime
+        }
+        if cancelled() { throw CancellationError() }
+        return seconds
+    }
+
     // Partial storage is Float[planes, sk, M, N]. resolveEncoder selects an
     // operation at a representative M, then GemmMat.pick uses it up to the
     // *end* of that bucket. Include both weight types for mixed encoders.

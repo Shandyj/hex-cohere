@@ -41,6 +41,8 @@ private final class CohereBridgeState {
     private weak var currentEngine: Engine?
     private var keepWarmInFlight = false
     private var loggedKeepWarmError = false
+    // Only the serial cohereQueue accesses the outstanding GPU command.
+    private var weightTouch: MTLCommandBuffer?
 
     func registerAndWarm(_ engine: Engine) {
         lock.withLock {
@@ -55,19 +57,22 @@ private final class CohereBridgeState {
                 currentEngine = nil
             }
         }
+        // Drain the last mapping reference before a different model can load.
+        weightTouch?.waitUntilCompleted()
+        weightTouch = nil
     }
 
     func tryKeepWarm() -> Bool {
         lock.withLock {
             guard let engine = currentEngine, !keepWarmInFlight else { return false }
-            enqueueWarm(engine)
+            enqueueWarm(engine, maintenance: true)
             return true
         }
     }
 
     // Called with lock held. Publish the initial pass before load returns,
     // so a hotkey tick coalesces with it and transcribe/release follow it.
-    private func enqueueWarm(_ engine: Engine) {
+    private func enqueueWarm(_ engine: Engine, maintenance: Bool = false) {
         keepWarmInFlight = true
         cohereQueue.async { [weak engine] in
             guard let engine else { return }
@@ -79,7 +84,7 @@ private final class CohereBridgeState {
             }
             autoreleasepool {
                 do {
-                    try engine.keepWarm()
+                    try self.warm(engine, maintenance: maintenance)
                 } catch {
                     // GPU warm-up is best effort. Real inference reports its
                     // own errors to the caller through the usual C interface.
@@ -90,6 +95,21 @@ private final class CohereBridgeState {
                 }
             }
         }
+    }
+
+    private func warm(_ engine: Engine, maintenance: Bool) throws {
+        // Prime all pipelines once at load. A periodic full-model decode
+        // would occupy this queue for tens of ms if key-up arrived mid-pass.
+        guard maintenance, engine.cfg.encoder.dim == 1280 else {
+            try engine.keepWarm()
+            return
+        }
+        if let command = weightTouch, command.status != .completed && command.status != .error {
+            return
+        }
+        // A four-byte blit keeps the mapping active. It uses no inference
+        // scratch and never waits on this queue for the GPU to finish.
+        weightTouch = prefetchWeights(engine.model.buffer, on: engine.gpu.queue)
     }
 }
 
@@ -187,6 +207,21 @@ public func hexCohereMetalTranscribe(
     _ language: UnsafePointer<CChar>?,
     _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> UnsafeMutablePointer<CChar>? {
+    hexCohereMetalTranscribeCancellable(engineHandle, samples, count, language, nil, nil, errorOutput)
+}
+
+// The C entry point above stays available to the standalone tools. Rust can
+// also lend a draft's cancellation token for the duration of this call.
+@_cdecl("hex_cohere_metal_transcribe_cancellable")
+public func hexCohereMetalTranscribeCancellable(
+    _ engineHandle: UnsafeMutableRawPointer?,
+    _ samples: UnsafePointer<Float>?,
+    _ count: UInt,
+    _ language: UnsafePointer<CChar>?,
+    _ token: UnsafeRawPointer?,
+    _ cancelled: (@convention(c) (UnsafeRawPointer) -> Int32)?,
+    _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
     errorOutput?.pointee = nil
     guard let engineHandle else {
         writeError(BridgeError("Cohere Metal engine handle is NULL"), to: errorOutput)
@@ -218,6 +253,12 @@ public func hexCohereMetalTranscribe(
     return cohereQueue.sync {
         autoreleasepool {
             let engine = Unmanaged<Engine>.fromOpaque(engineHandle).takeUnretainedValue()
+            // The serial queue owns the callback. No command buffer or
+            // completion handler retains the borrowed pointer past sync.
+            if let token, let cancelled {
+                engine.draftCancelled = { cancelled(token) != 0 }
+            }
+            defer { engine.draftCancelled = nil }
             do {
                 let (text, _) = try engine.transcribe(audio, mode: .clean, language: lang)
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

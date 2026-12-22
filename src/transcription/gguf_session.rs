@@ -14,6 +14,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use crate::transcription::models::{
     AUTO_LANGUAGE, ModelDefinition, ModelRuntime, TranscriptionSelection,
 };
+use crate::transcription::noisy_speech::Hearing;
 use crate::transcription::stream_tuning::{StreamCache, StreamMenus, StreamTuning};
 use crate::transcription::transcript::{Heard, TimestampLevel};
 
@@ -49,6 +50,17 @@ pub(crate) fn job_cancel() -> Option<transcribe_cpp::CancelToken> {
     JOB_CANCEL.with(|slot| slot.borrow().clone())
 }
 
+/// Start warm-ups, dictation and streams with the same transcript style.
+/// Both Transcribe 2 sizes and custom GGUFs advertise the same architecture.
+/// The native default for this family keeps fillers and false starts.
+pub(crate) fn run_options(architecture: &str) -> transcribe_cpp::RunOptions {
+    let mut options = transcribe_cpp::RunOptions::default();
+    if architecture == "cohere_v2" {
+        options.transcript_style = transcribe_cpp::TranscriptStyle::Clean;
+    }
+    options
+}
+
 pub(crate) fn validate_gguf_artifact(
     path: &Path,
     definition: &ModelDefinition,
@@ -73,10 +85,12 @@ pub(crate) fn validate_gguf_artifact(
     }
     // Auto gates a hint, so it needs detection only from a model that takes
     // one: a no-hint head (Parakeet v3, Granite) hears the language itself,
-    // whatever its file's lang_detect metadata says.
+    // whatever its file's lang_detect metadata says, and a GigaAM language
+    // table runs its `auto` row when it gets no hint (#4209).
     if selection.language == AUTO_LANGUAGE
         && definition.accepts_language_hint
         && !supports_language_detect
+        && !super::definitions::has_auto_slot(architecture)
     {
         return Err(eyre!(
             "{} does not advertise automatic language detection",
@@ -134,13 +148,8 @@ impl RunKind {
 enum VocabularySlot {
     /// Parakeet's transducer heads, as a run extension (Labs).
     Bias,
-    /// Qwen3-ASR's structured `RunOptions::vocabulary` list (space-joined in
-    /// `transcribe.cpp`), bounded by term count and total characters.
-    Terms {
-        max_terms: usize,
-        max_chars: usize,
-    },
-    /// The context prompt (Whisper), bounded to this many characters.
+    /// The context prompt (Whisper and Qwen3-ASR), bounded to this many
+    /// characters and shared through `RunOptions::prompt`.
     Prompt(usize),
     None,
 }
@@ -156,12 +165,6 @@ impl VocabularySlot {
         {
             return Self::Bias;
         }
-        if architecture == "qwen3_asr" && model.supports(transcribe_cpp::Feature::Vocabulary) {
-            return Self::Terms {
-                max_terms: crate::dictation::vocabulary::MAX_QWEN_TERMS,
-                max_chars: crate::dictation::vocabulary::QWEN_VOCABULARY_CHARS,
-            };
-        }
         if !model.supports(transcribe_cpp::Feature::ContextPrompt) {
             return Self::None;
         }
@@ -169,21 +172,9 @@ impl VocabularySlot {
     }
 }
 
-/// Whether a whole-clip run that would read the term list is skipped because
-/// the audio surely holds no speech: digital silence, or a detector that
-/// heard none. Qwen3-ASR reads its term list back as dictionary echoes on
-/// silence, room tone, clicks, and other transients, so a run over
-/// non-speech only invents vocabulary. A warm-up never takes the list, and
-/// Parakeet's engine bias needs no prompt, so neither is skipped.
-fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples: &[f32]) -> bool {
-    kind.takes_vocabulary()
-        && matches!(vocabulary, VocabularySlot::Terms { .. })
-        && crate::transcription::speech_detector::holds_no_speech(samples)
-}
-
 /// Whether a finished run corrects the listed "sounds like" spellings after
 /// it: only a whole-clip run on a model that read the vocabulary as a prompt
-/// or term list (Whisper, Qwen3-ASR), or on a model with no vocabulary slot
+/// (Whisper, Qwen3-ASR), or on a model with no vocabulary slot
 /// whose spellings are corrected anyway (`spellings_only`: Cohere Transcribe
 /// 2, GigaAM, SenseVoice, or a CTC head with Labs › Misheard as for every
 /// model on). Parakeet's bias
@@ -191,7 +182,7 @@ fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples
 fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_only: bool) -> bool {
     kind.takes_vocabulary()
         && match vocabulary {
-            VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. } => true,
+            VocabularySlot::Prompt(_) => true,
             VocabularySlot::None => spellings_only,
             VocabularySlot::Bias => false,
         }
@@ -200,6 +191,36 @@ fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_onl
 /// A run this recent leaves the weights resident (ggml keeps them so for three
 /// minutes), so a prewarm after it would only repeat work.
 const RECENT_RUN: Duration = Duration::from_secs(60);
+
+/// A discrete GPU can power itself down well inside [`RECENT_RUN`]: NVIDIA's
+/// Runtime D3 suspends a hybrid laptop's GPU after about 8 s idle, and its
+/// next run pays about 2 s to resume (#4045). On one, only a run this recent
+/// skips a prewarm. A recording re-sends its prewarm every
+/// [`PREWARM_RESEND`], so while it records the GPU runs at least every
+/// `DISCRETE_GPU_RECENT_RUN + PREWARM_RESEND` (6 s), however long the
+/// recording, and it is awake at release. A warm prewarm there costs tens of
+/// milliseconds; a live stream already keeps the GPU busy and ignores them.
+const DISCRETE_GPU_RECENT_RUN: Duration = Duration::from_secs(4);
+
+/// How often a counted recording asks the engine to prewarm again. Only a
+/// discrete GPU's short [`recent_run_window`] lets the repeats run; on the
+/// CPU, an integrated GPU, or Metal they are no-ops for a minute.
+pub(crate) const PREWARM_RESEND: Duration = Duration::from_secs(2);
+
+/// Whether a recording that last sent a prewarm at `last_sent` sends another
+/// at `now`: the first at once, then every [`PREWARM_RESEND`].
+pub(crate) fn prewarm_due(last_sent: Option<Instant>, now: Instant) -> bool {
+    last_sent.is_none_or(|sent| now.saturating_duration_since(sent) >= PREWARM_RESEND)
+}
+
+/// How recent a run must be to skip a prewarm, on a discrete GPU or not.
+fn recent_run_window(discrete_gpu: bool) -> Duration {
+    if discrete_gpu {
+        DISCRETE_GPU_RECENT_RUN
+    } else {
+        RECENT_RUN
+    }
+}
 
 pub(crate) struct OfflineGgufSession {
     model: transcribe_cpp::Model,
@@ -328,20 +349,6 @@ impl OfflineGgufSession {
                     None => Cow::Borrowed(options),
                 }
             }
-            VocabularySlot::Terms {
-                max_terms,
-                max_chars,
-            } if !stream && options.vocabulary.is_empty() => {
-                let terms = crate::dictation::vocabulary::transcription_terms(max_terms, max_chars);
-                if terms.is_empty() {
-                    Cow::Borrowed(options)
-                } else {
-                    Cow::Owned(transcribe_cpp::RunOptions {
-                        vocabulary: terms,
-                        ..options.clone()
-                    })
-                }
-            }
             VocabularySlot::Prompt(max_chars) if !stream && options.prompt.is_none() => {
                 match crate::dictation::vocabulary::transcription_prompt(max_chars) {
                     Some(prompt) => Cow::Owned(transcribe_cpp::RunOptions {
@@ -356,10 +363,15 @@ impl OfflineGgufSession {
     }
 
     /// Whether a run, live stream, or warm-up completed within
-    /// [`RECENT_RUN`]. A warm-up that stopped at its output limit counts: it
-    /// decoded on the device.
-    pub(crate) fn ran_recently(&self) -> bool {
-        ran_within(self.last_run, Instant::now(), RECENT_RUN)
+    /// [`recent_run_window`]: [`RECENT_RUN`], or [`DISCRETE_GPU_RECENT_RUN`]
+    /// on a discrete GPU. A warm-up that stopped at its output limit counts:
+    /// it decoded on the device.
+    pub(crate) fn ran_recently(&self, discrete_gpu: bool) -> bool {
+        ran_within(
+            self.last_run,
+            Instant::now(),
+            recent_run_window(discrete_gpu),
+        )
     }
 
     /// Streams only on a GPU (Metal, Vulkan): a CPU stream re-encodes each
@@ -588,18 +600,6 @@ impl OfflineGgufSession {
         options: &transcribe_cpp::RunOptions,
         kind: RunKind,
     ) -> transcribe_cpp::Result<transcribe_cpp::Transcript> {
-        if skips_speechless_terms_run(self.vocabulary, kind, samples) {
-            // Dictation pre-gates its audio, but files, meetings, and the local
-            // API reach the model directly. A term-list model reads its prompt
-            // back on silence, room tone, and clicks (#1568), so the list turns
-            // non-speech into dictionary echoes; nothing reached the model, so
-            // nothing runs and the transcript is empty.
-            tracing::info!(
-                audio_ms = samples.len() / 16,
-                "skipped a whole-clip run with no speech before a vocabulary prompt"
-            );
-            return Ok(transcribe_cpp::Transcript::default());
-        }
         // transcribe-cpp 0.1.x retains input-sized scheduler buffers for the
         // session lifetime. Drop each used session before creating its
         // successor so a long inference cannot pin that high-water mark or
@@ -637,10 +637,6 @@ impl OfflineGgufSession {
                 // options keeps that true by construction.
                 if let Some(prompt) = &options.prompt {
                     drop_prompt_echo(&mut transcript, prompt);
-                } else if matches!(self.vocabulary, VocabularySlot::Terms { .. })
-                    && !options.vocabulary.is_empty()
-                {
-                    drop_vocabulary_echo(&mut transcript, &options.vocabulary);
                 }
                 if let (Some(languages), Some(limit)) = (&self.languages, &limit) {
                     languages.heard(
@@ -730,7 +726,8 @@ impl OfflineGgufSession {
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
                 return Err(eyre!("transcription was cancelled"));
             }
-            if !chunk_may_hold_speech(samples) {
+            let hearing = chunk_hearing(samples);
+            if hearing == Hearing::Silence {
                 tracing::info!(
                     chunk_ms = samples.len() / 16,
                     "skipped a chunk of a long clip with no speech"
@@ -741,7 +738,7 @@ impl OfflineGgufSession {
             crate::dictation::pad_for_parakeet(&mut chunk);
             let transcript = self.run(&chunk, options).wrap_err("transcription failed")?;
             let text = transcript.text.trim();
-            if !text.is_empty() {
+            if !text.is_empty() && hearing.keeps(text) {
                 output.push(text.to_string());
                 languages.push(transcript.language);
             }
@@ -753,6 +750,7 @@ impl OfflineGgufSession {
             language: crate::transcription::transcript::agreed_language(
                 languages.iter().map(Option::as_deref),
             ),
+            ocr_prompt: None,
         })
     }
 
@@ -783,7 +781,8 @@ impl OfflineGgufSession {
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
                 return Err(eyre!("transcription was cancelled"));
             }
-            if !chunk_may_hold_speech(samples) {
+            let hearing = chunk_hearing(samples);
+            if hearing == Hearing::Silence {
                 tracing::info!(
                     chunk_ms = samples.len() / 16,
                     "skipped a chunk of a long clip with no speech"
@@ -794,6 +793,9 @@ impl OfflineGgufSession {
             crate::dictation::pad_for_parakeet(&mut chunk);
             let transcript = self.run(&chunk, options).wrap_err("transcription failed")?;
             let text = transcript.text.trim();
+            if !hearing.keeps(text) {
+                continue;
+            }
             if !text.is_empty() {
                 texts.push(text.to_string());
             }
@@ -1000,6 +1002,18 @@ pub(crate) fn chunk_may_hold_speech(samples: &[f32]) -> bool {
     crate::transcription::speech_detector::contains_speech(samples) != Some(false)
 }
 
+/// How a whole clip or one chunk of a long clip reaches the model:
+/// [`chunk_may_hold_speech`], or, when the detector heard nothing, a second
+/// of speech over steady background noise it missed (#4284). A decode of
+/// the latter that is only a stock phrase is dropped ([`Hearing::keeps`]).
+pub(crate) fn chunk_hearing(samples: &[f32]) -> Hearing {
+    Hearing::of(
+        !chunk_may_hold_speech(samples),
+        samples,
+        crate::transcription::noisy_speech::CLIP,
+    )
+}
+
 /// Whether `error` is a decode stopped at its output limit. A decoder that
 /// runs to its generation cap on silence (Qwen3-ASR 1.7B, #968) still ran the
 /// whole graph on the device, so a warm-up that ends this way leaves the model
@@ -1053,9 +1067,9 @@ fn ran_within(last_run: Option<Instant>, now: Instant, window: Duration) -> bool
     last_run.is_some_and(|last_run| now.saturating_duration_since(last_run) < window)
 }
 
+use crate::transcription::prompt_echo::drop_prompt_echo;
 #[cfg(test)]
 use crate::transcription::prompt_echo::normalize_spoken;
-use crate::transcription::prompt_echo::{drop_prompt_echo, drop_vocabulary_echo};
 
 /// Drops the spaces a model such as Nemotron 3.5 ASR puts between Chinese
 /// or Japanese characters (#3120) from the text and each segment.

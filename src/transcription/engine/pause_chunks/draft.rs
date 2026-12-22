@@ -1,7 +1,6 @@
 //! A disposable whole-clip decode. Never advances the permanent segmenter,
 //! writes the seam cache, or borrows the permanent chunks' cancel token.
 use super::*;
-use crate::transcription::models::TranscriptionModelId;
 use crate::transcription::speech_detector;
 use std::sync::OnceLock;
 
@@ -91,7 +90,7 @@ impl Draft {
             return None;
         }
         #[cfg(target_os = "macos")]
-        if speech_detector::possible_word(tail, false) != Some(false) {
+        if speech_detector::word_evidence(tail) != Some(speech_detector::WordEvidence::Quiet) {
             return None;
         }
         self.output.get().cloned()
@@ -102,16 +101,24 @@ impl PauseChunks {
     #[cfg(target_os = "macos")]
     pub(crate) const DRAFT_WINDOW: std::time::Duration = std::time::Duration::from_secs(35);
 
+    #[cfg(target_os = "macos")]
+    pub(super) const WINDOW_SAMPLES: usize = Self::DRAFT_WINDOW.as_secs() as usize * 16_000;
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn full_metal(&self) -> bool {
+        self.selection.model
+            == crate::transcription::models::TranscriptionModelId::CohereTranscribe2Metal
+    }
+
     /// Called only for an intentional hotkey hold, before feeding its backlog.
     pub(crate) fn enable_drafts(&mut self, enabled: bool, whole: bool) {
-        if enabled
-            && !whole
-            && self.selection.model == TranscriptionModelId::CohereTranscribe2NanoMetal
-        {
+        if enabled && !whole && self.selection.model.is_cohere_metal() {
             #[cfg(target_os = "macos")]
             {
                 self.quick_release = true;
-                self.segmenter.preserve_context(Self::DRAFT_WINDOW);
+                if !self.full_metal() {
+                    self.segmenter.preserve_context(Self::DRAFT_WINDOW);
+                }
             }
             self.scout = Some(Scout::default());
         }
@@ -124,6 +131,12 @@ impl PauseChunks {
     }
 
     pub(crate) fn stop_drafting(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            // The last microphone packet can cross a pause boundary after
+            // key-up. Do not start a second prefix decode behind the draft.
+            self.stop_sealing = self.full_metal();
+        }
         if let Some(scout) = &mut self.scout {
             scout.stopped = true;
         }
@@ -239,11 +252,53 @@ impl PauseChunks {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn verify_release_draft(&mut self) {
-        if let Some(draft) = self.scout.as_mut().and_then(|s| s.draft.as_mut())
+    pub(crate) fn can_defer_release_draft(&self) -> bool {
+        self.full_metal()
+            && self.draft().is_some_and(|d| {
+                matches!(
+                    d.check,
+                    Check::Release {
+                        verified: false,
+                        ..
+                    }
+                )
+            })
+    }
+
+    /// Keep a pending key-up decode until the ordinary tail completes. It
+    /// remains unusable until the final microphone check and exact end match.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn defer_release_draft(&mut self, extra_samples: usize) -> bool {
+        if self.full_metal()
+            && let Some(draft) = self.scout.as_mut().and_then(|s| s.draft.as_mut())
+            && let Check::Release {
+                expected_end,
+                verified: false,
+            } = &mut draft.check
+            && let Some(end) = expected_end.checked_add(extra_samples)
+            && end <= Self::WINDOW_SAMPLES
+        {
+            *expected_end = end;
+            return true;
+        }
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn check_release_draft(&mut self, quiet: bool) {
+        if let Some(scout) = &mut self.scout
+            && let Some(draft) = &mut scout.draft
             && let Check::Release { verified, .. } = &mut draft.check
         {
-            *verified = true;
+            if quiet {
+                *verified = true;
+            } else if self.selection.model
+                == crate::transcription::models::TranscriptionModelId::CohereTranscribe2Metal
+            {
+                // This verdict is final. Drop cancels the draft while capture
+                // is still waiting for the remainder of the release tail.
+                scout.draft = None;
+            }
         }
     }
 
@@ -306,6 +361,7 @@ impl Worker {
                 model: Some(model),
                 text: heard.text.trim().to_owned(),
                 language: heard.language,
+                ocr_prompt: heard.ocr_prompt,
                 source: Source::Chunked,
                 finish_ms: started.elapsed().as_millis() as u64,
             }));

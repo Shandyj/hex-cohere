@@ -206,8 +206,37 @@ fn downloads(entry: &Entry) -> bool {
     entry.state == State::NotDownloaded && entry.def.download_bytes().is_some()
 }
 
+/// Keep the full catalog name for menus and accessibility, where the
+/// description isn't available to distinguish Metal from GGUF.
+pub(super) fn name(def: &ModelDefinition, compact: bool) -> &str {
+    if compact && def.id == TranscriptionModelId::CohereTranscribe2NanoMetal {
+        return "Cohere 2 Nano";
+    }
+    metal_label(def).map_or(&def.name, |(name, _)| name)
+}
+
+fn metal_label(def: &ModelDefinition) -> Option<(&str, &str)> {
+    if !matches!(def.runtime, ModelRuntime::CohereMetal) {
+        return None;
+    }
+    def.name.strip_suffix(')')?.rsplit_once(" (")
+}
+
+pub(super) fn description(def: &ModelDefinition, p: Paint, font: TextStyle) -> El {
+    let copy = blurb(def);
+    let description = if let Some((_, label)) = metal_label(def) {
+        let engine = label.split(',').next().unwrap_or(label);
+        text(format!("{label} · {copy}")).spans(vec![
+            rune::Span::new(0, engine.len()).bold().color(p.text()),
+        ])
+    } else {
+        text(copy)
+    };
+    description.key("blurb").font(font).color(p.muted()).wrap()
+}
+
 /// One plain line on why you'd pick it.
-pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
+fn blurb(def: &ModelDefinition) -> &'static str {
     use TranscriptionModelId as M;
     match def.id {
         M::ParakeetUnifiedEnglish => {
@@ -215,6 +244,7 @@ pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
         }
         M::CohereTranscribe => tr("The 14-language Cohere model before Cohere 2.0. A big download"),
         M::CohereTranscribe2 => tr("Cohere 2.0 in 14 languages, with auto-detect and word timing"),
+        M::CohereTranscribe2Metal => tr("Full 2.15B Cohere 2.0 in 14 languages"),
         M::CohereTranscribe2Nano | M::CohereTranscribe2NanoMetal => {
             tr("Smaller, faster Cohere 2.0 in 14 languages")
         }
@@ -427,7 +457,7 @@ pub(super) fn row_choose_button(p: Paint, entry: &Entry) -> El {
     if !downloads(entry) {
         return Button::new(tr("Use"))
             .variant(ButtonVariant::Neutral)
-            .on_press_tx(move |ui: &mut Ui, _| choose(ui, &def))
+            .on_press(move |ui: &mut Ui| choose(ui, &def))
             .build_small_push(p.k)
             .key("choose-model");
     }
@@ -446,7 +476,7 @@ pub(super) fn row_choose_button(p: Paint, entry: &Entry) -> El {
                 )
                 .child(text(size).key("label").font(tnum(font)).color(ink))
         })
-        .on_press_tx(move |ui: &mut Ui, _| choose(ui, &def))
+        .on_press(move |ui: &mut Ui| choose(ui, &def))
         .build_small_push(p.k)
         .key("choose-model")
         // A ghost's label lines up with the row's other right edges.

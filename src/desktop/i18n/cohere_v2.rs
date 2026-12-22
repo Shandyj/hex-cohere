@@ -6,6 +6,7 @@
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Cohere 2.0 in 14 languages, with auto-detect and word timing", ["Cohere 2.0 w 14 językach, z wykrywaniem języka i czasem słów", "Cohere 2.0，支持 14 种语言，含自动检测与词级时间戳", "14 言語対応の Cohere 2.0。自動検出と単語タイミング付き", "Cohere 2.0 in 14 Sprachen, mit Spracherkennung und Wortzeiten", "Cohere 2.0 en 14 idiomas, con detección automática y tiempos por palabra", "Cohere 2.0 для 14 мов, з автовизначенням і таймінгом слів"]),
+    ("Full 2.15B Cohere 2.0 in 14 languages", ["Pełny Cohere 2.0 2.15B w 14 językach", "完整 2.15B Cohere 2.0，支持 14 种语言", "フル 2.15B Cohere 2.0（14 言語）", "Vollständiges 2.15B Cohere 2.0 in 14 Sprachen", "Cohere 2.0 completo de 2.15B en 14 idiomas", "Повна 2.15B Cohere 2.0 для 14 мов"]),
     ("Smaller, faster Cohere 2.0 in 14 languages", ["Mniejszy, szybszy Cohere 2.0 w 14 językach", "更小、更快的 Cohere 2.0，支持 14 种语言", "より小さく高速な 14 言語対応 Cohere 2.0", "Kleineres, schnelleres Cohere 2.0 in 14 Sprachen", "Cohere 2.0 más pequeño y rápido en 14 idiomas", "Менша й швидша Cohere 2.0 для 14 мов"]),
 ];
 
@@ -13,6 +14,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "Cohere 2.0 in 14 languages, with auto-detect and word timing",
         "Cohere 2.0 en 14 langues, avec détection auto et horodatage par mot",
+    ),
+    (
+        "Full 2.15B Cohere 2.0 in 14 languages",
+        "Cohere 2.0 complet 2.15B en 14 langues",
     ),
     (
         "Smaller, faster Cohere 2.0 in 14 languages",
@@ -26,6 +31,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Cohere 2.0 em 14 idiomas, com detecção automática e tempo por palavra",
     ),
     (
+        "Full 2.15B Cohere 2.0 in 14 languages",
+        "Cohere 2.0 completo de 2.15B em 14 idiomas",
+    ),
+    (
         "Smaller, faster Cohere 2.0 in 14 languages",
         "Cohere 2.0 menor e mais rápido em 14 idiomas",
     ),
@@ -35,6 +44,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     (
         "Cohere 2.0 in 14 languages, with auto-detect and word timing",
         "Cohere 2.0 на 14 языках, с автоопределением и таймингом слов",
+    ),
+    (
+        "Full 2.15B Cohere 2.0 in 14 languages",
+        "Полная Cohere 2.0 2.15B на 14 языках",
     ),
     (
         "Smaller, faster Cohere 2.0 in 14 languages",
@@ -48,6 +61,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Cohere 2.0 14 nyelven, automatikus felismeréssel és szóidőzítéssel",
     ),
     (
+        "Full 2.15B Cohere 2.0 in 14 languages",
+        "Teljes 2.15B Cohere 2.0 14 nyelven",
+    ),
+    (
         "Smaller, faster Cohere 2.0 in 14 languages",
         "Kisebb, gyorsabb Cohere 2.0 14 nyelven",
     ),
@@ -57,6 +74,10 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Cohere 2.0 in 14 languages, with auto-detect and word timing",
         "14 dilde Cohere 2.0, otomatik dil algılama ve kelime zamanlamasıyla",
+    ),
+    (
+        "Full 2.15B Cohere 2.0 in 14 languages",
+        "14 dilde tam 2.15B Cohere 2.0",
     ),
     (
         "Smaller, faster Cohere 2.0 in 14 languages",

@@ -53,7 +53,7 @@ pub(super) fn remove(model: &str) -> color_eyre::Result<()> {
     let definition = models::definition(id);
     #[cfg(target_os = "macos")]
     if matches!(definition.runtime, models::ModelRuntime::CohereMetal)
-        && !crate::cohere_metal::bundle::on_disk()
+        && !crate::cohere_metal::bundle::on_disk(id)
     {
         bail!("{} is not downloaded; run `hex model list`", id.as_str());
     }

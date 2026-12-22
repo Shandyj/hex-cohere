@@ -229,3 +229,287 @@ fn guarded_key_release_latency() {
         }
     }
 }
+
+fn read_wav_16k_mono(path: &std::path::Path) -> Vec<f32> {
+    let mut reader = hound::WavReader::open(path)
+        .unwrap_or_else(|error| panic!("open WAV {}: {error}", path.display()));
+    let spec = reader.spec();
+    assert_eq!(spec.channels, 1, "expected mono WAV: {}", path.display());
+    assert_eq!(
+        spec.sample_rate,
+        16_000,
+        "expected 16 kHz WAV: {}",
+        path.display()
+    );
+    match spec.sample_format {
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .map(|sample| sample.expect("read f32 sample"))
+            .collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1_i64 << (spec.bits_per_sample - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .map(|sample| sample.expect("read int sample") as f32 / scale)
+                .collect()
+        }
+    }
+}
+
+/// Full-pipeline comparison benchmark for a single model (`HEX_BENCH_MODEL`),
+/// intended to be invoked once per model in separate processes so two models
+/// are never loaded simultaneously.
+///
+/// Exercises real Silero VAD, `PauseChunks` + `cohere_pause_draft`, real
+/// `CohereMetal` inference, vocabulary corrections, and `DictationProcessor`
+/// (`AppSettings` loaded from `HEX_APPLICATION_SUPPORT_DIR`).
+#[test]
+#[ignore = "needs isolated HEX_APPLICATION_SUPPORT_DIR, HEX_BENCH_MODEL, HEX_BENCH_CLIPS, HEX_VAD_MODEL"]
+fn full_pipeline_suite() {
+    use crate::app_settings::AppSettings;
+    use crate::dictation::context::ContextSnapshot;
+    use crate::dictation::processor::{Profiles, Source as ProcSource};
+    use std::io::Write;
+    use std::sync::atomic::AtomicBool;
+
+    assert!(
+        std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_some(),
+        "set HEX_APPLICATION_SUPPORT_DIR so user Hex data is untouched"
+    );
+    let model_id: TranscriptionModelId = std::env::var("HEX_BENCH_MODEL")
+        .expect("set HEX_BENCH_MODEL")
+        .trim()
+        .parse()
+        .expect("valid TranscriptionModelId");
+    let wavs = std::env::var_os("HEX_BENCH_CLIPS")
+        .expect("set HEX_BENCH_CLIPS to colon-separated 16 kHz mono WAVs");
+    let out_path = std::env::var_os("HEX_BENCH_OUT");
+
+    let settings = AppSettings::load().unwrap_or_default();
+    settings.apply_runtime();
+    let profiles = Profiles::from_settings(&settings.dictation_processing);
+
+    let selection = TranscriptionSelection {
+        model: model_id,
+        language: "en".into(),
+    };
+    let load_started = Instant::now();
+    let model = CohereMetal::load(&selection)
+        .unwrap_or_else(|err| panic!("load {}: {err:#}", model_id.as_str()));
+    let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+    let engine =
+        TranscriptionEngine::start(WarmTranscriber::serving(Transcriber::CohereMetal(model)))
+            .unwrap();
+    engine
+        .run_and_wait(|_| speech_detector::use_real_for_bench())
+        .unwrap();
+    speech_detector::use_real_for_bench();
+
+    let clips: Vec<_> = std::env::split_paths(&wavs)
+        .map(|path| {
+            let samples = read_wav_16k_mono(&path);
+            (path, samples)
+        })
+        .collect();
+    assert!(!clips.is_empty(), "HEX_BENCH_CLIPS is empty");
+
+    // Two untimed warm-up passes so Metal pipelines and GPU clocks are steady.
+    for _ in 0..2 {
+        let warm_samples = clips[0].1.clone();
+        let selected = selection.clone();
+        let _ = engine
+            .finish_with_chunks(
+                None,
+                None,
+                warm_samples,
+                Box::new(move |model, samples| {
+                    model
+                        .activate(&selected)
+                        .and_then(|active| active.transcribe_with_language(samples))
+                        .map_err(|e| e.to_string())
+                }),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+    }
+
+    let cancelled = AtomicBool::new(false);
+    let context = ContextSnapshot {
+        transcription_model: Some(model_id),
+        ..Default::default()
+    };
+
+    eprintln!(
+        "=== {} (load {:.1} ms, {} clips) ===",
+        model_id.as_str(),
+        load_ms,
+        clips.len()
+    );
+
+    for (path, samples) in &clips {
+        let audio_ms = samples.len() as f64 / 16.0;
+
+        // 1) Whole-clip offline pass (pause chunking off).
+        let whole_started = Instant::now();
+        let selected = selection.clone();
+        let whole_result = engine
+            .finish_with_chunks(
+                None,
+                None,
+                samples.clone(),
+                Box::new(move |model, samples| {
+                    model
+                        .activate(&selected)
+                        .and_then(|active| active.transcribe_with_language(samples))
+                        .map_err(|e| e.to_string())
+                }),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let whole_ms = whole_started.elapsed().as_secs_f64() * 1000.0;
+
+        let run_pause_mode = |enable_drafts: bool| -> (Transcribed, f64, usize, f64) {
+            let mut chunks = engine.begin_pause_chunks().unwrap();
+            chunks.enable_drafts(enable_drafts, false);
+            let mut prev_submitted = 0usize;
+            let mut draft_started_at: Option<usize> = None;
+            for end in (320..=samples.len()).step_by(320) {
+                chunks.observe(&samples[..end]);
+                let submitted = chunks.submitted_chunks();
+                if submitted > prev_submitted {
+                    prev_submitted = submitted;
+                    let remaining_ms = samples.len().saturating_sub(end) / 16;
+                    // Wait up to the actual remaining audio time after this pause
+                    // for the background chunk to finish, without touching the
+                    // engine's chunk_cache.
+                    let deadline = Instant::now() + Duration::from_millis(remaining_ms as u64);
+                    while chunks.in_flight_chunks() > 0 && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                } else if enable_drafts
+                    && draft_started_at.is_none()
+                    && chunks.confirmed_speech(end)
+                {
+                    draft_started_at = Some(end);
+                }
+            }
+            if !samples.len().is_multiple_of(320) {
+                chunks.observe(samples);
+            }
+            if let Some(started_sample) = draft_started_at {
+                let tail_ms = samples.len().saturating_sub(started_sample) / 16;
+                let deadline = Instant::now() + Duration::from_millis((tail_ms as u64).min(1_000));
+                while chunks.in_flight_chunks() > 0 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let submitted_chunks = chunks.submitted_chunks();
+            let sealed_end_ms = chunks.sealed_end() as f64 / 16.0;
+            let mut clip = DictationClip::for_test(samples.clone());
+            clip.pause_chunks = Some(Box::new(chunks));
+            let pipe_started = Instant::now();
+            let pipe_result = finish(&engine, &selection, clip);
+            let pipeline_ms = pipe_started.elapsed().as_secs_f64() * 1000.0;
+            (pipe_result, pipeline_ms, submitted_chunks, sealed_end_ms)
+        };
+
+        // 2) Standard pause chunking (drafts off).
+        let (chunk_result, chunked_ms, chunk_count, chunk_sealed_ms) = run_pause_mode(false);
+
+        // 3) Pause chunking + cohere_pause_draft (matches hex-test settings).
+        let (pipe_result, pipeline_ms, submitted_chunks, sealed_end_ms) = run_pause_mode(true);
+
+        // 4) Run Hex's DictationProcessor (vocabulary, spoken formatting,
+        // spoken symbols, fillers, tech terms, polished style).
+        let proc_started = Instant::now();
+        let processed = profiles.process_cancellable(
+            &pipe_result.text,
+            "en",
+            &context,
+            &cancelled,
+            ProcSource::Dictation,
+        );
+        let process_ms = proc_started.elapsed().as_secs_f64() * 1000.0;
+
+        let whole_processed = profiles.process_cancellable(
+            &whole_result.text,
+            "en",
+            &context,
+            &cancelled,
+            ProcSource::Dictation,
+        );
+        let chunk_processed = profiles.process_cancellable(
+            &chunk_result.text,
+            "en",
+            &context,
+            &cancelled,
+            ProcSource::Dictation,
+        );
+
+        let src_name = |s: &Source| match s {
+            Source::Chunked => "chunked",
+            Source::Offline => "offline",
+            Source::Stream => "stream",
+            Source::Fallback(_) => "fallback",
+        };
+        let source_str = src_name(&pipe_result.source);
+        let chunk_source_str = src_name(&chunk_result.source);
+        let clip_name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        eprintln!(
+            "{} | {} ({:.1}s) | whole {:.1}ms | pause {:.1}ms ({}, c={}) | draft {:.1}ms ({}, c={}) | proc {:.1}ms",
+            model_id.as_str(),
+            clip_name,
+            audio_ms / 1000.0,
+            whole_ms,
+            chunked_ms,
+            chunk_source_str,
+            chunk_count,
+            pipeline_ms,
+            source_str,
+            submitted_chunks,
+            process_ms
+        );
+
+        if let Some(out) = &out_path {
+            let line = serde_json::json!({
+                "model": model_id.as_str(),
+                "load_ms": load_ms,
+                "clip": clip_name,
+                "audio_ms": audio_ms,
+                "whole_ms": whole_ms,
+                "chunked_ms": chunked_ms,
+                "chunk_source": chunk_source_str,
+                "chunk_count": chunk_count,
+                "chunk_sealed_ms": chunk_sealed_ms,
+                "pipeline_ms": pipeline_ms,
+                "process_ms": process_ms,
+                "source": source_str,
+                "submitted_chunks": submitted_chunks,
+                "sealed_end_ms": sealed_end_ms,
+                "whole_raw": whole_result.text,
+                "whole_processed": whole_processed.text,
+                "chunk_raw": chunk_result.text,
+                "chunk_processed": chunk_processed.text,
+                "pipeline_raw": pipe_result.text,
+                "pipeline_processed": processed.text,
+            });
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(out)
+                .expect("open HEX_BENCH_OUT");
+            writeln!(file, "{line}").expect("write HEX_BENCH_OUT");
+        }
+    }
+    drop(engine);
+    assert!(
+        !crate::cohere_metal::is_loaded(),
+        "cohere-metal engine must unload cleanly"
+    );
+}

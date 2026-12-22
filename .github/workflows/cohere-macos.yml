@@ -40,17 +40,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Stable and Dev ship the same reviewed Swift ABI, kernels and exports.
+          # Promote the engine separately from changes to Hex.
+          metal=e7611bee7006809b59dbf3233b163e1f16e95718
           case "$CHANNEL" in
             stable)
               release=$(gh api repos/anomalyco/hex/releases/latest --jq .tag_name)
               [[ $release =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
               hex=$(gh api "repos/anomalyco/hex/commits/$release" --jq .sha)
-              # Promote the Swift pin deliberately, independently of upstream main.
-              metal=e7611bee7006809b59dbf3233b163e1f16e95718
               ;;
             dev)
               hex=$(git ls-remote --exit-code https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
-              metal=$(git ls-remote --exit-code https://github.com/BradleyFarquharson/cohere-metal.git refs/heads/main | cut -f1)
               ;;
             *) exit 1 ;;
           esac
@@ -96,16 +96,25 @@ jobs:
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
           git fetch --quiet --no-tags origin "$GITHUB_SHA"
           git fetch --quiet --no-tags https://github.com/anomalyco/hex.git "$HEX_SHA"
-          base=3acd4fb37613473fc925f6527d132f455f893ebc
+          base=d36b0d6f464bc435704b8767e91d3074103ab74f
           target=$HEX_SHA
-          # 3.8.1 predates the language report used by the fork's UK rules.
-          # Backport only that upstream change, preserving the release's GGUF pin.
-          if [[ $CHANNEL == stable && $HEX_SHA == 48df8ee66f84a9aff86f8dfecb386b3daf4fd06c ]]; then
-            heard=83deabf8bb9fe4040ba4042cd6285dcc22059d54
-            target=$(git merge-tree --write-tree --merge-base="$heard^" "$HEX_SHA" "$heard")
+          fork=$GITHUB_SHA
+          # 3.9.1 predates Hex's idle worker and background noise fixes.
+          # Bring in just those two changes before applying the shared delta.
+          if [[ $CHANNEL == stable && $HEX_SHA == 26e54a836bad1398b825bccd436b67eb573004b5 ]]; then
+            idle=d799f93842a081bb4bfdd41639565fd46511c81d
+            noise=38b50f12f08f5245d22a863f802443af088918dd
+            target=$(git merge-tree --write-tree --merge-base="$idle^" "$target" "$idle")
+            target=$(git merge-tree --write-tree --merge-base="$noise^" "$target" "$noise")
           fi
-          # Apply only the fork delta, even when the release predates our base.
-          if ! merged=$(git merge-tree --write-tree --merge-base="$base" "$GITHUB_SHA" "$target"); then
+          # Older tags do not have the Italian catalog. Leave it out of
+          # the fork delta where the corresponding upstream file is absent.
+          if ! git cat-file -e "$target:src/desktop/i18n/italian.rs" 2>/dev/null; then
+            git read-tree "$GITHUB_SHA"
+            git restore --staged --source="$base" -- src/desktop/i18n/italian.rs
+            fork=$(git write-tree)
+          fi
+          if ! merged=$(git merge-tree --write-tree --merge-base="$base" "$fork" "$target"); then
             echo "$merged" >&2
             exit 1
           fi
@@ -242,6 +251,8 @@ jobs:
           git rm -qr --cached --ignore-unmatch ios
           cargo fmt --all
           scripts/check updater::
+          scripts/check cohere_metal::bundle::
+          scripts/check rune_ui::picker::compare::tests::
 
   publish:
     needs: [revisions, build, updater-tests]
@@ -325,10 +336,12 @@ jobs:
           Open the DMG and drag **Hex-Cohere-Metal.app** to Applications. macOS may block the first launch.
           Choose **General → Update channel** to switch between Stable and Dev.
           Confirm the switch and restart to apply the signed ZIP update.
-          Stable tracks tagged Hex releases with a pinned Swift engine. Dev follows both upstream heads.
-          Hex 3.8.1 Stable includes the [English language reporting backport](https://github.com/anomalyco/hex/commit/83deabf8bb9fe4040ba4042cd6285dcc22059d54).
-          Select Cohere Transcribe 2 Nano (cohere-metal, 8-bit) on macOS 26+ with M3 or newer
-          to download the pinned model from Hugging Face (approximately 486 MB).
+          Stable follows Hex releases and Dev follows Hex dev. Both use the reviewed Swift engine.
+          The Hex 3.9.1 build includes upstream fixes for idle CPU use and speech over steady background noise.
+          On macOS 26+ with M3 or newer, the English picker shows **Cohere Transcribe 2** (2.16 GB),
+          **Cohere 2 Nano** (486 MB, default) and **Parakeet Unified English**.
+          Look for **cohere-metal** at the start of each Metal description.
+          Models download separately on demand. Existing selections and compatible installs are preserved.
           The runner checks packaging and unsupported-device behaviour. GPU inference is not tested here.
 
           - [Hex $CHANNEL](https://github.com/anomalyco/hex/commit/$HEX_SHA)

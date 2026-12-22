@@ -255,8 +255,12 @@ fn apply_encoder_overrides(sources: &mut [PathBuf], out_dir: &Path) {
         &mut source,
         "        // subsampler\n        var e = pass.begin(\"sub_conv0\")",
         "        var tBytes = Int32(T3)",
-        "        encodeSubsampler(pass, T: T, T1: T1, T2: T2, T3: T3)\n        var e: MTLComputeCommandEncoder\n",
+        r#"        let range = layers ?? encRefs.layers.indices
+        if range.lowerBound == 0 { encodeSubsampler(pass, T: T, T1: T1, T2: T2, T3: T3) }
+        var e: MTLComputeCommandEncoder
+"#,
     );
+    apply_draft_overrides(&mut source);
     // An old library must fail pipeline lookup instead of interpreting
     // the new int4 stripe parameters as the old int2 / int3 ABI.
     for name in ["sub_conv0", "sub_dw"] {
@@ -302,6 +306,65 @@ fn apply_encoder_overrides(sources: &mut [PathBuf], out_dir: &Path) {
     );
     *calibration = out_dir.join("Engine+Calibrate.swift");
     fs::write(calibration, source).expect("write striped calibration");
+}
+
+// A queued Finish must not wait for a discarded full-model draft to run all
+// 48 layers and generate the entire transcript. Reuse the upstream layer body
+// and its original full-range path for every non-speculative call.
+fn apply_draft_overrides(source: &mut String) {
+    replace_once(
+        source,
+        "    public var profiler: Profiler?",
+        "    public var profiler: Profiler?\n    var draftCancelled: (() -> Bool)?",
+    );
+    replace_once(
+        source,
+        "T2: Int, T3: Int, heads: AlignmentHeads? = nil) {",
+        "T2: Int, T3: Int, heads: AlignmentHeads? = nil, layers: Range<Int>? = nil) {",
+    );
+    replace_once(
+        source,
+        "        for (i, l) in encRefs.layers.enumerated() {",
+        "        for i in range {\n            let l = encRefs.layers[i]",
+    );
+    let norm = "        rmsnorm(pass, x: x, wOff: encRefs.encOutNorm,";
+    replace_once(
+        source,
+        norm,
+        &format!(
+            "        guard range.upperBound == encRefs.layers.endIndex else {{ return }}\n{norm}"
+        ),
+    );
+    let decode =
+        "        let d = try decode(T3: T3, cross: enc, mode: mode, language: language) { pass in";
+    replace_once(
+        source,
+        decode,
+        &format!(
+            r#"        var draftSeconds: Double?
+        if let draftCancelled, heads == nil {{
+            draftSeconds = try encodeDraft(samples: audio.count, T: T, T1: T1, T2: T2, T3: T3, cancelled: draftCancelled)
+        }}
+{decode}
+            if draftSeconds != nil {{ return }}"#
+        ),
+    );
+    replace_once(
+        source,
+        "timing.encoder = d.cb.gpuEndTime - d.cb.gpuStartTime  // GPU",
+        "timing.encoder = (draftSeconds ?? 0) + (d.cb.gpuEndTime - d.cb.gpuStartTime)  // GPU",
+    );
+    replace_once(
+        source,
+        "            if st[1] != 0 { break }",
+        "            if st[1] != 0 || draftCancelled?() == true { break }",
+    );
+    let drain = "        for c in inflight { c.waitUntilCompleted() }";
+    replace_once(
+        source,
+        drain,
+        &format!("{drain}\n        if draftCancelled?() == true {{ throw CancellationError() }}"),
+    );
 }
 
 fn stage_striped_kernels(sources: &mut [PathBuf], out_dir: &Path) {

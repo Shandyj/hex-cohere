@@ -11,28 +11,22 @@
 //! none: its state is a fixture.
 
 mod sheet;
+mod tutorial;
+
+pub(super) use self::tutorial::{first_row_key, rows_v2, tutorial_done};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, row, text};
 
 pub(super) use self::sheet::modal;
-use super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, SECTION_LABEL_LINE, note, raised, status_dot,
-};
-use super::icons::{BOOK, LIST, SPARKLES};
-use super::lists::{ROW_CONTROL_H, row_button};
+use super::controls::Paint;
+use super::lists::ROW_CONTROL_H;
 use super::{Modal, Ui};
 use crate::agent_install::{self, Agent, AgentStatus, SkillState, cli};
 use crate::desktop::i18n::{tr, tr_fill};
 
-/// A prompt row's inset in its card, so its hover fill sits inside the
-/// card's corners.
-const PROMPT_INSET: f32 = 4.0;
-/// A prompt row's own padding: with [`PROMPT_INSET`], its icon and its copy
-/// glyph sit on the card's text rail.
-const PROMPT_PX: f32 = METRICS.row_px - PROMPT_INSET;
 /// How long a row says Copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 /// The command the sheet's MCP row copies.
@@ -56,36 +50,6 @@ impl Prompt {
             Self::Teach => "agent-prompt-teach",
             Self::Vocabulary => "agent-prompt-vocabulary",
             Self::Meeting => "agent-prompt-meeting",
-        }
-    }
-
-    fn glyph(self) -> &'static rune::Icon {
-        match self {
-            Self::Teach => &SPARKLES,
-            Self::Vocabulary => &BOOK,
-            Self::Meeting => &LIST,
-        }
-    }
-
-    /// What the person would say, in their language.
-    fn title(self) -> &'static str {
-        match self {
-            Self::Teach => tr("Teach me about Hex and help me configure it"),
-            Self::Vocabulary => tr("Find misheard words in my history and add them to Vocabulary"),
-            Self::Meeting => tr("Summarize my last meeting"),
-        }
-    }
-
-    /// The line under the title: what the lead copies, else the commands the
-    /// prompt has the agent run. Commands are never translated.
-    fn detail(self) -> (&'static str, bool) {
-        match self {
-            Self::Teach => (
-                tr("Copies agent instructions with anoma.ly/hex/skill.md"),
-                false,
-            ),
-            Self::Vocabulary => ("hex history · hex vocabulary add", true),
-            Self::Meeting => ("hex meetings show latest", true),
         }
     }
 
@@ -129,8 +93,10 @@ pub(super) struct AgentCard {
     /// The hex link. None reads as already on PATH.
     cli: Option<cli::Status>,
     copied: Option<Copied>,
-    /// The poll clock when `copied` was first seen.
-    copied_at: Option<f64>,
+    /// Confirmation timer for `copied`.
+    copy_timer: rune_kit::CopyButtonState,
+    /// Labs › New settings window: the prompt the finished setup shows.
+    pick: Option<Prompt>,
     error: Option<String>,
     cli_error: Option<String>,
 }
@@ -286,17 +252,19 @@ impl AgentCard {
         }
     }
 
-    fn copy(&mut self, copied: Copied) {
+    fn copy(&mut self, copied: Copied, tx: &mut Tx) {
         self.copied = Some(copied);
-        self.copied_at = None;
+        self.copy_timer.trigger_tx(COPIED_FOR.as_secs_f64(), tx);
     }
 
-    /// The seconds Copied has left, while something says it. The first ask
-    /// after a copy starts its clock.
-    fn copied_left(&mut self, clock: f64) -> Option<f64> {
-        self.copied?;
-        let since = *self.copied_at.get_or_insert(clock);
-        Some(COPIED_FOR.as_secs_f64() - (clock - since))
+    /// Clears `copied` once its confirmation timer has elapsed.
+    fn finish_copied_at(&mut self, clock: f64) -> bool {
+        if self.copy_timer.poll(clock) {
+            self.copied = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// A scene's card. Its folders are named, never read.
@@ -375,99 +343,23 @@ fn close(ui: &mut Ui) {
 
 /// Ends a row's Copied once it has shown for [`COPIED_FOR`]. True when it
 /// ended. A scene holds its Copied: nothing there runs on real time.
-pub(super) fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
+pub(super) fn poll(ui: &mut Ui, clock: f64, _tx: &mut Tx) -> bool {
     if ui.is_fixture() {
         return false;
     }
-    match ui.agent_card.copied_left(clock) {
-        None => false,
-        Some(left) if left <= 0.0 => {
-            ui.agent_card.copied = None;
-            ui.agent_card.copied_at = None;
-            true
-        }
-        Some(left) => {
-            tx.wake_after(Duration::from_secs_f64(left));
-            false
-        }
-    }
+    ui.agent_card.finish_copied_at(clock)
 }
 
-/// The section: its label with the install or the status on its line, then
-/// the card of prompts.
-pub(super) fn section(ui: &Ui, p: Paint) -> El {
-    let state = &ui.agent_card;
-    let prompts = col()
-        .key("agent-prompts")
-        .px(PROMPT_INSET)
-        .py(PROMPT_INSET)
-        .gap(2.0)
-        .children(
-            Prompt::ALL
-                .into_iter()
-                .map(|prompt| prompt_row(ui, p, prompt)),
-        );
-    let mut body = raised(p, "card").child(prompts);
-    if let Some(error) = &state.cli_error {
-        body = body.child(note(
-            "agent-cli-error",
-            &tr_fill("Couldn't link the command-line tool: {}", error),
-            p.danger(),
-        ));
-    }
-    if let Some(error) = &state.error {
-        body = body.child(note(
-            "agent-skill-error",
-            &tr_fill("Couldn't install the skill: {}", error),
-            p.danger(),
-        ));
-    }
-    col()
-        .key("agent-card")
-        .gap(METRICS.label_gap)
-        .child(
-            row()
-                .key("header-row")
-                .h(SECTION_LABEL_LINE)
-                .gap(8.0)
-                .center_y()
-                .child(p.section_label(tr("Control with an agent")).grow(1.0))
-                .child(header(state, p)),
-        )
-        .child(body)
-}
-
-/// The label line's end: Manage… and the one-press install while there is
-/// something to install, else the status, which opens the sheet too.
-fn header(state: &AgentCard, p: Paint) -> El {
-    let manage = || {
-        label_action(p, "agent-manage").pr(8.0).child(
-            text(tr("Manage…"))
-                .key("label")
-                .font(p.label())
-                .color(p.muted())
-                .group_color(p.text())
-                .a11y_hidden(),
-        )
-    };
-    if let Some(step) = state.next_step() {
-        return row()
-            .key("agent-actions")
-            .gap(4.0)
-            .center_y()
-            .child(manage())
-            .child(row_button(
-                p,
-                "agent-install",
-                step,
-                ButtonKind::Secondary,
-                |ui: &mut Ui, _| ui.agent_card.install_all(),
-            ));
-    }
-    match state.ready_label() {
-        Some(label) => status_button(p, &label),
-        None => manage(),
-    }
+/// Manage…: a quiet press that opens the setup sheet.
+fn manage_action(p: Paint) -> El {
+    label_action(p, "agent-manage").pr(8.0).child(
+        text(tr("Manage…"))
+            .key("label")
+            .font(p.row_title())
+            .color(p.muted())
+            .group_color(p.text())
+            .a11y_hidden(),
+    )
 }
 
 /// A quiet press on the label line that opens the sheet: muted until the
@@ -488,112 +380,6 @@ fn label_action(p: Paint, key: &str) -> El {
         .press(c.pressed)
         .hover_group()
         .on_press(open)
-}
-
-/// The quiet status once everything is installed: a ready dot, what is
-/// ready, and a chevron, pressed as one to open the sheet.
-fn status_button(p: Paint, label: &str) -> El {
-    let c = &p.k.c;
-    label_action(p, "agent-status")
-        .a11y_value(label)
-        .pr(4.0)
-        // Its chevron stands over the rows' chevrons: a row's value button
-        // ends 9 pt past the row's padding.
-        .mr(METRICS.row_px - 9.0)
-        .gap(8.0)
-        .child(status_dot(p.success()))
-        .child(
-            row()
-                .key("value")
-                .gap(2.0)
-                .center_y()
-                .child(
-                    text(label.to_owned())
-                        .key("label")
-                        .font(p.label())
-                        .color(p.muted())
-                        .a11y_hidden(),
-                )
-                .child(
-                    rune::icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, METRICS.icon)
-                        .key("chevron")
-                        .color(c.icon_muted)
-                        .a11y_hidden(),
-                ),
-        )
-}
-
-/// One prompt: its icon, what to say over what it runs, and a copy glyph
-/// that turns into Copied. The whole row is the button.
-fn prompt_row(ui: &Ui, p: Paint, prompt: Prompt) -> El {
-    let c = &p.k.c;
-    let lead = prompt == Prompt::ALL[0];
-    let (detail, command) = prompt.detail();
-    let title = text(prompt.title())
-        .key("title")
-        .font(if lead { p.strong() } else { p.row_title() })
-        .color(p.text())
-        .truncate()
-        .a11y_hidden();
-    let detail = text(detail)
-        .key("detail")
-        .font(if command { p.k.ty.mono } else { DESCRIPTION })
-        .color(p.muted())
-        .truncate()
-        .a11y_hidden();
-    let end = if ui.agent_card.copied == Some(Copied::Prompt(prompt)) {
-        copied_hint(p)
-    } else {
-        rune::icon(super::list_detail::COPY_ICON, METRICS.icon)
-            .key("copy")
-            .color(c.icon_muted)
-            .group_color(p.text())
-            .a11y_hidden()
-    };
-    row()
-        .key(prompt.key())
-        .role("button")
-        .label(prompt.title())
-        .description(tr("Copies a prompt for your agent"))
-        .focusable(true)
-        .focus_ring(2.0, 0.0, c.border_focus)
-        .h(METRICS.item_h)
-        .px(PROMPT_PX)
-        .gap(12.0)
-        .center_y()
-        .radius(p.k.radius.sm)
-        .hover(c.hover)
-        .press(c.pressed)
-        .hover_group()
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
-            tx.copy(prompt.text().to_owned());
-            ui.agent_card.copy(Copied::Prompt(prompt));
-        })
-        .child(
-            row()
-                .key("lead")
-                .grow(1.0)
-                .shrink()
-                .gap(METRICS.icon_lead - METRICS.icon)
-                .items_start()
-                .child(
-                    rune::icon(prompt.glyph(), METRICS.icon)
-                        .key("icon")
-                        .mt(4.0)
-                        .color(c.icon_base)
-                        .a11y_hidden(),
-                )
-                .child(
-                    col()
-                        .key("copy-lines")
-                        .grow(1.0)
-                        .shrink()
-                        .gap(2.0)
-                        .child(title)
-                        .child(detail),
-                ),
-        )
-        .child(end)
 }
 
 /// A press's answer: a check and Copied, in the ready colour.

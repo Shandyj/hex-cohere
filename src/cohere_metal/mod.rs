@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use color_eyre::eyre::{Result, bail, eyre};
+use transcribe_cpp::CancelToken;
 
+use crate::dictation::vocabulary::spelling_cache::SpellingCache;
 use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 use crate::transcription::{Heard, Transcript};
 
@@ -22,16 +24,25 @@ static LIVE_ENGINES: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "C" {
     fn hex_cohere_metal_supported(reason: *mut *mut c_char) -> i32;
     fn hex_cohere_metal_load(folder_utf8: *const c_char, error: *mut *mut c_char) -> *mut c_void;
-    fn hex_cohere_metal_transcribe(
+    fn hex_cohere_metal_transcribe_cancellable(
         engine: *mut c_void,
         samples: *const c_float,
         count: usize,
         language: *const c_char,
+        token: *const c_void,
+        cancelled: unsafe extern "C" fn(*const c_void) -> i32,
         error: *mut *mut c_char,
     ) -> *mut c_char;
     fn hex_cohere_metal_keep_warm_async() -> i32;
     fn hex_cohere_metal_release(engine: *mut c_void);
     fn hex_cohere_metal_free_string(string: *mut c_char);
+}
+
+unsafe extern "C" fn draft_cancelled(token: *const c_void) -> i32 {
+    // The synchronous bridge calls back only with the non-null token it
+    // borrowed from transcribe_raw. Cancellation can come from another thread.
+    let token = unsafe { &*token.cast::<CancelToken>() };
+    i32::from(token.is_cancelled())
 }
 
 /// Returns `None` when cohere-metal can run on this Mac, or a short
@@ -70,6 +81,7 @@ pub struct CohereMetal {
     // Only metadata-only test models have no native handle.
     engine: Option<NonNull<c_void>>,
     selection: TranscriptionSelection,
+    spellings: SpellingCache,
 }
 
 // The Swift bridge serializes every cohere-metal call onto one serial dispatch
@@ -82,10 +94,11 @@ impl CohereMetal {
         if let Some(reason) = unsupported_reason() {
             bail!("Cohere Metal is unavailable on this Mac: {reason}");
         }
-        if !bundle::is_installed() {
-            bail!("Cohere Transcribe 2 Nano (cohere-metal, 8-bit) is not installed");
+        if !bundle::is_installed(selection.model) {
+            let model = crate::transcription::models::definition(selection.model);
+            bail!("{} is not installed", model.name);
         }
-        let folder = bundle::folder()?;
+        let folder = bundle::folder(selection.model)?;
         let folder_str = folder.to_str().ok_or_else(|| {
             eyre!(
                 "cohere-metal model folder path is not valid UTF-8: {}",
@@ -107,12 +120,14 @@ impl CohereMetal {
         LIVE_ENGINES.fetch_add(1, Ordering::AcqRel);
         warm::loaded_changed();
         tracing::info!(
+            model = selection.model.as_str(),
             load_ms = started.elapsed().as_millis(),
             "loaded cohere-metal transcription model"
         );
         Ok(Self {
             engine: Some(engine),
             selection: selection.clone(),
+            spellings: SpellingCache::default(),
         })
     }
 
@@ -120,6 +135,7 @@ impl CohereMetal {
     pub(crate) fn for_test(language: &str) -> Self {
         Self {
             engine: None,
+            spellings: SpellingCache::default(),
             selection: TranscriptionSelection {
                 model: TranscriptionModelId::CohereTranscribe2NanoMetal,
                 language: language.into(),
@@ -152,8 +168,28 @@ impl CohereMetal {
         samples: &[f32],
         language_override: Option<&str>,
     ) -> Result<Transcript> {
-        let language = resolve_language(language_override.unwrap_or(&self.selection.language));
-        let text = self.transcribe_raw(samples, language)?;
+        self.recognize(samples, language_override, None)
+    }
+
+    pub(crate) fn transcribe_draft(
+        &mut self,
+        samples: &[f32],
+        cancel: &CancelToken,
+    ) -> Result<Heard> {
+        Ok(self.recognize(samples, None, Some(cancel))?.text.into())
+    }
+
+    fn recognize(
+        &mut self,
+        samples: &[f32],
+        language_override: Option<&str>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Transcript> {
+        let language = resolve_language(
+            self.selection.model,
+            language_override.unwrap_or(&self.selection.language),
+        );
+        let text = self.transcribe_raw(samples, language, cancel)?;
         let mut transcript = Transcript {
             text,
             ..Default::default()
@@ -162,22 +198,30 @@ impl CohereMetal {
         // model still writes each term in place of its listed spellings, and
         // Labs › Sound-alike vocabulary spells its names and split compounds
         // as listed.
-        crate::dictation::vocabulary::correct_spellings_only(&mut transcript);
+        self.spellings.correct(&mut transcript);
         crate::dictation::vocabulary::correct_sound_alikes_in(&mut transcript, language);
         Ok(transcript)
     }
 
-    fn transcribe_raw(&mut self, samples: &[f32], language: &'static str) -> Result<String> {
+    fn transcribe_raw(
+        &mut self,
+        samples: &[f32],
+        language: &'static str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<String> {
         let language_c = CString::new(language)?;
+        let token = cancel.map_or(ptr::null(), |token| ptr::from_ref(token).cast());
         let started = Instant::now();
         let mut error = ptr::null_mut();
         warm::inference(true);
         let raw = unsafe {
-            hex_cohere_metal_transcribe(
+            hex_cohere_metal_transcribe_cancellable(
                 self.engine.expect("native cohere-metal engine").as_ptr(),
                 samples.as_ptr(),
                 samples.len(),
                 language_c.as_ptr(),
+                token,
+                draft_cancelled,
                 &mut error,
             )
         };
@@ -211,9 +255,8 @@ impl Drop for CohereMetal {
 
 /// cohere-metal requires a concrete ISO 639-1 language code: use the requested
 /// language when the catalog model supports it, otherwise fall back to `"en"`.
-fn resolve_language(language: &str) -> &'static str {
-    let model =
-        crate::transcription::models::definition(TranscriptionModelId::CohereTranscribe2NanoMetal);
+fn resolve_language(model: TranscriptionModelId, language: &str) -> &'static str {
+    let model = crate::transcription::models::definition(model);
     model
         .languages
         .iter()
@@ -243,6 +286,17 @@ mod tests {
     use crate::transcription::models::AUTO_LANGUAGE;
 
     #[test]
+    fn the_bridge_sees_cancellation_through_the_borrowed_draft_token() {
+        let running = CancelToken::new();
+        let capture = running.clone();
+        let token = ptr::from_ref(&running).cast();
+        // The bridge holds this pointer only during the synchronous call.
+        assert_eq!(unsafe { draft_cancelled(token) }, 0);
+        capture.cancel();
+        assert_eq!(unsafe { draft_cancelled(token) }, 1);
+    }
+
+    #[test]
     fn activate_reuses_the_loaded_handle_and_rejects_invalid_language_changes() {
         use crate::transcription::{Transcriber, WarmTranscriber};
         let mut model =
@@ -266,22 +320,30 @@ mod tests {
 
     #[test]
     fn resolve_language_keeps_every_supported_cohere_language() {
-        let model = crate::transcription::models::definition(
+        for id in [
             TranscriptionModelId::CohereTranscribe2NanoMetal,
-        );
-        assert!(!model.languages.is_empty());
-        for &code in model.languages.iter() {
-            assert_eq!(resolve_language(code), code);
+            TranscriptionModelId::CohereTranscribe2Metal,
+        ] {
+            let model = crate::transcription::models::definition(id);
+            assert!(!model.languages.is_empty());
+            for &code in model.languages.iter() {
+                assert_eq!(resolve_language(id, code), code);
+            }
         }
     }
 
     #[test]
     fn resolve_language_falls_back_to_english_for_auto_or_unsupported() {
-        assert_eq!(resolve_language(AUTO_LANGUAGE), "en");
-        assert_eq!(resolve_language(""), "en");
-        assert_eq!(resolve_language("ru"), "en");
-        assert_eq!(resolve_language("sv"), "en");
-        assert_eq!(resolve_language("unknown"), "en");
+        for id in [
+            TranscriptionModelId::CohereTranscribe2NanoMetal,
+            TranscriptionModelId::CohereTranscribe2Metal,
+        ] {
+            assert_eq!(resolve_language(id, AUTO_LANGUAGE), "en");
+            assert_eq!(resolve_language(id, ""), "en");
+            assert_eq!(resolve_language(id, "ru"), "en");
+            assert_eq!(resolve_language(id, "sv"), "en");
+            assert_eq!(resolve_language(id, "unknown"), "en");
+        }
     }
 
     #[test]
@@ -314,11 +376,12 @@ mod tests {
     /// ids in `HEX_BENCH_MODELS`, comma-separated) on the same clips, each
     /// loaded and called as dictation's whole-clip path does. Two warm-up
     /// runs, then ten timed; `HEX_BENCH_OUT` appends one JSON line per model
-    /// and clip. Run with:
+    /// and clip. Always run with `--release` so Rust post-processing and FFI
+    /// match shipped builds:
     ///
     /// ```sh
     /// GGML_METAL_TENSOR_DISABLE=1 HEX_APPLICATION_SUPPORT_DIR=<folder whose models/ holds both> \
-    ///   HEX_COHERE_METAL_BENCH_WAVS=short.wav:long.wav cargo test --locked --bin hex -- \
+    ///   HEX_COHERE_METAL_BENCH_WAVS=short.wav:long.wav cargo test --release --locked --bin hex -- \
     ///   cohere_metal::tests::whole_clip_speed --ignored --nocapture --test-threads=1
     /// ```
     #[test]
@@ -354,9 +417,10 @@ mod tests {
                 let mut times = Vec::new();
                 let mut text = String::new();
                 for run in 0..12 {
+                    let input = samples.clone();
                     let started = std::time::Instant::now();
                     text = transcriber
-                        .transcribe_with_language(samples.clone())
+                        .transcribe_with_language(input)
                         .expect("transcribe")
                         .text;
                     if run >= 2 {
@@ -364,13 +428,16 @@ mod tests {
                     }
                 }
                 times.sort_by(f64::total_cmp);
+                let median_ms = times[times.len() / 2];
+                let p90_ms = times[(times.len() * 9).div_ceil(10) - 1];
                 if let Some(out) = std::env::var_os("HEX_BENCH_OUT") {
                     use std::io::Write;
                     let line = serde_json::json!({
                         "model": model.as_str(),
                         "clip": path.display().to_string(),
                         "audio_s": samples.len() as f64 / 16_000.0,
-                        "median_ms": times[times.len() / 2],
+                        "median_ms": median_ms,
+                        "p90_ms": p90_ms,
                         "text": text.trim(),
                     });
                     let mut file = std::fs::OpenOptions::new()
@@ -381,11 +448,12 @@ mod tests {
                     writeln!(file, "{line}").expect("write HEX_BENCH_OUT");
                 }
                 eprintln!(
-                    "{} | {} ({:.1} s) | median {:.1} ms, min {:.1}, max {:.1} | {}",
+                    "{} | {} ({:.1} s) | median {:.1} ms, p90 {:.1}, min {:.1}, max {:.1} | {}",
                     model.as_str(),
                     path.file_name().unwrap_or_default().to_string_lossy(),
                     samples.len() as f64 / 16_000.0,
-                    times[times.len() / 2],
+                    median_ms,
+                    p90_ms,
                     times[0],
                     times[times.len() - 1],
                     text.trim()

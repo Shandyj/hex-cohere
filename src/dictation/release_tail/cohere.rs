@@ -10,7 +10,7 @@ use crate::dictation::{
 };
 use crate::transcription::{
     pause_segmenter::{FRAME_SAMPLES, SpeechFrames},
-    speech_detector,
+    speech_detector::{self, WordEvidence},
 };
 
 const LOOKBACK: Duration = Duration::from_millis(240);
@@ -24,6 +24,7 @@ const FRESH: Duration = Duration::from_millis(80);
 pub(in crate::dictation) struct CohereTail {
     checked: bool,
     extending: bool,
+    deferred: bool,
 }
 
 impl CohereTail {
@@ -74,31 +75,64 @@ impl CohereTail {
                 if !self.checked && (FRESH..POST_RELEASE_TAIL).contains(&elapsed) =>
             {
                 self.checked = true;
-                if release_audio(capture, elapsed, LOOKBACK).is_some_and(|w| steady_room(&w)) {
-                    if let Some(chunks) = capture
-                        .recording
-                        .as_mut()
-                        .and_then(|r| r.pause_chunks.as_mut())
-                    {
-                        chunks.verify_release_draft();
+                let can_defer = rec
+                    .pause_chunks
+                    .as_ref()
+                    .is_some_and(|c| c.can_defer_release_draft());
+                let room = release_audio(capture, elapsed, LOOKBACK)
+                    .and_then(|w| check_room(&w, can_defer));
+                let quiet = room == Some(Quiet::Steady);
+                if let Some(chunks) = capture
+                    .recording
+                    .as_mut()
+                    .and_then(|r| r.pause_chunks.as_mut())
+                {
+                    if room == Some(Quiet::DraftOnly) {
+                        let extra = samples_for(POST_RELEASE_TAIL - FRESH, PARAKEET_SAMPLE_RATE);
+                        self.deferred = chunks.defer_release_draft(extra);
                     }
+                    if !self.deferred {
+                        chunks.check_release_draft(quiet);
+                    }
+                }
+                if quiet {
                     // Verify the whole arrival, but make the end independent of
                     // how a device grouped the same quiet samples into packets.
                     return ReleaseTail::Through(FRESH);
                 }
             }
             ReleaseTail::Through(POST_RELEASE_TAIL)
-                if (POST_RELEASE_TAIL..MAX_RELEASE_TAIL).contains(&elapsed)
-                    && release_audio(capture, elapsed, ONSET_CONTEXT)
-                        .and_then(|w| speech_detector::possible_word(&w, true))
-                        == Some(true) =>
+                if (POST_RELEASE_TAIL..MAX_RELEASE_TAIL).contains(&elapsed) =>
             {
-                self.extending = true;
-                return ReleaseTail::Waiting { growing: true };
+                let evidence = release_audio(capture, elapsed, ONSET_CONTEXT)
+                    .and_then(|w| speech_detector::word_evidence(&w));
+                if evidence == Some(WordEvidence::Ongoing) {
+                    self.extending = true;
+                    self.finish_deferred(capture, false);
+                    return ReleaseTail::Waiting { growing: true };
+                }
+                if self.deferred {
+                    let quiet = evidence == Some(WordEvidence::Quiet)
+                        && release_audio(capture, elapsed, LOOKBACK)
+                            .and_then(|w| check_room(&w, true))
+                            .is_some();
+                    self.finish_deferred(capture, quiet);
+                }
             }
             _ => {}
         }
         normal
+    }
+
+    fn finish_deferred(&mut self, capture: &mut DictationCapture, quiet: bool) {
+        if std::mem::take(&mut self.deferred)
+            && let Some(chunks) = capture
+                .recording
+                .as_mut()
+                .and_then(|r| r.pause_chunks.as_mut())
+        {
+            chunks.check_release_draft(quiet);
+        }
     }
 }
 
@@ -114,7 +148,8 @@ fn draft_range(
         return None;
     }
     let rec = capture.recording.as_ref()?;
-    if !rec.pause_chunks.as_ref()?.can_draft_at_release()
+    let chunks = rec.pause_chunks.as_ref()?;
+    if !chunks.can_draft_at_release()
         || !rec.intentional
         || !rec.voice.heard_speech
         || rec.limit_reached
@@ -147,9 +182,8 @@ fn draft_range(
     // Require quiet from 240 ms before the draft's own end through the
     // newest packet, including audio still buffered by the resampler.
     let lag = Duration::from_secs_f64((released - cut) as f64 / f64::from(PARAKEET_SAMPLE_RATE));
-    if !release_audio(capture, elapsed, LOOKBACK + lag).is_some_and(|w| steady_room(&w)) {
-        return None;
-    }
+    let recent = release_audio(capture, elapsed, LOOKBACK + lag)?;
+    check_room(&recent, chunks.full_metal())?;
     let start = rec.samples.len() - available;
     Some((start..start + cut, expected_end))
 }
@@ -190,9 +224,16 @@ fn release_audio(
         .filter(|w| w.len() >= samples_for(required, PARAKEET_SAMPLE_RATE))
 }
 
-fn steady_room(window: &[f32]) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Quiet {
+    Steady,
+    // Only overlap a decode with the ordinary tail. Never end capture early.
+    DraftOnly,
+}
+
+fn check_room(window: &[f32], allow_draft: bool) -> Option<Quiet> {
     if window.len() < FRAME_SAMPLES {
-        return false;
+        return None;
     }
     // A rise from digital silence or a quiet microphone can be a new word.
     let mut lo = f32::INFINITY;
@@ -204,16 +245,21 @@ fn steady_room(window: &[f32]) -> bool {
         lo = lo.min(level);
         hi = hi.max(level);
     }
-    if hi > -50. || hi - lo > 18. {
-        return false;
-    }
+    let verdict = if hi <= -50. && hi - lo <= 18. {
+        Quiet::Steady
+    } else if allow_draft && hi <= -41. && hi - lo <= 28. {
+        Quiet::DraftOnly
+    } else {
+        return None;
+    };
     // One frame at half the normal speech threshold is enough to abstain.
     let raised: Vec<_> = window.iter().map(|x| (x * 32.).clamp(-1., 1.)).collect();
-    speech_detector::release_scores(&raised).is_some_and(|p| {
-        !p.is_empty()
-            && p.iter()
-                .all(|&v| f64::from(v) < speech_detector::THRESHOLD / 2.)
-    })
+    let scores = speech_detector::release_scores(&raised)?;
+    (!scores.is_empty()
+        && scores
+            .iter()
+            .all(|&v| f64::from(v) < speech_detector::THRESHOLD / 2.))
+    .then_some(verdict)
 }
 
 #[cfg(test)]

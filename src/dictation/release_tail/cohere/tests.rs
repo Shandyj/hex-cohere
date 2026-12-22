@@ -212,15 +212,15 @@ fn disabled_whole_missing_detector_and_gaps_keep_the_original_wait() {
 fn an_energy_rise_or_nonfinite_partial_frame_cannot_end_capture() {
     let _silent = speech_detector::override_for_test(Some(false));
     let mut x = sound(16000, 320, 0.001);
-    assert!(steady_room(&x));
-    assert!(!steady_room(&x[..FRAME_SAMPLES - 1]));
+    assert_eq!(check_room(&x, false), Some(Quiet::Steady));
+    assert!(check_room(&x[..FRAME_SAMPLES - 1], false).is_none());
     x[FRAME_SAMPLES..2 * FRAME_SAMPLES].fill(0.);
-    assert!(!steady_room(&x));
+    assert!(check_room(&x, false).is_none());
     let mut x = sound(16000, 320, 0.001);
     x.push(0.1);
-    assert!(!steady_room(&x));
+    assert!(check_room(&x, false).is_none());
     *x.last_mut().unwrap() = f32::NAN;
-    assert!(!steady_room(&x));
+    assert!(check_room(&x, false).is_none());
 }
 
 #[test]
@@ -315,4 +315,54 @@ fn speech_in_a_late_packet_blocks_the_shortcut_even_beyond_the_cut() {
         CohereTail::default().next(&mut cap, at, Duration::ZERO),
         normal
     );
+}
+
+#[test]
+fn a_noisier_draft_never_shortens_capture_or_overrides_the_detector() {
+    let window = sound(16_000, 340, 0.006);
+    for verdict in [None, Some(true), Some(false)] {
+        let _guard = speech_detector::override_for_test(verdict);
+        assert!(check_room(&window, false).is_none());
+        assert_eq!(
+            check_room(&window, true) == Some(Quiet::DraftOnly),
+            verdict == Some(false)
+        );
+        let mut rising = window.clone();
+        rising.extend(sound(16_000, 20, 0.));
+        assert!(check_room(&rising, true).is_none());
+        let mut partial = window.clone();
+        partial.push(f32::NAN);
+        assert!(check_room(&partial, true).is_none());
+    }
+}
+
+#[test]
+fn a_deferred_draft_waits_for_the_full_tail_and_cancels_on_a_late_word() {
+    for verdict in [Some(false), Some(true), None] {
+        let _quiet = speech_detector::override_for_test(Some(false));
+        let (mut cap, at) = recording(16_000, true, false);
+        let (chunks, complete) = PauseChunks::for_full_release_test();
+        cap.recording.as_mut().unwrap().pause_chunks = Some(Box::new(chunks));
+        cap.limit_stream_to(at, POST_RELEASE_TAIL);
+        let mut policy = CohereTail::begin(&mut cap, at);
+        let cancel = complete();
+        // A 20 dB change in the noise floor prevents an early finish.
+        cap.ingest(&sound(16_000, 80, 0.0001), at + FRESH);
+        assert_eq!(
+            policy.next(&mut cap, at, Duration::ZERO),
+            ReleaseTail::Waiting { growing: false }
+        );
+        assert!(policy.deferred);
+        assert!(!cancel.is_cancelled());
+        let _end = speech_detector::override_for_test(verdict);
+        cap.ingest(&sound(16_000, 120, 0.0001), at + POST_RELEASE_TAIL);
+        let expected = if verdict == Some(true) {
+            ReleaseTail::Waiting { growing: true }
+        } else {
+            ReleaseTail::Through(POST_RELEASE_TAIL)
+        };
+        assert_eq!(policy.next(&mut cap, at, Duration::ZERO), expected);
+        assert_eq!(cancel.is_cancelled(), verdict != Some(false));
+        assert!(!policy.deferred);
+    }
 }

@@ -93,16 +93,15 @@ pub(crate) fn contains_speech(samples: &[f32]) -> Option<bool> {
         CALLS.set(CALLS.get() + 1);
         #[cfg(target_os = "macos")]
         if BENCH.with(|session| session.borrow().is_some()) {
-            return BENCH.with(|session| {
-                hears_speech(session.borrow_mut().as_mut().unwrap(), samples).ok()
-            });
+            return BENCH
+                .with(|session| has_speech(session.borrow_mut().as_mut().unwrap(), samples).ok());
         }
         let _ = samples;
         OVERRIDE.with(|verdict| verdict.get())
     }
     #[cfg(not(test))]
     {
-        with_detector(|session| hears_speech(session, samples))
+        with_detector(|session| has_speech(session, samples))
     }
 }
 
@@ -144,16 +143,26 @@ pub(crate) fn release_scores(samples: &[f32]) -> Option<Vec<f32>> {
     }
 }
 
+/// A draft misses any later speech. Only speech continuing to the end
+/// warrants extending the recording. Both decisions use one detector pass.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WordEvidence {
+    Quiet,
+    Earlier,
+    Ongoing,
+}
+
 /// A word can start too late to qualify as a whole utterance. Two consecutive
 /// Silero frames warrant keeping the tail or discarding a cached draft.
 #[cfg(target_os = "macos")]
-pub(crate) fn possible_word(samples: &[f32], at_end: bool) -> Option<bool> {
+pub(crate) fn word_evidence(samples: &[f32]) -> Option<WordEvidence> {
     if !samples.iter().all(|s| s.is_finite()) {
         return None;
     }
     let peak = samples.iter().fold(0f32, |p, x| p.max(x.abs()));
     if peak < 0.0003 {
-        return Some(false);
+        return Some(WordEvidence::Quiet);
     }
     let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt();
     let gain = (0.035 / rms).min(0.85 / peak).clamp(1., 32.);
@@ -162,34 +171,32 @@ pub(crate) fn possible_word(samples: &[f32], at_end: bool) -> Option<bool> {
     if scores.is_empty() || scores.iter().any(|p| !p.is_finite()) {
         return None;
     }
-    Some(has_speech_pair(&scores, at_end))
+    Some(classify_pairs(&scores))
 }
 
-// A draft misses any later speech. Growing a recording only makes sense
-// while speech appears to continue at the end of the available audio.
 #[cfg(target_os = "macos")]
-fn has_speech_pair(scores: &[f32], at_end: bool) -> bool {
-    let start = if at_end {
-        scores.len().saturating_sub(2)
-    } else {
-        0
-    };
-    scores[start..]
+fn classify_pairs(scores: &[f32]) -> WordEvidence {
+    match scores
         .windows(2)
-        .any(|w| w.iter().all(|p| f64::from(*p) >= THRESHOLD))
+        .rposition(|w| w.iter().all(|p| f64::from(*p) >= THRESHOLD))
+    {
+        Some(i) if i + 2 == scores.len() => WordEvidence::Ongoing,
+        Some(_) => WordEvidence::Earlier,
+        None => WordEvidence::Quiet,
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn a_final_pair_can_extend_capture_but_an_earlier_pair_only_invalidates_a_draft() {
-    let over = [0.8, 0.6, 0.07];
-    assert!(has_speech_pair(&over, false));
-    assert!(!has_speech_pair(&over, true));
-    assert!(has_speech_pair(&[0., 0.45, 0.41], true));
-    assert!(!has_speech_pair(&[0.95], true));
-    assert!(!has_speech_pair(&[0.8, 0., 0.6], false));
-    assert_eq!(possible_word(&[f32::NAN], false), None);
-    assert_eq!(possible_word(&[0.; 4000], true), Some(false));
+    use WordEvidence::*;
+    assert_eq!(classify_pairs(&[0.8, 0.6, 0.07]), Earlier);
+    assert_eq!(classify_pairs(&[0., 0.45, 0.41]), Ongoing);
+    assert_eq!(classify_pairs(&[0.8, 0.6, 0., 0.8, 0.9]), Ongoing);
+    assert_eq!(classify_pairs(&[0.95]), Quiet);
+    assert_eq!(classify_pairs(&[0.8, 0., 0.6]), Quiet);
+    assert_eq!(word_evidence(&[f32::NAN]), None);
+    assert_eq!(word_evidence(&[0.; 4000]), Some(Quiet));
 }
 
 /// Whether 16 kHz mono `samples` are digital silence, which needs no detector
@@ -224,7 +231,7 @@ pub(crate) fn installed_speech(samples: &[f32]) -> bool {
         *state = State::Loaded(session);
     }
     match &mut *state {
-        State::Loaded(s) => segments(s, samples).is_ok_and(|v| !v.is_empty()),
+        State::Loaded(s) => has_speech(s, samples).unwrap_or(false),
         _ => false,
     }
 }
@@ -289,11 +296,16 @@ fn with_detector<T>(run: impl FnOnce(&mut VadSession) -> Result<T>) -> Option<T>
     match run(session) {
         Ok(value) => Some(value),
         Err(error) => {
-            if !RUN_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
-                tracing::warn!(%error, "speech detection failed");
-            }
+            log_run_failure(&error);
             None
         }
+    }
+}
+
+#[cfg(not(test))]
+fn log_run_failure(error: &color_eyre::eyre::Report) {
+    if !RUN_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(%error, "speech detection failed");
     }
 }
 
@@ -381,45 +393,89 @@ fn load(path: &Path) -> Result<VadSession> {
     Ok(model.vad_session()?)
 }
 
-/// Silero scores 512-sample frames. Six consecutive complete positive
-/// frames are longer than 160 ms even if the very next frame ends speech.
-/// A prefix's *last segment* alone isn't proof: offline segmentation treats
-/// the artificial end as the end of any pending silence.
-fn hears_speech(session: &mut VadSession, samples: &[f32]) -> Result<bool> {
-    const FRAME: usize = 512;
-    const BLOCK: usize = 32 * FRAME;
-    if samples.len() <= BLOCK {
-        return Ok(!segments(session, samples)?.is_empty());
-    }
-    let prefix = &samples[..BLOCK];
-    if prefix.iter().any(|&x| x != 0.) {
-        session.stream_reset();
-        let result = session.stream_feed(prefix);
-        session.stream_reset();
-        let mut active = 0;
-        for p in result?.probs {
-            if f64::from(p) >= THRESHOLD {
-                active += FRAME;
-                if active > MIN_SPEECH_MS as usize * 16 {
-                    return Ok(true);
-                }
-            } else {
-                active = 0;
-            }
-        }
-    } else if samples[BLOCK..].iter().all(|&x| x == 0.) {
-        return Ok(false);
-    }
-    // No decisive run. Let native segmentation apply its exact hysteresis,
-    // minimum duration and final padding, with all recurrent context.
-    Ok(!segments(session, samples)?.is_empty())
-}
-
-/// Whether one run hears speech, for the ignored tests that load the real
-/// detector.
+/// Whether one full run hears speech, for the ignored tests that load the
+/// real detector.
 #[cfg(test)]
 fn detect(session: &mut VadSession, samples: &[f32]) -> Result<bool> {
     Ok(!segments(session, samples)?.is_empty())
+}
+
+/// Samples in one Silero frame at 16 kHz (32 ms).
+const FRAME_SAMPLES: usize = 512;
+
+/// Frames scored per early block. Blocks under 16 frames run on one CPU
+/// thread, which is cheaper for this little audio than waking a pool.
+const EARLY_BLOCK_FRAMES: usize = 15;
+
+/// Early blocks scored before giving up: about 1.4 s from the clip's start.
+const EARLY_BLOCKS: usize = 3;
+
+/// Shorter clips go straight to the full run; the early check saves little.
+const EARLY_MIN_SAMPLES: usize = 2 * 16_000;
+
+/// Consecutive frames at or above `THRESHOLD` that prove the full run finds a
+/// segment: a run like this resets any pending silence, so the segment it
+/// belongs to lasts at least 6 × 32 = 192 ms, strictly above
+/// `MIN_SPEECH_MS`, and padding only widens it.
+const CONFIRMING_FRAMES: usize = (MIN_SPEECH_MS as usize * 16) / FRAME_SAMPLES + 1;
+
+/// Whether 16 kHz mono `samples` hold speech, the same answer as a full run.
+/// Speech near the start of a clip is confirmed from a short prefix scored as
+/// a stream, whose CPU scores equal a run's; anything else, including a feed
+/// error, falls back to the full run from the clip's start.
+fn has_speech(session: &mut VadSession, samples: &[f32]) -> Result<bool> {
+    if confirms_speech_early(session, samples) {
+        return Ok(true);
+    }
+    Ok(!segments(session, samples)?.is_empty())
+}
+
+fn confirms_speech_early(session: &mut VadSession, samples: &[f32]) -> bool {
+    // Non-finite audio keeps the full run's error, wherever it sits.
+    if samples.len() < EARLY_MIN_SAMPLES || !samples.iter().all(|sample| sample.is_finite()) {
+        return false;
+    }
+    session.stream_reset();
+    let mut streak = SpeechStreak::default();
+    let mut confirmed = false;
+    for block in samples
+        .as_chunks::<{ EARLY_BLOCK_FRAMES * FRAME_SAMPLES }>()
+        .0
+        .iter()
+        .take(EARLY_BLOCKS)
+    {
+        let Ok(result) = session.stream_feed(block) else {
+            break;
+        };
+        if streak.extend(&result.probs) {
+            confirmed = true;
+            break;
+        }
+    }
+    session.stream_reset();
+    confirmed
+}
+
+/// Consecutive speech frames seen so far across a stream's probabilities.
+#[derive(Default)]
+struct SpeechStreak(usize);
+
+impl SpeechStreak {
+    /// Adds the next frames' probabilities; true once enough consecutive
+    /// frames reach the threshold.
+    fn extend(&mut self, probs: &[f32]) -> bool {
+        for &prob in probs {
+            if f64::from(prob) >= THRESHOLD {
+                self.0 += 1;
+                if self.0 >= CONFIRMING_FRAMES {
+                    return true;
+                }
+            } else {
+                self.0 = 0;
+            }
+        }
+        false
+    }
 }
 
 fn segments(session: &mut VadSession, samples: &[f32]) -> Result<Vec<VadSegment>> {
@@ -570,6 +626,25 @@ mod tests {
     }
 
     #[test]
+    fn speech_is_confirmed_only_by_a_long_enough_streak() {
+        assert_eq!(
+            CONFIRMING_FRAMES, 6,
+            "192 ms, the first length above 160 ms"
+        );
+
+        let mut streak = SpeechStreak::default();
+        assert!(!streak.extend(&[0.9; 5]), "160 ms is not above the minimum");
+        assert!(
+            streak.extend(&[0.4]),
+            "the threshold itself counts as speech"
+        );
+
+        let mut broken = SpeechStreak::default();
+        assert!(!broken.extend(&[0.9, 0.9, 0.9, 0.39, 0.9, 0.9, 0.9, 0.9, 0.9]));
+        assert!(broken.extend(&[0.9]), "a streak carries across blocks");
+    }
+
+    #[test]
     fn a_corrupt_detector_file_is_not_loaded() {
         let path = std::env::temp_dir().join(format!(
             "hex-corrupt-speech-detector-{}.gguf",
@@ -617,7 +692,7 @@ mod tests {
             let mut samples = vec![0.; delay * 16_000];
             samples.extend(speech.iter().map(|x| x * gain));
             assert_eq!(detect(&mut session, &samples).unwrap(), expected);
-            assert_eq!(hears_speech(&mut session, &samples).unwrap(), expected);
+            assert_eq!(has_speech(&mut session, &samples).unwrap(), expected);
         }
     }
 
@@ -626,6 +701,31 @@ mod tests {
     fn real_detector_hears_speech() {
         let mut session = load(Path::new(&std::env::var("HEX_VAD_MODEL").unwrap())).unwrap();
         assert!(detect(&mut session, &clip("HEX_VAD_SPEECH_WAV")).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires HEX_VAD_MODEL, HEX_VAD_SPEECH_WAV and HEX_VAD_WHISPER_WAV"]
+    fn real_detector_early_check_agrees_with_a_full_run() {
+        let mut session = load(Path::new(&std::env::var("HEX_VAD_MODEL").unwrap())).unwrap();
+        let mut clips = vec![
+            vec![0.0; 5 * 16_000],
+            clip("HEX_VAD_SPEECH_WAV"),
+            clip("HEX_VAD_WHISPER_WAV"),
+        ];
+        for index in 1..clips.len() {
+            let mut late = vec![0.0; 2 * 16_000];
+            late.extend_from_slice(&clips[index]);
+            clips.push(late);
+        }
+        for samples in &clips {
+            // Twice each, so a stream left behind would show on the next clip.
+            for _ in 0..2 {
+                assert_eq!(
+                    has_speech(&mut session, samples).unwrap(),
+                    detect(&mut session, samples).unwrap()
+                );
+            }
+        }
     }
 
     #[test]

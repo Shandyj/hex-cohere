@@ -42,6 +42,7 @@ pub enum TranscriptionModelId {
     IvritWhisperLargeV3Turbo,
     CohereTranscribe,
     CohereTranscribe2,
+    CohereTranscribe2Metal,
     CohereTranscribe2Nano,
     CohereTranscribe2NanoMetal,
     UnderdogBark3Pro,
@@ -84,6 +85,7 @@ impl TranscriptionModelId {
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
             Self::CohereTranscribe => "cohere_transcribe",
             Self::CohereTranscribe2 => "cohere_transcribe_2",
+            Self::CohereTranscribe2Metal => "cohere_transcribe_2_metal",
             Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
             Self::CohereTranscribe2NanoMetal => "cohere_transcribe_2_nano_metal",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
@@ -110,11 +112,19 @@ impl TranscriptionModelId {
         matches!(self, Self::Custom(_) | Self::ParakeetUltra)
     }
 
+    /// Whether this model runs on the macOS `cohere-metal` engine.
+    pub const fn is_cohere_metal(self) -> bool {
+        matches!(
+            self,
+            Self::CohereTranscribe2Metal | Self::CohereTranscribe2NanoMetal
+        )
+    }
+
     /// Whether a saved choice of this model stays saved while it can't run on
     /// this host (a Labs-gated model, or a hardware-gated runtime like
     /// cohere-metal), while the listener runs [`super::custom_models::runnable`].
     pub const fn keeps_saved_when_unavailable(self) -> bool {
-        self.is_labs_gated() || matches!(self, Self::CohereTranscribe2NanoMetal)
+        self.is_labs_gated() || self.is_cohere_metal()
     }
 }
 
@@ -135,6 +145,7 @@ impl FromStr for TranscriptionModelId {
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
             "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
+            "cohere_transcribe_2_metal" => Ok(Self::CohereTranscribe2Metal),
             "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
             "cohere_transcribe_2_nano_metal" => Ok(Self::CohereTranscribe2NanoMetal),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
@@ -270,6 +281,13 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
+        "en" if definition(TranscriptionModelId::CohereTranscribe2NanoMetal).available() => &[
+            (
+                TranscriptionModelId::CohereTranscribe2NanoMetal,
+                Recommended,
+            ),
+            (ParakeetUnifiedEnglish, Vocabulary),
+        ],
         "en" => &[
             (ParakeetUnifiedEnglish, Recommended),
             (CohereTranscribe2, MostAccurate),
@@ -408,7 +426,7 @@ pub fn validate_saved(selection: &TranscriptionSelection) -> Result<()> {
         }
         return Ok(());
     }
-    if selection.model == TranscriptionModelId::CohereTranscribe2NanoMetal {
+    if selection.model.is_cohere_metal() {
         if !is_known_language(&selection.language) {
             bail!("unsupported transcription language: {}", selection.language);
         }
@@ -534,7 +552,7 @@ pub fn is_installed(model: &ModelDefinition, language: &str) -> bool {
         #[cfg(not(target_os = "macos"))]
         ModelRuntime::AppleSpeech => false,
         #[cfg(target_os = "macos")]
-        ModelRuntime::CohereMetal => crate::cohere_metal::bundle::is_installed(),
+        ModelRuntime::CohereMetal => crate::cohere_metal::bundle::is_installed(model.id),
         #[cfg(not(target_os = "macos"))]
         ModelRuntime::CohereMetal => false,
     }
@@ -604,7 +622,7 @@ pub fn remove_installed(model: &ModelDefinition) -> Result<()> {
             remove_installed_at(&path)
         }
         #[cfg(target_os = "macos")]
-        ModelRuntime::CohereMetal => crate::cohere_metal::bundle::remove(),
+        ModelRuntime::CohereMetal => crate::cohere_metal::bundle::remove(model.id),
         #[cfg(not(target_os = "macos"))]
         ModelRuntime::CohereMetal => {
             bail!("{} is only available on macOS", model.name)
@@ -787,7 +805,12 @@ pub fn download_with_stage_progress(
         }
         #[cfg(target_os = "macos")]
         ModelRuntime::CohereMetal => {
-            return crate::cohere_metal::bundle::install(canceled, downloaded_bytes, stage);
+            return crate::cohere_metal::bundle::install(
+                model.id,
+                canceled,
+                downloaded_bytes,
+                stage,
+            );
         }
         #[cfg(not(target_os = "macos"))]
         ModelRuntime::CohereMetal => {
@@ -973,7 +996,7 @@ fn verification_receipt_path(model_path: &Path) -> PathBuf {
 
 /// The best starting selection for a dictation language: its first
 /// recommended runtime model. Unknown languages fall back to English, so an
-/// English system starts with Parakeet Unified English.
+/// English system starts with Metal Nano where supported.
 pub fn recommended_selection(language: &str) -> TranscriptionSelection {
     let language = LANGUAGES
         .iter()
@@ -1334,13 +1357,24 @@ mod tests {
     #[test]
     fn recommendations_are_language_specific() {
         let english = choices_for_runtime("en");
-        assert_eq!(
-            english[0].model.id,
-            TranscriptionModelId::ParakeetUnifiedEnglish
-        );
         assert_eq!(english[0].recommendation, Recommendation::Recommended);
-        assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe2);
-        assert_eq!(english[1].recommendation, Recommendation::MostAccurate);
+        if definition(TranscriptionModelId::CohereTranscribe2NanoMetal).available() {
+            assert_eq!(
+                english[0].model.id,
+                TranscriptionModelId::CohereTranscribe2NanoMetal
+            );
+            assert_eq!(
+                english[1].model.id,
+                TranscriptionModelId::ParakeetUnifiedEnglish
+            );
+        } else {
+            assert_eq!(
+                english[0].model.id,
+                TranscriptionModelId::ParakeetUnifiedEnglish
+            );
+            assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe2);
+            assert_eq!(english[1].recommendation, Recommendation::MostAccurate);
+        }
         let mandarin = choices_for_runtime("zh");
         assert_eq!(mandarin[0].model.id, TranscriptionModelId::Qwen3Asr06B);
         assert_eq!(mandarin[0].recommendation, Recommendation::Recommended);
@@ -1580,6 +1614,10 @@ mod tests {
             (
                 TranscriptionModelId::CohereTranscribe2,
                 "cohere_transcribe_2",
+            ),
+            (
+                TranscriptionModelId::CohereTranscribe2Metal,
+                "cohere_transcribe_2_metal",
             ),
             (
                 TranscriptionModelId::CohereTranscribe2Nano,
@@ -2468,65 +2506,70 @@ mod tests {
 
     #[test]
     fn cohere_metal_availability_follows_reason_and_saved_choice_survives() {
-        let metal = definition(TranscriptionModelId::CohereTranscribe2NanoMetal);
-        assert!(matches!(metal.runtime, ModelRuntime::CohereMetal));
-        assert!(metal.runtime.is_hex_managed());
-        assert!(!metal.runtime.is_gguf());
-        assert!(!metal.id.is_labs_gated());
-        assert!(metal.id.keeps_saved_when_unavailable());
+        for id in [
+            TranscriptionModelId::CohereTranscribe2NanoMetal,
+            TranscriptionModelId::CohereTranscribe2Metal,
+        ] {
+            let metal = definition(id);
+            assert!(matches!(metal.runtime, ModelRuntime::CohereMetal));
+            assert!(metal.runtime.is_hex_managed());
+            assert!(!metal.runtime.is_gguf());
+            assert!(!metal.id.is_labs_gated());
+            assert!(metal.id.keeps_saved_when_unavailable());
 
-        assert_eq!(
-            metal.available_with_cohere_metal(false, false, None),
-            cfg!(target_os = "macos")
-        );
-        assert!(!metal.available_with_cohere_metal(false, false, Some("requires macOS 26")));
-        assert!(!metal.available_with_cohere_metal(true, true, Some("requires Apple9/M3 GPU")));
-
-        for language in [AUTO_LANGUAGE, "en", "fr", "de", "es"] {
-            assert!(
-                choices_for_runtime(language)
-                    .iter()
-                    .all(|choice| choice.model.id != metal.id),
-                "cohere-metal is never recommended ({language})"
+            assert_eq!(
+                metal.available_with_cohere_metal(false, false, None),
+                cfg!(target_os = "macos")
             );
-        }
+            assert!(!metal.available_with_cohere_metal(false, false, Some("requires macOS 26")));
+            assert!(!metal.available_with_cohere_metal(true, true, Some("requires Apple9/M3 GPU")));
 
-        let saved_fr = TranscriptionSelection {
-            model: metal.id,
-            language: "fr".into(),
-        };
-        assert!(validate_saved(&saved_fr).is_ok());
-        assert!(
-            validate_saved(&TranscriptionSelection {
+            for language in [AUTO_LANGUAGE, "fr", "de", "es"] {
+                assert!(
+                    choices_for_runtime(language)
+                        .iter()
+                        .all(|choice| choice.model.id != metal.id),
+                    "cohere-metal is only recommended for English ({language})"
+                );
+            }
+
+            let saved_fr = TranscriptionSelection {
+                model: metal.id,
+                language: "fr".into(),
+            };
+            assert!(validate_saved(&saved_fr).is_ok());
+            assert!(
+                validate_saved(&TranscriptionSelection {
+                    model: metal.id,
+                    language: "ru".into(),
+                })
+                .is_err()
+            );
+            assert!(
+                validate_saved(&TranscriptionSelection {
+                    model: metal.id,
+                    language: AUTO_LANGUAGE.into(),
+                })
+                .is_err()
+            );
+            assert!(
+                validate_saved(&TranscriptionSelection {
+                    model: metal.id,
+                    language: "unknown".into(),
+                })
+                .is_err()
+            );
+
+            let choice_ok = crate::app_settings::KeyboardModelChoice {
+                model: metal.id,
+                language: "en".into(),
+            };
+            assert!(choice_ok.validate().is_ok());
+            let choice_bad = crate::app_settings::KeyboardModelChoice {
                 model: metal.id,
                 language: "ru".into(),
-            })
-            .is_err()
-        );
-        assert!(
-            validate_saved(&TranscriptionSelection {
-                model: metal.id,
-                language: AUTO_LANGUAGE.into(),
-            })
-            .is_err()
-        );
-        assert!(
-            validate_saved(&TranscriptionSelection {
-                model: metal.id,
-                language: "unknown".into(),
-            })
-            .is_err()
-        );
-
-        let choice_ok = crate::app_settings::KeyboardModelChoice {
-            model: metal.id,
-            language: "en".into(),
-        };
-        assert!(choice_ok.validate().is_ok());
-        let choice_bad = crate::app_settings::KeyboardModelChoice {
-            model: metal.id,
-            language: "ru".into(),
-        };
-        assert!(choice_bad.validate().is_err());
+            };
+            assert!(choice_bad.validate().is_err());
+        }
     }
 }

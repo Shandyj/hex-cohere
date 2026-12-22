@@ -193,7 +193,7 @@ fn model_row(ui: &Ui, p: Paint, entry: &Entry) -> El {
     let def = &entry.def;
     // The row is named by the model; its other lines stay readable inside.
     let mut title = row().key("title").gap(8.0).center_y().child(
-        text(def.name.as_ref())
+        text(facts::name(def, false))
             .key("name")
             .font(p.k.ty.ui_medium)
             .color(p.text())
@@ -213,16 +213,9 @@ fn model_row(ui: &Ui, p: Paint, entry: &Entry) -> El {
     // The name and why you'd pick it read as one block; the facts and
     // notes under it sit a step apart.
     let mut head = col().key("head").gap(2.0).child(title);
-    let blurb = facts::blurb(def);
-    if !blurb.is_empty() {
+    if !def.id.is_custom() {
         // The description shares the name's size, so the row has two sizes.
-        head = head.child(
-            text(blurb)
-                .key("blurb")
-                .font(p.k.ty.ui)
-                .color(p.muted())
-                .wrap(),
-        );
+        head = head.child(facts::description(def, p, p.k.ty.ui));
     }
     let mut below =
         col()
@@ -336,7 +329,7 @@ fn delete_button(ui: &Ui, p: Paint, entry: &Entry, free: bool) -> Option<El> {
         return Some(
             rune_kit::Button::new(tr("Forget"))
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(move |ui: &mut Ui, _| delete(ui, id))
+                .on_press(move |ui: &mut Ui| delete(ui, id))
                 .build_small_push(p.k)
                 .key("delete-model"),
         );

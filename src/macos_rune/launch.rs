@@ -23,10 +23,18 @@ pub(super) fn setup(
     settings: &mut crate::app_settings::AppSettings,
     probing: bool,
 ) -> Option<bool> {
+    // On a first launch the default may have been chosen before the GPU
+    // probe finished. Resolve it on the worker, without changing a saved choice.
     if probing
-        && settings.transcription.model
-            == crate::transcription::models::TranscriptionModelId::CohereTranscribe2NanoMetal
+        && settings.transcription.language == "en"
+        && crate::app_settings::path().is_ok_and(|p| matches!(p.try_exists(), Ok(false)))
     {
+        if crate::cohere_metal::support::pending() {
+            return None;
+        }
+        settings.transcription = crate::transcription::models::recommended_selection("en");
+        settings.apply_runtime();
+    } else if probing && settings.transcription.model.is_cohere_metal() {
         if crate::cohere_metal::support::pending() {
             return None;
         }

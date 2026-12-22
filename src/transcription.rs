@@ -28,6 +28,7 @@ pub(crate) mod local_transcriber;
 pub(crate) mod model_benchmarks;
 pub(crate) mod model_details;
 pub(crate) mod models;
+pub(crate) mod noisy_speech;
 pub(crate) mod other_model;
 pub(crate) mod pause_segmenter;
 pub(crate) mod pieces;
@@ -239,9 +240,7 @@ impl WarmTranscriber {
         match &self.active {
             Some(Transcriber::Gguf(model)) => model.model_id(),
             Some(Transcriber::AppleSpeech(_)) => Some(TranscriptionModelId::AppleSpeech),
-            Some(Transcriber::CohereMetal(_)) => {
-                Some(TranscriptionModelId::CohereTranscribe2NanoMetal)
-            }
+            Some(Transcriber::CohereMetal(model)) => Some(model.selection().model),
             None => None,
         }
     }
@@ -329,6 +328,12 @@ impl WarmTranscriber {
         }
     }
 
+    /// Brings the loaded model's weights back before a dictation's audio
+    /// arrives (see [`Transcriber::prewarm`]); nothing loaded, nothing to warm.
+    pub(crate) fn prewarm(&mut self) -> Result<()> {
+        self.active.as_mut().map_or(Ok(()), Transcriber::prewarm)
+    }
+
     /// The loaded model, without switching or loading one.
     pub(crate) fn active(&mut self) -> Option<&mut Transcriber> {
         self.active.as_mut()
@@ -347,6 +352,10 @@ impl WarmTranscriber {
             .as_ref()
             .is_some_and(|model| model.matches_selection(selection))
         {
+            // Validate before dropping the resident model, then unload it
+            // first so two models are never loaded in GPU memory at once.
+            models::validate(selection)?;
+            self.active = None;
             let candidate = Transcriber::load_selection(selection)?;
             self.active = Some(candidate);
         }

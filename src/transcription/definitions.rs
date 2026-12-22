@@ -23,6 +23,15 @@ use super::artifacts::{
 use super::languages::LANGUAGES;
 use super::models::TranscriptionModelId;
 
+/// Whether a family that takes a language hint runs a language-agnostic
+/// `auto` mode when it gets none, though its runtime reports no detection:
+/// GigaAM Multilingual's language table keeps a learned `auto` row (slot 0)
+/// ahead of its codes, and a run with no hint conditions on it. The model
+/// does not report which language it heard.
+pub(crate) fn has_auto_slot(architecture: &str) -> bool {
+    architecture == "gigaam"
+}
+
 /// A model definition: the catalog's, or one built from an import's manifest.
 ///
 /// Catalog entries keep every string 'static. An import owns the strings its
@@ -410,7 +419,7 @@ impl ModelDefinition {
             ModelRuntime::Gguf(artifact) => Some(artifact.bytes),
             ModelRuntime::AppleSpeech => None,
             #[cfg(target_os = "macos")]
-            ModelRuntime::CohereMetal => Some(crate::cohere_metal::bundle::TOTAL_BYTES),
+            ModelRuntime::CohereMetal => crate::cohere_metal::bundle::total_bytes_for(self.id),
             #[cfg(not(target_os = "macos"))]
             ModelRuntime::CohereMetal => None,
         }
@@ -593,6 +602,17 @@ pub const MODELS: &[ModelDefinition] = &[
         languages: languages(COHERE_LANGUAGES),
         accepts_language_hint: true,
         supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2Metal,
+        name: text("Cohere Transcribe 2 (cohere-metal, 8-bit)"),
+        realtime: "On device",
+        word_error_rate: None,
+        streams: false,
+        runtime: ModelRuntime::CohereMetal,
+        languages: languages(COHERE_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: false,
     },
     ModelDefinition {
         id: TranscriptionModelId::CohereTranscribe2Nano,

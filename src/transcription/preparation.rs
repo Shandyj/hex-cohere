@@ -285,6 +285,7 @@ mod tests {
         assert!(std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_some());
         assert!(std::env::var_os("HEX_COHERE_METAL_LOCAL_BUNDLE").is_some());
         bundle::install(
+            TranscriptionModelId::CohereTranscribe2NanoMetal,
             &AtomicBool::new(false),
             &AtomicU64::new(0),
             &AtomicU8::new(0),

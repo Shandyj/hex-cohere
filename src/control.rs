@@ -152,6 +152,18 @@ pub enum ControlCommand {
     MeetingRestoreTranscript {
         id: String,
     },
+    /// Labs › Import audio from the command line (macOS): import the audio
+    /// file at absolute `path` as a meeting, as Meetings › Import audio…
+    /// does. Answers with the new meeting's id once the import is under way.
+    MeetingImport {
+        path: std::path::PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Where the meeting sits in the list, in Unix milliseconds; the
+        /// moment of import when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+    },
     SettingsGet {
         #[serde(default)]
         key: Option<String>,
@@ -533,24 +545,50 @@ pub enum PrintedTranscript {
 /// One transcript can answer more than one command: a `stop --print` of a
 /// print-only dictation joins the start's reply.
 #[derive(Clone, Debug)]
-pub struct PrintReply(Vec<SyncSender<PrintedTranscript>>);
+pub enum PrintReply {
+    Commands(Vec<SyncSender<PrintedTranscript>>),
+    /// A private capture. A concurrent `stop --print` must not receive it.
+    #[cfg(target_os = "macos")]
+    Translation(u64),
+}
 
 impl PrintReply {
     pub fn channel() -> (Self, Receiver<PrintedTranscript>) {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        (Self(vec![sender]), receiver)
+        (Self::Commands(vec![sender]), receiver)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn is_translation(&self) -> bool {
+        matches!(self, Self::Translation(_))
     }
 
     /// Answers both this reply's command and `other`'s with one transcript.
-    pub fn join(mut self, other: Self) -> Self {
-        self.0.extend(other.0);
-        self
+    pub fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Commands(mut replies), Self::Commands(extra)) => {
+                replies.extend(extra);
+                Self::Commands(replies)
+            }
+            #[cfg(target_os = "macos")]
+            (private @ Self::Translation(_), command)
+            | (command, private @ Self::Translation(_)) => {
+                command.send(PrintedTranscript::NotRecording);
+                private
+            }
+        }
     }
 
     /// Answers every waiting command; one that gave up is not told.
     pub fn send(self, transcript: PrintedTranscript) {
-        for reply in self.0 {
-            let _ = reply.send(transcript.clone());
+        match self {
+            Self::Commands(replies) => {
+                for reply in replies {
+                    let _ = reply.send(transcript.clone());
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Self::Translation(id) => crate::translate::transcript(id, transcript),
         }
     }
 }
@@ -1548,6 +1586,15 @@ mod tests {
         std::fs::remove_dir_all(models).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_printing_stop_cannot_read_a_translation() {
+        let (stop, receiver) = PrintReply::channel();
+        let destination = PrintReply::Translation(17).join(stop);
+        assert!(matches!(destination, PrintReply::Translation(17)));
+        assert_eq!(receiver.try_recv(), Ok(PrintedTranscript::NotRecording));
+    }
+
     #[test]
     fn a_printing_stop_answers_through_its_reply_channel() {
         let wait = Duration::from_millis(50);
@@ -1775,6 +1822,11 @@ mod tests {
             },
             ControlCommand::MeetingRestoreTranscript {
                 id: "1790000500000-1002".into(),
+            },
+            ControlCommand::MeetingImport {
+                path: "/Users/someone/Recordings/standup.m4a".into(),
+                title: Some("Weekly standup".into()),
+                started_at_ms: Some(1_790_000_500_000),
             },
             ControlCommand::SettingsGet { key: None },
             ControlCommand::SettingsSet {

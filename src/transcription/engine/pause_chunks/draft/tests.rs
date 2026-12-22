@@ -1,5 +1,6 @@
 use super::*;
 use crate::transcription::engine::{ModelSlot, Reply, TranscriptionEngine};
+use crate::transcription::models::TranscriptionModelId;
 use crate::transcription::pause_segmenter::tests::utterance;
 use crate::transcription::{Transcriber, WarmTranscriber};
 use std::sync::mpsc::{self, Receiver};
@@ -277,7 +278,7 @@ fn release_requires_both_the_fresh_audio_verdict_and_the_exact_end() {
         complete(next(&rx), &prefix);
         assert!(!chunks.confirmed_speech(prefix.len()));
         if verified {
-            chunks.verify_release_draft();
+            chunks.check_release_draft(true);
             assert!(chunks.confirmed_speech(prefix.len()));
         }
         assert!(!chunks.reusable_for(&chunks.selection, &[], false));
@@ -290,6 +291,23 @@ fn release_requires_both_the_fresh_audio_verdict_and_the_exact_end() {
         assert_eq!(result.is_some(), hit);
         assert!(rx.try_recv().is_err());
     }
+}
+
+#[test]
+fn a_failed_fresh_check_cancels_the_running_draft_before_finish() {
+    let (mut chunks, rx) = setup(TranscriptionModelId::CohereTranscribe2Metal, true, false);
+    let prefix = short();
+    chunks.stop_drafting();
+    chunks.draft_at_release(&prefix, prefix.len() + 1_280);
+    let command = next(&rx);
+    assert!(!command.cancel.is_cancelled());
+    chunks.check_release_draft(false);
+    assert!(command.cancel.is_cancelled());
+    assert!(
+        !chunks.can_draft_at_release(),
+        "still draining the first request"
+    );
+    assert!(chunks.into_finish().is_none());
 }
 
 #[test]
@@ -333,7 +351,7 @@ fn release_respects_the_lab_and_cancels_work_that_never_started() {
     assert!(rx.try_recv().is_err());
     chunks.stop_drafting();
     chunks.draft_at_release(&prefix, prefix.len() + 1_280);
-    chunks.verify_release_draft();
+    chunks.check_release_draft(true);
     assert!(chunks.into_finish().is_none());
     assert!(next(&rx).cancel.is_cancelled());
 }
@@ -370,4 +388,117 @@ fn draft_boundary_is_measured_in_complete_frames() {
     assert!(rx.try_recv().is_err());
     chunks.observe(&audio);
     assert!(next(&rx).draft.is_some());
+}
+
+fn full() -> (PauseChunks, Receiver<Command>) {
+    setup(TranscriptionModelId::CohereTranscribe2Metal, true, false)
+}
+
+#[test]
+fn deferred_release_needs_a_new_verdict_and_the_later_exact_end() {
+    let prefix = short();
+    let end = prefix.len() + 1_280;
+    for (verdict, extra, accepted) in [
+        (None, 1_920, false),
+        (Some(true), 0, false),
+        (Some(true), 1_919, false),
+        (Some(true), 1_920, true),
+        (Some(false), 1_920, false),
+    ] {
+        let (mut chunks, rx) = full();
+        chunks.stop_drafting();
+        chunks.draft_at_release(&prefix, end);
+        complete(next(&rx), &prefix);
+        assert!(!chunks.defer_release_draft(PauseChunks::WINDOW_SAMPLES));
+        assert!(chunks.defer_release_draft(1_920));
+        assert!(!chunks.confirmed_speech(prefix.len()));
+        if let Some(quiet) = verdict {
+            chunks.check_release_draft(quiet);
+        }
+        let mut clip = prefix.clone();
+        clip.resize(end + extra, 0.);
+        let _quiet = speech_detector::override_for_test(Some(false));
+        let result = chunks.into_finish().and_then(|f| f.draft?.take(&clip));
+        assert_eq!(result.is_some(), accepted);
+        assert!(rx.try_recv().is_err());
+    }
+    let (mut nano, _rx) = metal();
+    nano.stop_drafting();
+    nano.draft_at_release(&prefix, end);
+    assert!(!nano.defer_release_draft(1_920));
+}
+
+#[test]
+fn early_pause_keeps_the_original_window_boundary_with_or_without_drafts() {
+    for enabled in [false, true] {
+        let (mut chunks, rx) = setup(TranscriptionModelId::CohereTranscribe2Metal, enabled, false);
+        let mut audio = utterance(&[(17_200, 1_400)], -64.);
+        chunks.observe(&audio);
+        let first = next(&rx);
+        assert!(first.draft.is_none());
+        assert_eq!(first.samples.len(), chunks.sealed_end());
+        assert!(chunks.sealed_end() > 17 * 16_000);
+        audio.extend(utterance(&[(8_000, 1_400), (6_000, 1_200)], -64.));
+        let window = PauseChunks::WINDOW_SAMPLES;
+        chunks.observe(&audio[..window - 1]);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(chunks.submitted_chunks(), 1);
+        chunks.observe(&audio[..window]);
+        let second = next(&rx);
+        assert!(second.draft.is_none());
+        assert_eq!(
+            first.samples.len() + second.samples.len(),
+            chunks.sealed_end()
+        );
+        assert_eq!(chunks.submitted_chunks(), 2);
+        assert_eq!(chunks.sealed_end(), 34_500 * 16);
+    }
+}
+
+#[test]
+fn the_release_packet_cannot_seal_a_second_request_behind_a_full_draft() {
+    let (mut chunks, rx) = full();
+    let mut audio = utterance(&[(17_200, 0)], -64.);
+    chunks.observe(&audio);
+    chunks.stop_drafting();
+    chunks.draft_at_release(&audio, audio.len() + 1_280);
+    assert!(next(&rx).draft.is_some());
+    audio.extend(utterance(&[(0, 1_400)], -64.));
+    chunks.observe(&audio);
+    assert_eq!(chunks.sealed_end(), 0);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn full_model_window_cut_is_absolute_and_waits_for_one_more_sample() {
+    let (mut chunks, rx) = full();
+    let n = PauseChunks::WINDOW_SAMPLES;
+    let mut audio = vec![0.; n];
+    chunks.observe(&audio);
+    assert!(rx.try_recv().is_err());
+    audio.push(0.);
+    chunks.observe(&audio);
+    let first = next(&rx);
+    assert_eq!(first.samples.len(), 30 * 16_000);
+    assert!(first.draft.is_none());
+    audio.resize(n + first.samples.len() + 1, 0.);
+    chunks.observe(&audio);
+    assert_eq!(next(&rx).samples.len(), 30 * 16_000);
+    assert_eq!(chunks.sealed_end(), 60 * 16_000);
+    assert!(rx.try_recv().is_err());
+}
+
+impl PauseChunks {
+    /// Complete the microphone guard's single request without a real model.
+    pub(crate) fn for_full_release_test() -> (Self, impl FnOnce() -> CancelToken) {
+        let (chunks, rx) = full();
+        (chunks, move || {
+            let command = next(&rx);
+            let cancel = command.cancel.clone();
+            let samples = command.samples.clone();
+            complete(command, &samples);
+            assert!(rx.try_recv().is_err());
+            cancel
+        })
+    }
 }
