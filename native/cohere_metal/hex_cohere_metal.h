@@ -1,5 +1,5 @@
 // Hex fork: C interface to cohere-metal (github.com/BradleyFarquharson/cohere-metal
-// @ 03ee5b8c0597c8bd414875944ddacbac96985d58), implemented in Swift with
+// at the pinned submodule revision), implemented in Swift with
 // @_cdecl in native/cohere_metal/bridge.swift and called from src/cohere_metal/.
 //
 // FROZEN: workstreams A (Swift) and B (Rust) both code against this file.

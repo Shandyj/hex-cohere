@@ -48,12 +48,12 @@ jobs:
           set -euo pipefail
           # Stable and Dev ship the same reviewed Swift ABI, kernels and exports.
           # Promote the engine separately from changes to Hex.
-          metal=e7611bee7006809b59dbf3233b163e1f16e95718
+          metal=6a63cfa0d53b4153ec0430e861e3fc058f007e48
           if [[ $LOCAL_PACKAGES == true ]]; then
             test "$OWNER_DISPATCH" = true
             case "$CHANNEL" in
               stable) hex=26e54a836bad1398b825bccd436b67eb573004b5 ;;
-              dev) hex=d36b0d6f464bc435704b8767e91d3074103ab74f ;;
+              dev) hex=1ad87b26b349d7b3b7e4193d7a3d69eb73fa7915 ;;
               *) exit 1 ;;
             esac
           else
@@ -192,12 +192,8 @@ jobs:
           "$exe" --version
           obj=$(find target/release/build -name cohere_metal.o -type f)
           test -f "$obj"
-          # The Swift object and striped kernels share an ABI generated in OUT_DIR.
-          kernels="$bundle/Contents/Resources/CohereMetalKernels"
-          cmp "$(dirname "$obj")/Kernels.metal" "$kernels/Kernels.metal"
-          grep -qF 'kernel void sub_conv0_striped(' "$kernels/Kernels.metal"
-          grep -qF 'kernel void sub_dw_striped(' "$kernels/Kernels.metal"
-          for kernel in Compact Alignment; do
+          # Every bundled kernel must match the reviewed Swift revision.
+          for kernel in Kernels Compact Alignment; do
             cmp "native/cohere_metal/cohere-metal/Sources/CohereMetal/$kernel.metal" \
               "$bundle/Contents/Resources/CohereMetalKernels/$kernel.metal"
           done

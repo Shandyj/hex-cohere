@@ -177,6 +177,47 @@ static int run_check_missing_kernels(const char *model_dir) {
     return 0;
 }
 
+typedef struct {
+    int polls;
+    int cancel_at;
+} DraftProbe;
+
+static int32_t poll_draft(const void *token) {
+    DraftProbe *probe = (DraftProbe *)token;
+    return ++probe->polls >= probe->cancel_at && probe->cancel_at != 0;
+}
+
+// Exercise the bridge with a real encoder. Interrupt after the first batch,
+// then verify that both a completed draft and the next final decode are safe.
+static int check_draft(void *engine, const WavAudio *wav) {
+    DraftProbe probe = {.cancel_at = 2};
+    char *err = NULL;
+    char *cancelled = hex_cohere_metal_transcribe_cancellable(
+        engine, wav->samples, wav->count, "en", &probe, poll_draft, &err);
+    int interrupted = !cancelled && err && probe.polls == probe.cancel_at;
+    hex_cohere_metal_free_string(cancelled);
+    hex_cohere_metal_free_string(err);
+    if (!interrupted) {
+        fprintf(stderr, "FAIL: draft did not stop between encoder batches\n");
+        return -1;
+    }
+
+    probe = (DraftProbe){0};
+    char *draft = hex_cohere_metal_transcribe_cancellable(
+        engine, wav->samples, wav->count, "en", &probe, poll_draft, NULL);
+    char *final = hex_cohere_metal_transcribe(
+        engine, wav->samples, wav->count, "en", NULL);
+    int matched = draft && final && *final && probe.polls > 2 && strcmp(draft, final) == 0;
+    hex_cohere_metal_free_string(draft);
+    hex_cohere_metal_free_string(final);
+    if (!matched) {
+        fprintf(stderr, "FAIL: draft and final disagree after cancellation\n");
+        return -1;
+    }
+    printf("Draft cancellation, recovery and greedy parity passed\n");
+    return 0;
+}
+
 static int benchmark_clip(void *engine, const char *label, const WavAudio *wav,
                           int runs) {
     printf("--- %s (%.2f s, %zu samples) ---\n", label,
@@ -272,6 +313,10 @@ int main(int argc, char **argv) {
         rc = 1;
     }
     if (rc == 0 && benchmark_clip(engine, "long", &long_wav, 5) != 0) {
+        rc = 1;
+    }
+
+    if (rc == 0 && check_draft(engine, &long_wav) != 0) {
         rc = 1;
     }
 

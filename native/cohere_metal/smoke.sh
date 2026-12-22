@@ -2,7 +2,6 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-target_dir="${CARGO_TARGET_DIR:-$root/target}"
 profile="${HEX_SMOKE_PROFILE:-debug}"
 
 model_dir="${1:-${COHERE_METAL_MODEL_DIR:-$HOME/.cache/cohere-metal/nano-q8q4}}"
@@ -24,42 +23,6 @@ if [ ! -f "$short_wav" ] || [ ! -f "$long_wav" ]; then
   exit 1
 fi
 
-find_bridge_obj() {
-  build_dir="$target_dir/$profile/build"
-  if [ ! -d "$build_dir" ]; then
-    return 1
-  fi
-  # Cargo profiles can contain old objects from before the striped kernel ABI.
-  find "$build_dir" -type f -name 'cohere_metal.o' -exec ls -t {} + 2>/dev/null |
-    while IFS= read -r obj; do
-      out_dir=$(dirname "$obj")
-      if [ -f "$out_dir/cohere_metal.stamp" ] &&
-         cmp -s "$out_dir/Kernels.metal" "$kernels_src/Kernels.metal"; then
-        printf '%s\n' "$obj"
-        break
-      fi
-    done
-}
-
-kernels_src="$target_dir/$profile/CohereMetalKernels"
-cohere_obj=$(find_bridge_obj || true)
-if [ -z "$cohere_obj" ] || [ ! -d "$kernels_src" ]; then
-  echo "Building cohere_metal.o via cargo check --locked --bin hex..." >&2
-  cargo_profile="$profile"
-  if [ "$profile" = debug ]; then cargo_profile=dev; fi
-  (cd "$root" && cargo check --locked --bin hex --profile "$cargo_profile") >&2
-  cohere_obj=$(find_bridge_obj || true)
-fi
-
-if [ -z "$cohere_obj" ] || [ ! -f "$cohere_obj" ]; then
-  echo "ERROR: cohere_metal.o not found under $target_dir/$profile/build" >&2
-  exit 1
-fi
-if [ ! -d "$kernels_src" ]; then
-  echo "ERROR: CohereMetalKernels not found at $kernels_src" >&2
-  exit 1
-fi
-
 dev_dir=$(xcode-select -p)
 sdk_path=$(xcrun --sdk macosx --show-sdk-path)
 swift_sdk_lib="$sdk_path/usr/lib/swift"
@@ -70,23 +33,32 @@ tmp_base="${TMPDIR:-/tmp}"
 work_dir=$(mktemp -d "${tmp_base%/}/hex-cohere-smoke.XXXXXX")
 trap 'rm -rf "$work_dir"' EXIT
 
-native="$root/native/cohere_metal"
-sed 's/final class Detokenizer/final class UpstreamDetokenizer/' \
-  "$native/cohere-metal/Sources/CohereMetal/Tokenizer.swift" > "$work_dir/UpstreamDetokenizer.swift"
-xcrun swiftc -O "$work_dir/UpstreamDetokenizer.swift" "$native/Detokenizer.swift" \
-  "$native/DetokenizerTests.swift" -o "$work_dir/test-detokenizer"
-"$work_dir/test-detokenizer" "$model_dir" "$work_dir"
+# Cargo can retain several build hashes under one profile. Use the
+# current build script's OUT_DIR instead of guessing by modification time.
+cargo_profile="$profile"
+if [ "$profile" = debug ]; then cargo_profile=dev; fi
+(cd "$root" && cargo build --locked --bin hex --profile "$cargo_profile" \
+  --message-format=json-render-diagnostics) >"$work_dir/build.jsonl"
+cohere_obj=$(python3 - "$work_dir/build.jsonl" <<'PYTHON'
+import json, sys
+from pathlib import Path
 
+objects = [Path(m["out_dir"]) / "cohere_metal.o" for m in map(json.loads, open(sys.argv[1]))
+           if m["reason"] == "build-script-executed"]
+obj, = [p for p in objects if p.is_file()]
+print(obj)
+PYTHON
+)
+kernels_src="${cohere_obj%/build/*}/CohereMetalKernels"
+native="$root/native/cohere_metal"
 app_dir="$work_dir/Smoke.app"
 exe="$app_dir/Contents/MacOS/smoke"
 resources_dir="$app_dir/Contents/Resources"
 mkdir -p "$app_dir/Contents/MacOS" "$resources_dir"
 cp -R "$kernels_src" "$resources_dir/CohereMetalKernels"
-kernel="$resources_dir/CohereMetalKernels/Kernels.metal"
-cmp "$(dirname "$cohere_obj")/Kernels.metal" "$kernel"
-grep -qF 'kernel void sub_conv0_striped(' "$kernel"
-grep -qF 'kernel void sub_dw_striped(' "$kernel"
-
+for kernel in "$native"/cohere-metal/Sources/CohereMetal/*.metal; do
+  cmp "$kernel" "$resources_dir/CohereMetalKernels/$(basename "$kernel")"
+done
 cat >"$app_dir/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

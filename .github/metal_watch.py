@@ -17,7 +17,7 @@ SOURCES = {
 }
 BASELINE = {
     "hex": "bd4b9cfe8757232054283ed33793373b3273a3d6",
-    "metal": "e7611bee7006809b59dbf3233b163e1f16e95718",
+    "metal": "6a63cfa0d53b4153ec0430e861e3fc058f007e48",
     "stable": "v3.8.1",
     "tag_sha": "48df8ee66f84a9aff86f8dfecb386b3daf4fd06c",
 }

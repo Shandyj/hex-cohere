@@ -13,11 +13,11 @@ mod part3;
 mod part4;
 
 const PARTS: &[&[(&str, &str)]] = &[
+    METAL,
     part1::TRANSLATIONS,
     part2::TRANSLATIONS,
     part3::TRANSLATIONS,
     part4::TRANSLATIONS,
-    METAL,
 ];
 
 /// The Italian strings by their English source.

@@ -21,8 +21,7 @@ pub fn compile() {
     let bundle_module_swift = bridge_dir.join("bundle_module.swift");
     let bridge_swift = bridge_dir.join("bridge.swift");
     let weight_mapping = bridge_dir.join("weight_mapping.swift");
-    let detokenizer = bridge_dir.join("Detokenizer.swift");
-    let scratch = bridge_dir.join("EncoderScratch.swift");
+    let draft = bridge_dir.join("Draft.swift");
     let header = bridge_dir.join("hex_cohere_metal.h");
 
     for path in [
@@ -30,15 +29,14 @@ pub fn compile() {
         &bundle_module_swift,
         &bridge_swift,
         &weight_mapping,
-        &detokenizer,
-        &scratch,
+        &draft,
         &header,
         &sources_dir,
     ] {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    let mut swift_sources = vec![bundle_module_swift, bridge_swift, weight_mapping];
+    let mut swift_sources = vec![bundle_module_swift, bridge_swift, weight_mapping, draft];
     let mut metal_sources = Vec::new();
     let mut submodule_entries: Vec<PathBuf> = fs::read_dir(&sources_dir)
         .expect("read cohere-metal Sources/CohereMetal")
@@ -93,22 +91,15 @@ pub fn compile() {
     let object = out_dir.join("cohere_metal.o");
     let stamp_path = out_dir.join("cohere_metal.stamp");
     let mut stamp_inputs = swift_sources.clone();
-    stamp_inputs.push(detokenizer.clone());
     stamp_inputs.push(build_script);
-    stamp_inputs.push(scratch);
     stamp_inputs.extend_from_slice(&metal_sources);
     let expected_stamp = build_stamp(target, &sdk, &stamp_inputs);
-
-    // Stage even on an object cache hit. sync_kernels must never see the
-    // upstream ABI, including when another profile populated the directory.
-    stage_striped_kernels(&mut metal_sources, &out_dir);
 
     let up_to_date = object.is_file()
         && fs::read_to_string(&stamp_path).is_ok_and(|stamp| stamp == expected_stamp);
     if !up_to_date {
         let _ = fs::remove_file(&stamp_path);
-        apply_startup_overrides(&mut swift_sources, &out_dir, detokenizer);
-        apply_encoder_overrides(&mut swift_sources, &out_dir);
+        stage_engine(&mut swift_sources, &out_dir);
         let status = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -149,47 +140,24 @@ pub fn compile() {
     }
 }
 
-// CI checks out the Stable pin or Dev's upstream main. Only change the
-// compiler inputs, never that checkout. Hash the originals in build_stamp
-// above so an upstream change always rechecks these assumptions.
-fn apply_startup_overrides(sources: &mut [PathBuf], out_dir: &Path, detokenizer: PathBuf) {
-    let tokenizer = sources
-        .iter_mut()
-        .find(|path| path.ends_with("Tokenizer.swift"))
-        .expect("cohere-metal Tokenizer.swift missing; review Detokenizer.swift");
-    // The entire upstream type is replaced. Catch semantic changes even
-    // when its Swift interface stays the same (last reviewed at e7611bee).
-    let digest = Command::new("/usr/bin/shasum")
-        .args(["-a", "256"])
-        .arg(&*tokenizer)
-        .output()
-        .expect("hash cohere-metal Tokenizer.swift");
-    assert!(
-        digest.status.success()
-            && digest
-                .stdout
-                .starts_with(b"9bc697c13d2e7f431d4d55fe4e602085c124613188e45460da49475961095039 "),
-        "cohere-metal Tokenizer.swift changed; check decoding parity before updating the override"
-    );
-    *tokenizer = detokenizer;
-
+// Keep upstream sources and kernels intact. The bridge needs two hooks
+// upstream greedy does not expose: early weight prefetch and cancellation
+// between GPU batches. Only the compiler's copy of Engine.swift changes.
+fn stage_engine(sources: &mut [PathBuf], out_dir: &Path) {
     let engine = sources
         .iter_mut()
-        .find(|path| path.ends_with("Engine.swift"))
-        .expect("cohere-metal Engine.swift missing; review weight prefetch");
-    let source = fs::read_to_string(&*engine).expect("read cohere-metal Engine.swift");
-    let init = "        model = try Model(device: gpu.device, folder: folder)\n";
-    assert!(
-        source.matches(init).count() == 1
-            && source.contains(r#"try transcribeChunk(Engine.oneSecondOfSilence[...], mode: .clean, language: "en")"#),
-        "cohere-metal Engine initialization or keepWarm changed; review startup overrides"
-    );
-    let patched = source.replace(
+        .find(|p| p.ends_with("Engine.swift"))
+        .expect("cohere-metal Engine.swift missing");
+    let mut source = fs::read_to_string(&*engine).expect("read upstream Engine.swift");
+    let init = "        model = try Model(device: gpu.device, folder: folder)";
+    replace_once(
+        &mut source,
         init,
-        &format!("{init}        prefetchWeights(model.buffer, on: gpu.queue)\n"),
+        &format!("{init}\n        prefetchWeights(model.buffer, on: gpu.queue)"),
     );
+    apply_draft_overrides(&mut source);
     *engine = out_dir.join("Engine.swift");
-    fs::write(engine, patched).expect("write cohere-metal Engine.swift with weight prefetch");
+    fs::write(engine, source).expect("stage cohere-metal Engine.swift");
 }
 
 // Fail closed on upstream changes. Never write back through a submodule path.
@@ -200,112 +168,6 @@ fn replace_once(source: &mut String, from: &str, to: &str) {
         "review cohere-metal override: {from}"
     );
     *source = source.replacen(from, to, 1);
-}
-
-fn replace_block(source: &mut String, start: &str, end: &str, replacement: &str) {
-    let (before, rest) = source
-        .split_once(start)
-        .expect("missing cohere-metal block");
-    let (_, after) = rest
-        .split_once(end)
-        .expect("missing cohere-metal block end");
-    assert!(
-        !rest.contains(start),
-        "ambiguous cohere-metal block: {start}"
-    );
-    *source = format!("{before}{replacement}{end}{after}");
-}
-
-fn apply_encoder_overrides(sources: &mut [PathBuf], out_dir: &Path) {
-    // The startup override already staged this file and inserted weight prefetch.
-    let engine = out_dir.join("Engine.swift");
-    let mut source = fs::read_to_string(&engine).expect("read staged Engine.swift");
-    replace_block(
-        &mut source,
-        "        sub0 = bp(max(maxT1",
-        "        let cknW = b(",
-        r#"        // Tracked, in-order dispatches. A holds the stripe, pw1, Split-K
-        // partials and merged KV in succession. B and C alternate across
-        // layers. B stays live as transposed KV for the entire decode.
-        let stripe = min(maxT1, 2 * Self.stripeRows + 1) * 64 * Self.channelBytes
-        let stage1 = maxT2 * 32 * Self.channelBytes
-        let stage2 = maxT3 * 16 * Self.channelBytes
-        let kv = L * maxT3 * 2 * DD * 2
-        let partials = Self.partialBytes(rows: maxT3, dim: D, ffn: F)
-        let a = bp(max(stripe, stage1, partials, kv))
-        let bWork = bp(max(stage1, stage2, maxT3 * max(F, 3 * D) * 2, kv))
-        let c = bp(max(stage2, maxT3 * D * 2))
-        sub0 = a
-        sub1p = a
-        sub1 = bWork
-        sub2 = bWork
-        h = bWork
-        qkv = bWork
-        g = bWork
-        crossKV = bWork
-        sub2p = c
-        xn = c
-        ah = c
-        g2 = c
-        enc = c
-        x = bp(maxT3 * D * 4)  // independent FP32 residual, including head captures
-"#,
-    );
-    replace_block(
-        &mut source,
-        "        // subsampler\n        var e = pass.begin(\"sub_conv0\")",
-        "        var tBytes = Int32(T3)",
-        r#"        let range = layers ?? encRefs.layers.indices
-        if range.lowerBound == 0 { encodeSubsampler(pass, T: T, T1: T1, T2: T2, T3: T3) }
-        var e: MTLComputeCommandEncoder
-"#,
-    );
-    apply_draft_overrides(&mut source);
-    // An old library must fail pipeline lookup instead of interpreting
-    // the new int4 stripe parameters as the old int2 / int3 ABI.
-    for name in ["sub_conv0", "sub_dw"] {
-        let old = format!("\"{name}\"");
-        assert_eq!(
-            source.matches(&old).count(),
-            2,
-            "review {name} pipeline bindings"
-        );
-        source = source.replace(&old, &format!("\"{name}_striped\""));
-    }
-    // Reject a future Split-K choice that would bind A as both the
-    // partials and a projection's input/output. Check once at model load.
-    let split = "if let sk = Engine.gemmSplitK(profile: gpu.profile, isQ8: isQ8, M: M, N: N, K: K, epi: epi) {";
-    replace_once(
-        &mut source,
-        split,
-        &format!(
-            r#"{split}
-                    guard epi != .silu && wt != "dec.0.cross.kv.w" else {{
-                        throw EngineError.badModel("Split-K conflicts with encoder scratch")
-                    }}"#
-        ),
-    );
-    source.push_str(include_str!("EncoderScratch.swift"));
-    fs::write(engine, source).expect("write striped Engine.swift");
-
-    let calibration = sources
-        .iter_mut()
-        .find(|p| p.ends_with("Engine+Calibrate.swift"))
-        .expect("missing calibration");
-    let mut source = fs::read_to_string(&*calibration).expect("read calibration");
-    replace_block(
-        &mut source,
-        "    private func encodeSubsamplerOnly(",
-        "    private func encodeSingleEncLayer(",
-        "",
-    );
-    replace_once(
-        &mut source,
-        "encodeSubsamplerOnly(passPre,",
-        "encodeSubsampler(passPre,",
-    );
-    *calibration = out_dir.join("Engine+Calibrate.swift");
-    fs::write(calibration, source).expect("write striped calibration");
 }
 
 // A queued Finish must not wait for a discarded full-model draft to run all
@@ -319,21 +181,19 @@ fn apply_draft_overrides(source: &mut String) {
     );
     replace_once(
         source,
-        "T2: Int, T3: Int, heads: AlignmentHeads? = nil) {",
-        "T2: Int, T3: Int, heads: AlignmentHeads? = nil, layers: Range<Int>? = nil) {",
+        "through lastCapture: Int? = nil) {",
+        "through lastCapture: Int? = nil, from firstLayer: Int = 0) {",
+    );
+    let subsample = "encodeSubsampler(pass, T: T, T1: T1, T2: T2, T3: T3)";
+    replace_once(
+        source,
+        subsample,
+        &format!("if firstLayer == 0 {{ {subsample} }}"),
     );
     replace_once(
         source,
-        "        for (i, l) in encRefs.layers.enumerated() {",
-        "        for i in range {\n            let l = encRefs.layers[i]",
-    );
-    let norm = "        rmsnorm(pass, x: x, wOff: encRefs.encOutNorm,";
-    replace_once(
-        source,
-        norm,
-        &format!(
-            "        guard range.upperBound == encRefs.layers.endIndex else {{ return }}\n{norm}"
-        ),
+        "for i in 0..<count {",
+        "for i in firstLayer..<count {",
     );
     let decode =
         "        let d = try decode(T3: T3, cross: enc, mode: mode, language: language) { pass in";
@@ -365,36 +225,6 @@ fn apply_draft_overrides(source: &mut String) {
         drain,
         &format!("{drain}\n        if draftCancelled?() == true {{ throw CancellationError() }}"),
     );
-}
-
-fn stage_striped_kernels(sources: &mut [PathBuf], out_dir: &Path) {
-    let kernel = sources
-        .iter_mut()
-        .find(|p| p.ends_with("Kernels.metal"))
-        .expect("missing Kernels.metal");
-    let mut source = fs::read_to_string(&*kernel).expect("read Kernels.metal");
-    for (old, new) in [
-        ("kernel void sub_conv0(", "kernel void sub_conv0_striped("),
-        (
-            "int2 &dims [[buffer(4)]],  // (T, T1)",
-            "int4 &dims [[buffer(4)]],  // (T, stripe rows, first conv row, unused)",
-        ),
-        (
-            "2 * t + dt - 1, fi = 2 * f0",
-            "2 * (t + dims.z) + dt - 1, fi = 2 * f0",
-        ),
-        ("kernel void sub_dw(", "kernel void sub_dw_striped("),
-        ("dims = (Ti, To, Fi).", "dims = (Ti, To, Fi, leading halo)."),
-        ("int3 &dims [[buffer(4)]],", "int4 &dims [[buffer(4)]],"),
-        (
-            "const int ti = 2 * t + dt - 1;",
-            "const int ti = 2 * t + dims.w + dt - 1;",
-        ),
-    ] {
-        replace_once(&mut source, old, new);
-    }
-    *kernel = out_dir.join("Kernels.metal");
-    fs::write(kernel, source).expect("stage striped Kernels.metal");
 }
 
 /// Target, SDK, and a hash of every input's path and contents, so any edit
