@@ -11,6 +11,10 @@ on:
         options: [stable, dev]
         default: stable
         required: true
+      local_packages:
+        type: boolean
+        description: Publish the owner-approved local packages pinned below
+        default: false
 
 run-name: Hex-Cohere-Metal · ${{ inputs.channel || (github.event.schedule == '23 * * * *' && 'dev' || 'stable') }}
 
@@ -38,22 +42,33 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel || (github.event.schedule == '23 * * * *' && 'dev' || 'stable') }}
           GH_TOKEN: ${{ github.token }}
+          LOCAL_PACKAGES: ${{ inputs.local_packages }}
+          OWNER_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
         run: |
           set -euo pipefail
           # Stable and Dev ship the same reviewed Swift ABI, kernels and exports.
           # Promote the engine separately from changes to Hex.
           metal=e7611bee7006809b59dbf3233b163e1f16e95718
-          case "$CHANNEL" in
-            stable)
-              release=$(gh api repos/anomalyco/hex/releases/latest --jq .tag_name)
-              [[ $release =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
-              hex=$(gh api "repos/anomalyco/hex/commits/$release" --jq .sha)
-              ;;
-            dev)
-              hex=$(git ls-remote --exit-code https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
-              ;;
-            *) exit 1 ;;
-          esac
+          if [[ $LOCAL_PACKAGES == true ]]; then
+            test "$OWNER_DISPATCH" = true
+            case "$CHANNEL" in
+              stable) hex=26e54a836bad1398b825bccd436b67eb573004b5 ;;
+              dev) hex=d36b0d6f464bc435704b8767e91d3074103ab74f ;;
+              *) exit 1 ;;
+            esac
+          else
+            case "$CHANNEL" in
+              stable)
+                release=$(gh api repos/anomalyco/hex/releases/latest --jq .tag_name)
+                [[ $release =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+                hex=$(gh api "repos/anomalyco/hex/commits/$release" --jq .sha)
+                ;;
+              dev)
+                hex=$(git ls-remote --exit-code https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
+                ;;
+              *) exit 1 ;;
+            esac
+          fi
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           [[ $hex =~ ^[0-9a-f]{40}$ && $metal =~ ^[0-9a-f]{40}$ ]]
           tag="cohere-$CHANNEL-${hex:0:12}-${metal:0:12}-${GITHUB_SHA:0:12}"
@@ -66,7 +81,7 @@ jobs:
 
   build:
     needs: revisions
-    if: needs.revisions.outputs.build == 'true'
+    if: needs.revisions.outputs.build == 'true' && !inputs.local_packages
     runs-on: macos-26
     timeout-minutes: 100
     env: &revisions
@@ -226,7 +241,7 @@ jobs:
 
   updater-tests:
     needs: revisions
-    if: needs.revisions.outputs.build == 'true'
+    if: needs.revisions.outputs.build == 'true' && !inputs.local_packages
     runs-on: macos-26
     timeout-minutes: 70
     env: *revisions
@@ -256,6 +271,12 @@ jobs:
 
   publish:
     needs: [revisions, build, updater-tests]
+    if: >-
+      !cancelled() && needs.revisions.result == 'success' && needs.revisions.outputs.build == 'true' &&
+      ((!inputs.local_packages && needs.build.result == 'success' && needs.updater-tests.result == 'success') ||
+       (inputs.local_packages && github.event_name == 'workflow_dispatch' &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        needs.build.result == 'skipped' && needs.updater-tests.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -263,17 +284,79 @@ jobs:
     env: *revisions
     steps:
       - *source
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: ${{ !inputs.local_packages }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: dist
+      # A local release needs a reviewed commit pinning the tested source
+      # and both asset digests. Dispatch accepts no arbitrary URL or hash.
+      # After publication the staging drafts can be deleted.
+      - name: Verify the owner-built packages against the local Mac test record
+        id: local
+        if: inputs.local_packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ steps.source.outputs.tree }}
+        run: |
+          set -euo pipefail
+          source_commit=0227f07f3b44a514f857d65af069b6f3f42e1563
+          # Only this workflow may have changed to record the signed-off digests.
+          path=.github/workflows/cohere-macos.yml
+          git diff --quiet "$source_commit" "$GITHUB_SHA" -- . ":(exclude)$path"
+          git restore --staged --source="$source_commit" -- "$path"
+          # Each pin covers the Mac updater, model and picker checks, ad-hoc
+          # signature, Metal kernels, architecture and verified disk image.
+          case "$CHANNEL" in
+            stable)
+              built_tree=7ef373d5026facf60522fcfa7de8c966aa273847
+              build=78
+              version=3.9.1
+              zip_asset=919048564
+              dmg_asset=919049940
+              digest=444568e5a2bbba6813bac4995afafb822ab6f0e594bc4da962d00143c1e38fc0
+              dmg_digest=d1f8659527d8d34c177303bee1fa652ab9421019522478ec3432b4119b7d6cde
+              ;;
+            dev)
+              built_tree=24d89c5924d2d3acc5acff47075c30740e5d9834
+              build=79
+              version=3.9.1
+              zip_asset=919063296
+              dmg_asset=919064038
+              digest=1a3230b6afc239a5adb0e119eb8a1cfae5a3630633a0578e2a2389ab94a263d1
+              dmg_digest=44a6f9000f59f5d118391b7d52e3593843151efa1743b9e9a8ded5f06da125c1
+              ;;
+            *) exit 1 ;;
+          esac
+          test "$(git write-tree)" = "$built_tree"
+          # Only read the two assets by ID. Nothing downloaded runs in this job.
+          mkdir dist
+          for ext in zip dmg; do
+            asset=$zip_asset
+            if [[ $ext == dmg ]]; then asset=$dmg_asset; fi
+            gh api -H 'Accept: application/octet-stream' \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "dist/Hex-Cohere-Metal-arm64.$ext"
+          done
+          printf '%s  %s\n' "$digest" dist/Hex-Cohere-Metal-arm64.zip "$dmg_digest" dist/Hex-Cohere-Metal-arm64.dmg | sha256sum -c -
+          python3 - "$CHANNEL" "$build" "$version" <<'PYTHON'
+          import plistlib, sys, zipfile
+          with zipfile.ZipFile("dist/Hex-Cohere-Metal-arm64.zip") as archive:
+              info = plistlib.loads(archive.read("Hex-Cohere-Metal.app/Contents/Info.plist"))
+          expected = ["anomaly.hex.test", *sys.argv[1:]]
+          keys = ["CFBundleIdentifier", "HexCohereChannel", "HexCohereBuild", "CFBundleShortVersionString"]
+          if [str(info[key]) for key in keys] != expected:
+              raise SystemExit("Local ZIP does not match the requested release")
+          PYTHON
+          printf 'build=%s\nversion=%s\ndigest=%s\ndmg_digest=%s\ntree=%s\n' \
+            "$build" "$version" "$digest" "$dmg_digest" "$TREE" >> "$GITHUB_OUTPUT"
       - name: Verify both packages and prepare update metadata
         env:
-          DIGEST: ${{ needs.build.outputs.digest }}
-          DMG_DIGEST: ${{ needs.build.outputs.dmg_digest }}
-          VERSION: ${{ needs.build.outputs.version }}
-          BUILT_TREE: ${{ needs.build.outputs.tree }}
+          DIGEST: ${{ steps.local.outputs.digest || needs.build.outputs.digest }}
+          DMG_DIGEST: ${{ steps.local.outputs.dmg_digest || needs.build.outputs.dmg_digest }}
+          VERSION: ${{ steps.local.outputs.version || needs.build.outputs.version }}
+          BUILT_TREE: ${{ steps.local.outputs.tree || needs.build.outputs.tree }}
+          RELEASE_BUILD: ${{ steps.local.outputs.build || github.run_number }}
           TAG: ${{ needs.revisions.outputs.tag }}
           TREE: ${{ steps.source.outputs.tree }}
         run: |
@@ -289,7 +372,7 @@ jobs:
           done
           printf '%s  Hex-Cohere-Metal-arm64.zip\n%s  Hex-Cohere-Metal-arm64.dmg\n' "$DIGEST" "$DMG_DIGEST" > SHA256SUMS
           sha256sum -c SHA256SUMS
-          jq -cn --argjson build "$GITHUB_RUN_NUMBER" --arg tag "$TAG" --arg version "$VERSION" \
+          jq -cn --argjson build "$RELEASE_BUILD" --arg tag "$TAG" --arg version "$VERSION" \
             --argjson size "$(wc -c < Hex-Cohere-Metal-arm64.zip)" --arg zip "$DIGEST" --arg dmg "$DMG_DIGEST" \
             '{format:"anomaly.hex.test.arm64.v1",build:$build,tag:$tag,version:$version,size:$size,sha256:$zip,dmg_sha256:$dmg}' \
             > "$RUNNER_TEMP/manifest.json"
@@ -311,6 +394,7 @@ jobs:
       - name: Publish the signed update and matching source
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_BUILD: ${{ steps.local.outputs.build || github.run_number }}
           TAG: ${{ needs.revisions.outputs.tag }}
           TREE: ${{ steps.source.outputs.tree }}
         run: |
@@ -332,7 +416,7 @@ jobs:
           gh auth setup-git
           git push origin "$commit:refs/heads/$branch"
           cat > "$RUNNER_TEMP/notes.md" <<NOTES
-          Unofficial Hex-Cohere-Metal for Apple Silicon, **$CHANNEL** build $GITHUB_RUN_NUMBER. Ad-hoc signed, without Apple notarization.
+          Unofficial Hex-Cohere-Metal for Apple Silicon, **$CHANNEL** build $RELEASE_BUILD. Ad-hoc signed, without Apple notarization.
           Open the DMG and drag **Hex-Cohere-Metal.app** to Applications. macOS may block the first launch.
           Choose **General → Update channel** to switch between Stable and Dev.
           Confirm the switch and restart to apply the signed ZIP update.
@@ -342,12 +426,12 @@ jobs:
           **Cohere 2 Nano** (486 MB, default) and **Parakeet Unified English**.
           Look for **cohere-metal** at the start of each Metal description.
           Models download separately on demand. Existing selections and compatible installs are preserved.
-          The runner checks packaging and unsupported-device behaviour. GPU inference is not tested here.
+          Packaging and unsupported-device behaviour are checked separately from GPU inference.
 
           - [Hex $CHANNEL](https://github.com/anomalyco/hex/commit/$HEX_SHA)
           - [Swift cohere-metal](https://github.com/BradleyFarquharson/cohere-metal/commit/$METAL_SHA)
           - [Fork source](https://github.com/$GITHUB_REPOSITORY/commit/$commit)
-          - [Build log](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          - [Release log](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           NOTES
           gh release create "$TAG" dist/Hex-Cohere-Metal-arm64.{zip,dmg,update} dist/SHA256SUMS \
             -R "$GITHUB_REPOSITORY" --target "$commit" "${flags[@]}" \
