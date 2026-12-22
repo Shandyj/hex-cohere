@@ -44,8 +44,6 @@ mod activity;
 mod agent_card;
 mod calls;
 #[cfg(hex_capture)]
-mod capture;
-#[cfg(hex_capture)]
 pub(crate) mod capture_capsule;
 mod compositor;
 mod controls;
@@ -147,7 +145,7 @@ pub(crate) use overlays::{Menu, Modal};
 use scenes::{SCENES, mac_fixture, portal_fixture};
 use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
-use sidebar::{BuildKind, Pane, pane_header, sidebar};
+use sidebar::{BuildKind, Pane, pane_header, pane_header_rule, sidebar};
 use window_lifecycle::{leave_hidden_pane, on_close, on_visibility};
 
 /// How long typing pauses before a text field's edit is saved.
@@ -378,7 +376,7 @@ pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
         }
         Destination::History => Pane::History,
         #[cfg(hex_capture)]
-        Destination::RoutingRules => Pane::Capture,
+        Destination::RoutingRules => Pane::Annotate,
     };
     ui.close_dialogs();
     if pane.shown(ui) {
@@ -551,9 +549,6 @@ pub(crate) struct Ui {
     advanced: Vec<Pane>,
     /// The Labs page shows in place of a pane.
     labs_open: bool,
-    /// Capture's collapsible groups (its folds).
-    #[cfg(hex_capture)]
-    capture_folds: capture::Folds,
     /// The Labs store's search, tab, and chip.
     lab_store: labs::Store,
     /// Labs › Screenshots' saves-folder chooser, on the card.
@@ -724,8 +719,6 @@ impl Ui {
             shortcuts: Default::default(),
             advanced: Vec::new(),
             labs_open: false,
-            #[cfg(hex_capture)]
-            capture_folds: capture::Folds::default(),
             lab_store: labs::Store::default(),
             #[cfg(all(target_os = "macos", hex_capture))]
             screenshot_folder: labs::screenshots::FolderChoice::default(),
@@ -796,7 +789,7 @@ impl Ui {
             Pane::History | Pane::Meetings | Pane::Activity | Pane::Modes | Pane::Output
         );
         #[cfg(hex_capture)]
-        let live_pane = live_pane || self.pane == Pane::Capture;
+        let live_pane = live_pane || self.pane == Pane::Annotate;
         self.preparing.is_some()
             || self.microphones_listing.is_some()
             || self.platform.login_item.is_none()
@@ -1221,7 +1214,7 @@ impl Ui {
             Pane::History => self.history.reload(self.settings.labs.history_stats),
             Pane::HudLab => self.ask(platform::PlatformRequest::ConfigureHud(self.platform.hud)),
             #[cfg(hex_capture)]
-            Pane::Capture => {
+            Pane::Annotate => {
                 self.ask(platform::PlatformRequest::Scrawl(
                     platform::ScrawlRequest::Refresh,
                 ));
@@ -1388,7 +1381,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     );
     changed |= history::poll(ui);
     #[cfg(hex_capture)]
-    let mut changed = capture::poll(ui) | changed;
+    let mut changed = scrawl::poll_list(ui) | changed;
     #[cfg(all(target_os = "macos", hex_capture))]
     {
         changed |= history::unified::poll(ui);
@@ -1410,7 +1403,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui.modes.poll(ui.live());
     changed |= modes::poll_chooser(ui);
     changed |= model_import::poll(ui);
-    changed |= meetings::poll(ui, now, tx);
+    changed |= meetings::poll_import(ui);
     changed |= meetings::audio_source::poll(ui, clock);
     changed |= vocabulary::poll(ui);
     // Labs › Screenshots' folder chooser, on macOS.
@@ -1521,9 +1514,11 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     cx.zoom(text_scale);
     ui.window_scale.observe(text_scale, cx.window_size());
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = Paint::window(dark, cx.env().scale)
-        .viewport(cx.window_size())
-        .landing(find_popover::landing(ui));
+    let p = controls::settings_paint(
+        Paint::window(dark, cx.env().scale).viewport(cx.window_size()),
+        ui,
+    )
+    .landing(find_popover::landing(ui));
     #[cfg(hex_live_knobs)]
     let p = knobs::paint(p, ui);
     // The native title bar takes the window's background and light/dark mode,
@@ -1550,10 +1545,12 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Pane::History => history::pane(ui, p, &mut layer),
         Pane::Meetings => meetings::pane(ui, p, &mut layer),
         #[cfg(hex_capture)]
-        Pane::Capture => (
-            capture::header_actions(ui, p),
-            capture::pane(ui, p, &mut layer),
+        Pane::Annotate => (
+            scrawl::header_actions(ui, p),
+            scrawl::pane(ui, p, &mut layer),
         ),
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Pane::Screenshots => (Vec::new(), labs::screenshots::pane(ui, p)),
         Pane::VoiceFilter => (Vec::new(), fun::pane(ui, p)),
         Pane::HudLab => hud_lab::pane(ui, p),
         Pane::Activity => activity::pane(ui, p),
@@ -1565,7 +1562,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         && match ui.pane {
             Pane::Meetings => meetings::setup_shown(ui),
             #[cfg(hex_capture)]
-            Pane::Capture => capture::setup_shown(ui),
+            Pane::Annotate => scrawl::setup_shown(ui),
             _ => false,
         };
     let margin = tune!(p, panel_pad, 8.0);
@@ -1581,26 +1578,30 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .clip_soft(0.0);
     panel = controls::panel_surface(p, panel);
     if !setup {
-        panel = panel.child(pane_header(
-            p,
-            if ui.labs_open {
-                tr("Labs")
-            } else {
-                ui.pane.header_title(ui)
-            },
-            // A pane's views switch beside its title, in every pane.
-            if ui.labs_open {
-                Some(labs::tabs(ui, p))
-            } else {
-                match ui.pane {
-                    Pane::Meetings => meetings::view_switch(ui, p),
-                    #[cfg(hex_capture)]
-                    Pane::Capture => capture::view_switch(ui, p),
-                    _ => None,
-                }
-            },
-            actions,
-        ));
+        panel = panel
+            .child(pane_header(
+                p,
+                if ui.labs_open {
+                    tr("Labs")
+                } else {
+                    ui.pane.header_title(ui)
+                },
+                // A pane's views switch beside its title, in every pane.
+                if ui.labs_open {
+                    Some(labs::tabs(ui, p))
+                } else {
+                    match ui.pane {
+                        Pane::Meetings => meetings::view_switch(ui, p),
+                        #[cfg(hex_capture)]
+                        Pane::Annotate => scrawl::view_switch(ui, p),
+                        #[cfg(all(target_os = "macos", hex_capture))]
+                        Pane::Screenshots => scrawl::view_switch(ui, p),
+                        _ => None,
+                    }
+                },
+                actions,
+            ))
+            .children((!p.rows_v2).then(|| pane_header_rule(p)));
     }
     // With no header, the setup screen's empty top still moves the window.
     let body = if setup {
@@ -1673,7 +1674,7 @@ fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
     // Screen Recording is often switched on in System Settings, so the
     // Annotate pane reads it again as soon as Hex comes back.
     #[cfg(hex_capture)]
-    if focused && ui.pane == Pane::Capture && ui.platform.scrawl.is_some() {
+    if focused && ui.pane == Pane::Annotate && ui.platform.scrawl.is_some() {
         ui.ask(platform::PlatformRequest::Scrawl(
             platform::ScrawlRequest::Refresh,
         ));

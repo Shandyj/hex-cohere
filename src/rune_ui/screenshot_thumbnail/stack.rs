@@ -1,8 +1,9 @@
 //! Overlay coordinates are display-local. Reflect one bottom-right layout
 //! inside the visible work area; capture rectangles stay in display space.
 
-use super::{Cards, Entry, Flight, GAP, INSET, Launch, Lent, card_size};
+use super::{Cards, Entry, Flight, GAP, INSET, Launch, Lent, card_size, trash_zone};
 use crate::app_settings::ScreenshotCorner;
+use crate::rune_ui::controls::CAPSULE;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Layout {
@@ -65,14 +66,26 @@ impl Cards {
         [dx + x, dy + y, w, h]
     }
 
+    pub(super) fn zone(&self) -> [f32; 4] {
+        let [_, _, sw, sh] = self.area();
+        self.place(trash_zone::rect((sw, sh)))
+    }
+
+    pub(super) fn field(&self) -> [f32; 4] {
+        let [_, _, sw, sh] = self.area();
+        let size = (sw, sh);
+        self.place(trash_zone::field(trash_zone::rect(size), size))
+    }
+
     fn size(&self, card: &Entry) -> (f32, f32) {
         let [_, _, sw, sh] = self.area();
         let (w, h) = card_size(&card.shot);
-        // Every capture rests at the same fixed card size. Only a work area
-        // smaller than the card plus its insets shrinks it to stay inside.
+        // Even a thin selection needs room for the controls. Fit the
+        // pixels inside this backing without stretching them.
+        let rail = 5. * CAPSULE.close + 4. * CAPSULE.chip_inset;
         (
-            w.min((sw - 2. * INSET).max(1.)),
-            h.min((sh - 2. * INSET).max(1.)),
+            w.max(rail).min((sw - 2. * INSET).max(1.)),
+            h.max(CAPSULE.row_h).min((sh - 2. * INSET).max(1.)),
         )
     }
 
@@ -92,7 +105,8 @@ impl Cards {
     }
 
     pub(super) fn busy(&self, id: u64) -> bool {
-        self.file_drag == Some(id)
+        self.dragging == Some(id)
+            || self.file_drag == Some(id)
             || self.menu == Some(id)
             || self.deletion.is_some_and(|d| d.id == id)
     }
@@ -172,6 +186,7 @@ impl Cards {
                 card.launch = Launch::Flying;
             }
         }
+        self.republish_trash();
         self.publish_home();
         if let Some(handle) = &self.overlay {
             super::pin_display(handle, self.display_id);
