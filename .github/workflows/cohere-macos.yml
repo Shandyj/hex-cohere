@@ -297,7 +297,7 @@ jobs:
           TREE: ${{ steps.source.outputs.tree }}
         run: |
           set -euo pipefail
-          source_commit=5814ef2ae40b08940435490aa5dab7945c9d0640
+          source_commit=e301afebdd297e52236871dbbbe369fbb7440b18
           # Only this workflow may have changed to record the signed-off digests.
           path=.github/workflows/cohere-macos.yml
           git diff --quiet "$source_commit" "$GITHUB_SHA" -- . ":(exclude)$path"
@@ -306,22 +306,22 @@ jobs:
           # signature, Metal kernels, architecture and verified disk image.
           case "$CHANNEL" in
             stable)
-              built_tree=7ce43bff21c6e921df8264a073249075e3bf60c5
-              build=86
+              built_tree=289c26e51f54c2751d53e9b3855e06fa1bdad8d5
+              build=100
               version=3.9.1
-              zip_asset=922000505
-              dmg_asset=922000502
-              digest=c105fe7e29be1e4006453ceef74ed51690483a8485370d41cc40c4ee019b04df
-              dmg_digest=c4923cadf0d6a2ca78b8513636c5740e8bd65ff181548f1a4a8dfd8808963425
+              zip_asset=932096739
+              dmg_asset=932096744
+              digest=cd16bdc7c20bbe3a41db42a38aa4d52a3b8aeb7e6831a4b792377b837a5760ea
+              dmg_digest=c0d4124be53335e153f49d20b20b9d2bce12f46e07263f99ce9025fd8703d6b6
               ;;
             dev)
-              built_tree=cccb45fc09a327975f38033e1153674dc3605a06
-              build=87
+              built_tree=80806c8977d8a7598a017890ce682cce254bce01
+              build=101
               version=3.9.1
-              zip_asset=921996102
-              dmg_asset=921996093
-              digest=7eee2a612950863f95368befd7c841a7df018af2d8b06bf0bf2f98ae4427dbdd
-              dmg_digest=3778ef2a6441c63918cd2df22dc59a231e7d61843708f3821d21922d7bbe17fb
+              zip_asset=932100748
+              dmg_asset=932100752
+              digest=afc0dc87ecce5ac45554a97320700eac2f76c9d724cfbf90705afcf21a5e49dd
+              dmg_digest=e16e8ac7c677296c4d35c44b02722ad4fff9ebf04353db858f9f537cb74f4aad
               ;;
             *) exit 1 ;;
           esac
