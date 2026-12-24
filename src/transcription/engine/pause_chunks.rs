@@ -677,12 +677,19 @@ impl Worker {
             )
         };
         let sealed_tail = &clip[finish.sealed_end..];
+        // Both the skip decision and silence-phrase filtering need the verdict.
+        // Only a seam repair that changes the suffix needs another Silero pass.
         let sealed_unheard = !sealed_tail.is_empty() && detector_heard_nothing(sealed_tail);
-        let tail_skipped = sealed_tail.is_empty() || !worth_decoding(sealed_unheard, sealed_tail);
+        let detector_heard_nothing = |tail: &[f32]| {
+            if std::ptr::eq(tail, sealed_tail) {
+                sealed_unheard
+            } else {
+                self::detector_heard_nothing(tail)
+            }
+        };
+        let tail_skipped = sealed_tail.is_empty()
+            || !worth_decoding(detector_heard_nothing(sealed_tail), sealed_tail);
         let windows = super::pause_seams::seam_windows(&prefix.texts, !tail_skipped);
-        // Keep the base call intact. Stable and dev each replace it with
-        // a different signature when the fork is merged onto that channel.
-        #[rustfmt::skip]
         let (prefix, tail_start) = if windows.is_empty() {
             (prefix.texts, finish.sealed_end)
         } else {
@@ -742,13 +749,9 @@ impl Worker {
             job.finish(Err(reason));
             return;
         };
-        let tail = clip[tail_start..].to_vec();
-        let unheard = if tail_start == finish.sealed_end {
-            sealed_unheard
-        } else {
-            !tail.is_empty() && detector_heard_nothing(&tail)
-        };
-        let tail = trim_leading_silence(tail);
+        let tail = &clip[tail_start..];
+        let unheard = !tail.is_empty() && detector_heard_nothing(tail);
+        let tail = trim_leading_silence(tail.to_vec());
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, tail)
         })

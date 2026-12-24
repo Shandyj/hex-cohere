@@ -1,10 +1,6 @@
-//! Labs: one sidebar item that opens a store of every Labs feature
-//! (`crate::labs`), each off by default. Discover shows what's new, then
-//! every lab as a card under its group's collapsible header, and Enabled
-//! what's on. Each card shows its description and switch, and while on any
-//! settings the lab has of its own. A feature with its own pane (Voice Filter,
-//! Modes editor) joins the main sidebar while on and is hidden
-//! while off.
+//! Discover lists new labs, then all labs by group. Enabled lists active labs.
+//! Labs default to off. Each card shows a description and switch, with settings
+//! and any dedicated sidebar pane available while the lab is on.
 
 mod backup_microphone;
 mod clipboard_phrase;

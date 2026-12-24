@@ -16,10 +16,10 @@ SOURCES = {
     "metal": ("BradleyFarquharson/cohere-metal", "main"),
 }
 BASELINE = {
-    "hex": "bd4b9cfe8757232054283ed33793373b3273a3d6",
-    "metal": "6a63cfa0d53b4153ec0430e861e3fc058f007e48",
-    "stable": "v3.8.1",
-    "tag_sha": "48df8ee66f84a9aff86f8dfecb386b3daf4fd06c",
+    "hex": "b39767204ab35f83eedd8cc7ea58f3f65ef8c56e",
+    "metal": "7751b76f18fb2db27aea3417a72740ee1e74e704",
+    "stable": "v3.9.1",
+    "tag_sha": "26e54a836bad1398b825bccd436b67eb573004b5",
 }
 HEX = re.compile(
     r"^(?:Cargo\.(?:toml|lock)$|build\.rs$|rust-toolchain|\.cargo/|native/|"

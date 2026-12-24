@@ -195,8 +195,7 @@ fn apply_draft_overrides(source: &mut String) {
         "for i in 0..<count {",
         "for i in firstLayer..<count {",
     );
-    let decode =
-        "        let d = try decode(T3: T3, cross: enc, mode: mode, language: language) { pass in";
+    let decode = "        let d = try decode(T3: T3, cross: enc, mode: mode, language: language, confidence: confidence) { pass in";
     replace_once(
         source,
         decode,
