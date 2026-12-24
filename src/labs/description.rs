@@ -56,7 +56,7 @@ impl Feature {
                 "Remove filler words such as um and uh from dictations, without an AI model"
             }
             Self::TechWords => {
-                "Write common tech terms the standard way in English dictations, without an AI model: spoken letters such as \"a p i\" become API, \"prs\" becomes PRs, and \"github\" becomes GitHub. Your vocabulary's spellings win"
+                "Write common tech terms the standard way in English, French, and Italian dictations, without an AI model: spoken letters such as \"a p i\" become API, \"prs\" becomes PRs, and \"github\" becomes GitHub. Your vocabulary's spellings win"
             }
             Self::ItalianCleanup => {
                 "Remove hesitations such as ehm and mmm from Italian dictations and fix accent and apostrophe slips such as perchè, pò, and qual'è, without an AI model"
@@ -306,6 +306,12 @@ impl Feature {
             Self::ScreenshotAutoClose => {
                 "With Screenshots on, each shot's or recording's card in the corner closes by itself once it has rested 30 seconds with the pointer off it, no note on it, and not open in the editor; moving the pointer onto a card holds it, and the count starts again when the pointer leaves. The file is already saved, and Restore Last Capture brings a closed card back. Off, cards stay until you close them (macOS)"
             }
+            Self::ScreenshotCopyCloses => {
+                "With Screenshots on, pressing Copy or Command-C in the screenshot editor puts the edited picture on the clipboard, then closes the editor and dismisses the card in the corner it was opened from. A screenshot saved to a file stays saved; one that wasn't saved is let go. If the copy fails, the editor stays open with your edits. Recordings are unchanged. Off, the editor stays open after Copy (macOS)"
+            }
+            Self::RecordingShiftInk => {
+                "With Screenshots on, holding Shift by itself during a screen recording draws short-lived ink wherever the pointer moves over the recorded area, as Annotate does, with no click needed. Releasing Shift ends the line, which fades shortly after. Shift with a click and drag and the Draw button work as before. Off, Shift ink needs a click and drag (macOS)"
+            }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it; the menu still shows the elapsed time (macOS)"
             }
@@ -387,6 +393,9 @@ impl Feature {
             Self::OnlyMyLanguages => {
                 "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
             }
+            Self::NewSettingsWindow => {
+                "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off. The sidebar gets a Search field whose results replace its items until it's cleared (Command-F or Ctrl+F focuses it, Command-K or Ctrl+K still opens the search pop-up), taller items with a glyph on a shaded tile, Labs last, and a quieter footer with a compact Restart to update button"
+            }
             Self::MeetingExcludeDictation => {
                 "While a meeting records, the microphone's packets go silent in place from the moment a dictation starts recording until its clip is submitted or cancelled, so dictated words stay out of the meeting's transcript; the call's audio keeps recording, the timeline stays aligned, and a microphone muted by hand stays muted after the dictation (macOS and Windows)"
             }
@@ -400,7 +409,10 @@ impl Feature {
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context. On Linux this works on X11, Sway 1.12+ or compatible wlroots, and KDE; GNOME, Hyprland, Niri, and unknown desktops are unsupported. On macOS, this requires Screen Recording permission"
             }
-            Self::KeyboardShortcuts => "List available shortcuts.",
+            Self::KeyboardShortcuts => "List available shortcuts. Requires New settings window.",
+            Self::RefinedNavigation => {
+                "Underline rail in Labs, drill-in Settings, and anchored split dividers (developer builds)"
+            }
         }
     }
 }

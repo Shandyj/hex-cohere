@@ -7,6 +7,7 @@ mod base_fixtures;
 #[cfg(hex_live_knobs)]
 mod knobs_preview;
 mod lab_fixtures;
+mod refined_nav;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;
 use lab_fixtures::{auto_languages, backup_microphone_lab, labs_with_some_on};
@@ -513,15 +514,30 @@ pub(super) const SCENES: &[Scene] = &[
     // (Screenshots and Annotate) available in the sidebar.
     #[cfg(hex_live_knobs)]
     ("mac-settings-rows-knobs", knobs_preview::scene),
-    // General's agent setup, installed and then finished.
+    ("mac-settings-rows-no-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons = crate::app_settings::SettingsRowsIcons::None;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    // Labs › New settings window's agent setup, installed and then finished.
     ("mac-settings-rows-agents-installed", |ui| {
         *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
     }),
     ("mac-settings-rows-agents-done", |ui| {
         *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
         ui.settings.labs.new_settings_window_agents_done = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    ("mac-settings-rows-limited-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons =
+            crate::app_settings::SettingsRowsIcons::Limited;
+        crate::labs::apply(&ui.settings.labs);
     }),
     // Paste last dictation changed from its default, then off: Reset brings
     // the default back.
@@ -781,6 +797,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("mac-update-finishing", |ui| {
         *ui = staged_update(Some(sidebar_update::MeetingHold::Finishing));
+        ui.settings.labs.new_settings_window = true;
     }),
     ("mac-update-checking", |ui| {
         *ui = mac_fixture();
@@ -1096,6 +1113,10 @@ pub(super) const SCENES: &[Scene] = &[
         ui.pane = Pane::HudLab;
     }),
     ("mac-labs", labs_with_some_on),
+    ("mac-labs-refined", refined_nav::labs),
+    ("mac-labs-refined-enabled", refined_nav::labs_enabled),
+    ("meetings-refined", refined_nav::meetings),
+    ("meetings-settings-refined", refined_nav::meetings_settings),
     // Where hex://labs/live-text lands: its group's chip.
     ("mac-labs-link", |ui| {
         *ui = mac_fixture();

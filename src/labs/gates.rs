@@ -681,6 +681,23 @@ pub fn screenshot_auto_close() -> bool {
     }
 }
 
+/// Labs › Close editor after copy: a successful Copy in the still
+/// screenshot editor closes it and dismisses its card (macOS; read as each
+/// copy lands). Needs Labs › Screenshots, which owns the editor and cards.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn screenshot_copy_closes() -> bool {
+    screenshots() && feature_on(Feature::ScreenshotCopyCloses)
+}
+
+/// Labs › Draw with Shift alone: holding Shift alone during a HUD screen
+/// recording draws timed ink as the pointer moves, without a click (macOS;
+/// read as the recording overlay publishes each scene). Needs Labs ›
+/// Screenshots, which owns the recording HUD.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn recording_shift_ink() -> bool {
+    screenshots() && feature_on(Feature::RecordingShiftInk)
+}
+
 /// Labs › Unified capture: one capture bar for screenshots and recordings,
 /// a finer crosshair, and Shift to annotate (macOS).
 /// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards; a
