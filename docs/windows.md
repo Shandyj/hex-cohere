@@ -39,9 +39,7 @@ key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
 switch, or another dictation shortcut) still masks that release when shared.
 In Hold mode, tap the shortcut twice within
 300 ms to lock recording, then press it again to finish. Paste Last defaults to
-`Ctrl+Alt+V`. After **Transcribe again › Replace** or **Use this version** on
-the last dictation in History, Paste Last pastes the text History now shows, as
-on macOS (#4197). Settings changes apply live or through an automatic listener
+`Ctrl+Alt+V`. Settings changes apply live or through an automatic listener
 restart.
 
 The Settings card reads **Enabled** when the shortcut works system-wide in every
@@ -386,7 +384,7 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | History retention, list, detail, search, copy, delete, and clear | Implemented |
 | Text replacements | Implemented in the Windows Modes pane using the shared phrase-boundary replacement engine |
 | Application picker in Modes | Implemented; lists Start menu shortcuts, App Paths, and apps with an open window, with each executable's icon; "Choose a file…" opens the native dialog through `rune::FileDialogs` |
-| Interface language | Implemented on every OS; English, Polish, Simplified and Traditional Chinese, Japanese, German, Spanish, Ukrainian, Portuguese (Brazil), French, Russian, Hungarian, Turkish, and Italian |
+| Interface language | Implemented on every OS; English, Polish, Simplified and Traditional Chinese, Japanese, German, Spanish, Ukrainian, Portuguese (Brazil), French, Russian, Hungarian, and Turkish |
 | Resident tray and Launch at login | Implemented; the tray menu (shared with Linux) has Paste last dictation, the speech-model picker, and the recording state |
 | Application modes with per-mode corrections, OpenCode rewriting, and transformations | Implemented on the shared ordered processing policy; global and contextual profiles persist their own corrections, model, reasoning variant, deadline, and ordered built-in/TypeScript transformations, while modes match by application name — physical end-to-end paste/UI validation remains |
 | Vocabulary as Whisper and Qwen3-ASR's context prompt | Implemented |

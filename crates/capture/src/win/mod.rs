@@ -5,7 +5,6 @@
 
 pub mod clipboard;
 pub mod media;
-mod media_decode;
 pub mod media_once;
 pub mod privacy;
 pub mod shell;

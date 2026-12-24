@@ -19,7 +19,6 @@ mod badge;
 mod dock;
 pub(crate) mod feed;
 pub(crate) mod flow;
-pub(crate) mod hud;
 pub(crate) mod ink;
 mod list_view;
 pub(crate) mod picker;

@@ -195,6 +195,8 @@ pub(super) fn leave_hidden_pane(ui: &mut Ui) -> bool {
         return false;
     }
     ui.pane = match ui.pane {
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Pane::Screenshots if Pane::Annotate.shown(ui) => Pane::Annotate,
         Pane::Modes => Pane::Output,
         _ => Pane::General,
     };

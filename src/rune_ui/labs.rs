@@ -41,7 +41,7 @@ pub(super) static LABS_ICON: Icon = Icon {
     body: r#"<path d="M6.25 2.5h3.5M6.75 2.5v4L3.2 12.3a.8.8 0 0 0 .7 1.2h8.2a.8.8 0 0 0 .7-1.2L9.25 6.5v-4M4.8 10h6.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-/// Capture holds screenshots, recording, and Annotate in one pane.
+/// Screenshots shares Annotate's slot in the combined Capture pane.
 pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let mut panes = vec![Pane::General];
     if super::shortcuts::available(ui) {
@@ -55,7 +55,7 @@ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let optional = [
         Pane::Meetings,
         #[cfg(hex_capture)]
-        Pane::Capture,
+        Pane::Annotate,
         Pane::VoiceFilter,
     ];
     panes.extend(optional.into_iter().filter(|pane| pane.shown(ui)));
@@ -586,11 +586,10 @@ impl SearchEntry {
             #[cfg(target_os = "macos")]
             Lab::Feature(Feature::Screenshots) if !row.on && crate::dev_build::is_dev_build() => {
                 format!(
-                    "{} {} {} {} {} {} {} keep screenshot history capture ocr pin markup desktop icons toolbar cursor shortcut",
+                    "{} {} {} {} {} {} ocr pin markup desktop icons toolbar cursor shortcut",
                     about,
                     tr("Capture window"),
                     tr("Capture full screen"),
-                    tr("Keep capture history"),
                     tr("Keep screenshot history"),
                     tr("Quick access"),
                     tr("Toolbar position")
@@ -771,8 +770,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
+    // Every OS's settings views can draw their rows in the new groups.
+    rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
     // Dev builds list every shortcut the current settings and desktop have in
-    // one read-only pane.
+    // one read-only pane while New settings window is on.
     rows.push(row(Feature::KeyboardShortcuts, Some(&KEYBOARD)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
@@ -873,10 +874,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {
-                rows.push(row(
-                    Feature::AnnotateReplay,
-                    Some(&super::sidebar::SCRAWL_ICON),
-                ));
+                rows.push(row(Feature::AnnotateReplay, Some(Pane::Annotate.icon())));
             }
             // Hex's session tap hands a finished capsule the capture shortcut.
             #[cfg(hex_capture)]
@@ -1094,16 +1092,16 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::AnnotateAgentInstall, Some(&TERMINAL)));
         rows.push(row(
             Feature::AnnotateLastSession,
-            Some(&super::sidebar::SCRAWL_ICON),
+            Some(Pane::Annotate.icon()),
         ));
         rows.push(row(
             Feature::AnnotateRepeatSend,
-            Some(&super::sidebar::SCRAWL_ICON),
+            Some(Pane::Annotate.icon()),
         ));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
         rows.push(Row {
             lab: Lab::Annotate,
-            icon: &super::sidebar::SCRAWL_ICON,
+            icon: Pane::Annotate.icon(),
             title: tr("Annotate"),
             about: if locked {
                 super::managed_note().into()
@@ -1303,6 +1301,34 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                         .color(p.muted()),
                 )
                 .child(appearance_theme(ui, p)),
+        ),
+        Lab::Feature(Feature::NewSettingsWindow) => Some(
+            row()
+                .key("settings-rows-icons-row")
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text(tr("Icons"))
+                        .key("label")
+                        .font(controls::DESCRIPTION)
+                        .color(p.muted()),
+                )
+                .child({
+                    use crate::app_settings::SettingsRowsIcons;
+                    let labels: Vec<&str> = SettingsRowsIcons::ALL
+                        .iter()
+                        .map(|icons| tr(icons.name()))
+                        .collect();
+                    let selected = SettingsRowsIcons::ALL
+                        .iter()
+                        .position(|icons| *icons == ui.settings.labs.new_settings_window_icons)
+                        .unwrap_or(0);
+                    controls::segmented(p, "settings-rows-icons", &labels, selected, |ui, index| {
+                        let icons = SettingsRowsIcons::ALL[index];
+                        ui.update(|settings| settings.labs.new_settings_window_icons = icons);
+                    })
+                }),
         ),
         Lab::Feature(Feature::VoicePrompt) => Some(voice_prompt::body(ui, p)),
         Lab::Feature(Feature::StopPhrase) => Some(stop_phrase::body(ui, p)),

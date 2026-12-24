@@ -247,9 +247,7 @@ impl BrowserWatch {
             return ContextSnapshot::default();
         }
         let now = Instant::now();
-        // Tab queries name the browser by its canonical ID: Windows reports
-        // its executable (`chrome.exe`) and macOS a helper's bundle ID.
-        let page = self.probe.page(bundle_id, now, false);
+        let page = self.probe.page(&application.bundle_id, now, false);
         self.memory.recall(application, page, now)
     }
 
@@ -265,10 +263,8 @@ impl BrowserWatch {
         if !application.is_browser() {
             return ContextSnapshot::default();
         }
-        let Some(bundle_id) = application.canonical_bundle_id() else {
-            return ContextSnapshot::default();
-        };
-        self.probe.page(bundle_id, Instant::now(), true)
+        self.probe
+            .page(&application.bundle_id, Instant::now(), true)
     }
 }
 

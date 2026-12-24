@@ -247,8 +247,9 @@ pub(super) fn update_shown_permissions(ui: &mut Ui) {
                 shown.push(PermissionKind::SystemAudio);
             }
             #[cfg(hex_capture)]
-            if ui.pane == Pane::Capture
+            if ui.pane == Pane::Annotate
                 && ui.settings.capture.enabled
+                && ui.captures.view == super::scrawl::View::Settings
                 && ui
                     .platform
                     .scrawl

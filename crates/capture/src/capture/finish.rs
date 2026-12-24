@@ -100,8 +100,6 @@ impl SealedCapture {
                         route_hint,
                         gaps: 0,
                         missing_transcript,
-                        transcript_pending: false,
-                        deferred_transcript: None,
                     }
                 })
             }
@@ -126,7 +124,7 @@ impl SealedCapture {
                         recording,
                         recorded_audio,
                         self.note,
-                        self.transcriber.clone(),
+                        self.transcriber.as_deref(),
                     )
                 } else {
                     crate::pipeline::finalize_capture_bundle_for_config(
@@ -142,39 +140,20 @@ impl SealedCapture {
                         self.transcriber.as_deref(),
                         Some(&self.engine_cfg),
                     )
-                    .map(|(dir, bundle, summary)| {
-                        crate::pipeline::ClipFinalize {
-                            dir,
-                            bundle,
-                            summary,
-                            deferred_transcript: None,
-                        }
-                    })
                 };
-                finalized.map(|finalized| {
-                    let crate::pipeline::ClipFinalize {
-                        dir,
-                        bundle,
-                        summary,
-                        deferred_transcript,
-                    } = finalized;
-                    let transcript_pending = deferred_transcript.is_some();
+                finalized.map(|(dir, bundle, summary)| {
                     let words = crate::transcribe::word_count(&bundle.transcript);
-                    let missing_transcript = if transcript_pending {
-                        None
-                    } else {
-                        bundle
-                            .transcript
-                            .missing
-                            .as_ref()
-                            .map(|m| m.reason.clone())
-                            .or_else(|| {
-                                (bundle.transcript.text.trim().is_empty()
-                                    && bundle.audio.is_none()
-                                    && !had_audio_samples)
-                                    .then(|| "no_audio".to_owned())
-                            })
-                    };
+                    let missing_transcript = bundle
+                        .transcript
+                        .missing
+                        .as_ref()
+                        .map(|m| m.reason.clone())
+                        .or_else(|| {
+                            (bundle.transcript.text.trim().is_empty()
+                                && bundle.audio.is_none()
+                                && !had_audio_samples)
+                                .then(|| "no_audio".to_owned())
+                        });
                     Finished {
                         dir,
                         bundle,
@@ -184,8 +163,6 @@ impl SealedCapture {
                         route_hint,
                         gaps,
                         missing_transcript,
-                        transcript_pending,
-                        deferred_transcript,
                     }
                 })
             }
