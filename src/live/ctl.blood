@@ -71,6 +71,7 @@ pub struct ShutdownGates {
     priv dictation_busy: bool = false
     priv pending_cleanup: bool = false
     priv pending_paste: bool = false
+    priv pending_history: bool = false
     priv retranscribe: bool = false
     priv auto_submit: bool = false
     priv paste_restore: bool = false
@@ -84,6 +85,7 @@ pub fn ShutdownGates.is_blocked(g: ShutdownGates) -> bool {
     g.dictation_busy
         || g.pending_cleanup
         || g.pending_paste
+        || g.pending_history
         || g.retranscribe
         || g.auto_submit
         || g.paste_restore
@@ -98,6 +100,7 @@ priv fn live_shutdown_gates(app: LiveRuntime, events: [Event]) -> ShutdownGates 
         dictation_busy: dictation_busy_or_queued(app.machine.is_active(), events),
         pending_cleanup: app.pending_cleanup is .Some,
         pending_paste: app.pending_paste is .Some || app.pending_paste_queue.len() > 0,
+        pending_history: app.pending_history is .Some,
         retranscribe: app.retranscribe is .Some,
         auto_submit: app.auto_submit.is_pending(),
         paste_restore: app.paste_gate.has_pending_restore(),

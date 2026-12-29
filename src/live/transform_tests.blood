@@ -131,3 +131,28 @@ test "empty mode or script transform result skips paste and history save" {
         assert history_recent(mut db, 10)?.len() == 0
     }
 }
+
+test "immediate paste defers history once and blocks shutdown until the save completes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-save-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = tx_new_finalizing_app(mut db, tmp.path(), "um Hello.")
+        app.defer_history_save = true
+        let pb = pb_memory("orig")
+        let followups: Vec<Event> = []
+        let ev = Event.OfflineFinished { gen: 1, text: "Hello.", ok: true, t_ns: 800 * NS_PER_MS }
+        step_live_commands(mut app, ev, 800 * NS_PER_MS, mut db, mut followups, mut pb)
+        assert pb.mem.pastes.len() == 1
+        assert app.pending_history is .Some
+        assert ShutdownGates { pending_history: true }.is_blocked()
+        assert history_recent(mut db, 10)?.len() == 0
+        flush_pending_history_save(mut app, 801 * NS_PER_MS, mut db)
+        flush_pending_history_save(mut app, 802 * NS_PER_MS, mut db)
+        assert app.pending_history is .None
+        let rows = history_recent(mut db, 10)?
+        assert rows.len() == 1 && rows[0].raw_text == "um Hello."
+        assert rows[0].final_text == pb.mem.pastes[0]
+    }
+}

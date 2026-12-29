@@ -121,6 +121,8 @@ priv struct LiveRuntime {
     pending_paste: Option<PendingPaste> = Option<PendingPaste>.None
     pending_paste_queue: Vec<PendingPaste> = []
     pending_snap: u64 = 0
+    defer_history_save: bool = false
+    pending_history: Option<PendingHistorySave> = Option<PendingHistorySave>.None
 
     panel: ui.Window
     hud: LiveHudState
@@ -368,6 +370,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     }
     surface_pending_history_error(mut app)
     sync_live_dock_icon(mut app)
+    app.defer_history_save = true
 
     while app.running {
         if app.history_open && app.history.tab is .History && app.settings.pending_history_error is .Some {
@@ -404,7 +407,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let pre_eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview)
             let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
             let settings_live = app.history_open && (appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live || app.settings.recorder.active)
-            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
+            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.pending_history is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
             let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
             let comp_poll = comp_open && (
                 app.history.onboarding.active
@@ -502,16 +505,21 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         let now_ns = host_now_ns()
         let dt_s = if now_ns > last_t_ns { (now_ns - last_t_ns).to_f32() / 1_000_000_000.0 } else { 0.008 }
         last_t_ns = now_ns
+        // Persist history/WAV right after the RunLoop turn that served HexPasteText.
+        flush_pending_history_save(mut app, now_ns, mut db)
         poll_model_swap(mut app, mut db)
         let asr = app.models.active_handle
 
         // Already captured speech must invalidate any speculative final BEFORE
         // a key-up (or a menu/ctl stop) from the same UI poll can paste it.
+        // Hold an already-open mic across Finalizing/cleanup/paste so CoreAudio
+        // teardown never stalls the main thread before text reaches the target app.
         let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
         let mtg_rec = app.meetings.menu_state is .Recording
         let annot_rec = app.annot.phase is .Recording
         let rec_mic_guard = live_mic_active(app)
-        let want_mic = app.settings.keep_mic_open || rec_mic_guard
+        let hold_open_mic = app.audio.handle != 0 && (app.machine.is_active() || app.pending_cleanup is .Some || app.pending_paste is .Some || app.pending_history is .Some)
+        let want_mic = app.settings.keep_mic_open || rec_mic_guard || hold_open_mic
         let mic_auth = if want_mic {
             audio_ensure_open_at(mut app.audio, rec_mic_guard, now_ns)
         } else {
@@ -661,7 +669,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         // Keep device enumeration, login-item and display-only privacy queries
         // off both animations and the deferred paste/return path.
         sync_live_status_visibility(mut app)
-        let idle = !app.hud.visible && !gates.dictation_busy && !gates.pending_cleanup && !gates.pending_paste && !gates.auto_submit && !gates.paste_restore && !gates.router_deliver
+        let idle = !app.hud.visible && !gates.dictation_busy && !gates.pending_cleanup && !gates.pending_paste && !gates.pending_history && !gates.auto_submit && !gates.paste_restore && !gates.router_deliver
         sync_child = step_local_library(mut app, mut db, mut library, move sync_child, idle, now_ns)
         if idle {
             if release_notes_ready(app) { present_release_notes(mut app, mut db) }
@@ -670,11 +678,12 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             asr = app.models.active_handle
         }
 
-        if app.history_open {
+        if app.history_open && app.pending_history is .None {
             if app.history.onboarding.active { step_live_onboarding(mut app, now_ns, mut db) }
             live_step_companion(mut app, mut loop_st, idle, live_peak, dt_s, now_ns)
         }
     }
+    flush_pending_history_save(mut app, host_now_ns(), mut db)
     let dead_stg = app.models.clear_staging()
     if dead_stg != 0 { host_asr_free(dead_stg) }
     let dead_draft = app.models.take_draft_handle()

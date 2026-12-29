@@ -1,6 +1,6 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.23.5 (build 5) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.23.6 (build 6) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
 

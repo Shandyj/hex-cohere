@@ -86,7 +86,7 @@ priv fn live_feed_pauses(
     if sealed.len() == 0 { return false }
     if chunks.gen != lp.gen { chunks.reset() }
     chunks.gen = lp.gen
-    sync_asr_vocabulary(asr, rules, screen_vocab_enabled)
+    if !lp.metal.enabled { sync_asr_vocabulary(asr, rules, screen_vocab_enabled) }
     for sp in sealed {
         chunks.spans.push(sp)
         if live_submit_slice(asr, lp.gen, cap[sp.start..sp.end], lp.metal.enabled) {

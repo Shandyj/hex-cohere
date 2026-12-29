@@ -19,6 +19,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
+extern void hex_mac_wake_ui(void) __attribute__((weak_import));
+
 enum { EMPTY, RUNNING, COMPLETE, FAILED };
 enum { PROBE_SAMPLES = 65536, PROBE_RUNS = 4, PROBE_SCORES = PROBE_SAMPLES / 512 + PROBE_RUNS };
 
@@ -130,7 +132,9 @@ uint64_t hex_asr_probe_open(const uint8_t *bytes, uint64_t len) {
     memset(vad.input, 0, 3840 * sizeof(float));
     if (!probe_batch() || vad.count != 8 || vad.segments[0] != 0) goto error;
     for (size_t i = 0; i < vad.count; i++) if (vad.scores[i] >= 0.2) goto error;
-    vad.queue = dispatch_queue_create("anomaly.hex.cohere.vad", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+    vad.queue = dispatch_queue_create("anomaly.hex.cohere.vad", attr);
     if (!vad.queue) goto error;
     return 1;
 error:
@@ -171,6 +175,7 @@ static void probe_run(void *unused) {
     bool ok = probe_batch();
     memset(vad.input, 0, vad.total * sizeof(float));
     atomic_store_explicit(&vad.state, ok ? COMPLETE : FAILED, memory_order_release);
+    if (hex_mac_wake_ui) hex_mac_wake_ui();
 }
 
 // A zero ticket declines work. A cancelled task must drain before another

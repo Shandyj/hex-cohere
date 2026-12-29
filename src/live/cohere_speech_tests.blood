@@ -33,6 +33,14 @@ test "Silero matches Rust final-pair, earlier word, isolated peak and invalid re
     assert probe_tail_decision(quiet, 0, quiet, quiet, false, false) == 121
     assert probe_tail_decision(quiet, 0, quiet, quiet, true, true) == 123
     assert probe_tail_decision(quiet, 0, [], quiet, true, false) == 125
+    assert !probe_tail_needs_plain(1280) && !probe_tail_needs_plain(2559) && probe_tail_needs_plain(2560)
+    assert probe_delta_decision(quiet, quiet, true, false) == 1
+    assert probe_delta_decision(quiet, [0.8f32, 0.4f32, 0.1f32], true, false) == 117
+    assert probe_delta_decision(quiet, word, true, false) == 119
+    assert probe_delta_decision([0.21f32], quiet, true, false) == 120
+    assert probe_delta_decision(quiet, quiet, false, false) == 121
+    assert probe_delta_decision(quiet, quiet, true, true) == 123
+    assert probe_delta_decision(quiet, [], true, false) == 125
 }
 
 priv fn probe_test_release(mut app: LiveRuntime) {

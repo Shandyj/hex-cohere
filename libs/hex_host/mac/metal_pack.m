@@ -160,15 +160,20 @@ static NSString *identity(const struct stat *st) {
 static NSString *fileDigest(int fd, uint64_t expected, HexPackJob *job) {
     struct stat before, after;
     if (fstat(fd, &before) || !S_ISREG(before.st_mode) || (uint64_t)before.st_size != expected) return nil;
-    static NSCache<NSString *, NSString *> *cache;
+    // Fixed-cap dictionary immune to NSCache memory-pressure eviction so idle
+    // model reloads never synchronously re-hash a 2.16 GB weights file on key-down.
+    static NSMutableDictionary<NSString *, NSString *> *cache;
+    static NSMutableArray<NSString *> *order;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        cache = [NSCache new];
-        cache.countLimit = 64;
+        cache = [NSMutableDictionary dictionaryWithCapacity:64];
+        order = [NSMutableArray arrayWithCapacity:64];
     });
     NSString *key = identity(&before);
-    NSString *cached = [cache objectForKey:key];
-    if (cached) return cached;
+    @synchronized (cache) {
+        NSString *cached = cache[key];
+        if (cached) return cached;
+    }
 
     const size_t chunk = 1024 * 1024;
     uint8_t *buf = malloc(chunk);
@@ -190,7 +195,17 @@ static NSString *fileDigest(int fd, uint64_t expected, HexPackJob *job) {
     char hex[65];
     for (unsigned i = 0; i < sizeof(digest); ++i) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
     NSString *value = [NSString stringWithUTF8String:hex];
-    [cache setObject:value forKey:key];
+    @synchronized (cache) {
+        if (!cache[key]) {
+            if (order.count >= 64) {
+                NSString *oldest = order[0];
+                [order removeObjectAtIndex:0];
+                [cache removeObjectForKey:oldest];
+            }
+            [order addObject:key];
+        }
+        cache[key] = value;
+    }
     return value;
 }
 

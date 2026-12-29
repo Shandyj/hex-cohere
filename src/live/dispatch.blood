@@ -610,10 +610,12 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
     let asr = app.models.active_handle
     let stream_asr = app.models.stream_handle()
     let saved_history = false
+    let pasted_now = false
     for cmd in cmds {
         onboarding_observe_live_command(mut app, cmd)
         match cmd {
             Command.StartCapture { gen, pre_roll_ms } => {
+                flush_pending_history_save(mut app, now_ns, mut db)
                 if labs_ensure_model_loaded(mut app, now_ns) {
                     asr = app.models.active_handle
                     stream_asr = app.models.stream_handle()
@@ -678,6 +680,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 if stream_asr != 0 { host_asr_cancel_stream(stream_asr, gen) }
             }
             Command.CancelAsr { gen } => {
+                flush_pending_history_save(mut app, now_ns, mut db)
                 app.settings.return_deadline_ns = 0
                 app.media_gate.disarm()
                 host_asr_cancel_all(asr, gen)
@@ -689,7 +692,9 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
             }
             Command.RunOffline { gen } => {
                 app.hud.finish_ns = host_now_ns()
-                sync_asr_vocabulary(asr, app.machine.replacements.view_of(), app.settings.screen_vocab_enabled)
+                if !is_cohere_metal_model(app.models.active_path) {
+                    sync_asr_vocabulary(asr, app.machine.replacements.view_of(), app.settings.screen_vocab_enabled)
+                }
                 live_run_offline(mut app, gen, now_ns, mut followups)
             }
             Command.Paste { text: out_text, app_bundle, remember_last, .. } => {
@@ -718,6 +723,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                     let sub_ns = if rel_ns > 0 { rel_ns } else { now_ns }
                     let wait = app.paste_gate.wait_ns(now_ns)
                     if wait == 0 && app.pending_paste is .None {
+                        pasted_now = true
                         execute_paste_now(mut app, out_text, now_ns, rel_ns, sub_kind, app_bundle, page_url_s, sub_ns, app.hud.submit_escape_seq, mut followups, mut pb)
                     } else {
                         let queued = PendingPaste { text: out_text.clone(), due_ns: now_ns + wait, submit_kind: sub_kind, target_bundle: app_bundle.clone(), target_url: page_url_s, submitted_ns: sub_ns, release_ns: rel_ns, escape_seq: app.hud.submit_escape_seq }
@@ -730,46 +736,16 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
             }
             Command.SaveHistory { final_text, app_bundle, duration_ms, .. } => {
                 saved_history = true
-                // The machine formats Cleanup's output. History's Raw and Diff need the input.
-                let saved: bool = if app.settings.retention.is_disabled() || onboarding_should_capture_paste(app) {
-                    false
+                if app.defer_history_save && pasted_now {
+                    flush_pending_history_save(mut app, now_ns, mut db)
+                    app.pending_history = .Some(PendingHistorySave {
+                        final_text: final_text.clone(),
+                        app_bundle: app_bundle.clone(),
+                        duration_ms,
+                    })
                 } else {
-                    try {
-                        let row_id = history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: app.hud.last_raw_asr.clone(), final_text: final_text.clone(), app_bundle: app_bundle.clone(), model_name: app.settings.model_label.clone(), duration_ms: duration_ms.to_i64(), asr_ms: app.hud.last_asr_ms, cleanup_ms: app.hud.last_cleanup_ms })?
-                        if app.settings.save_audio_enabled && app.settings.recordings_dir.len() > 0 && app.audio.captured_16k.len() > 0 {
-                            let archive = if app.audio.take.phase is .Recording && app.audio.take.pcm.len() > 0 {
-                                archive_dictation_wav_async(app.settings.recordings_dir, row_id, app.audio.take.pcm.view_of(), 48_000)
-                            } else {
-                                archive_dictation_wav_async(app.settings.recordings_dir, row_id, app.audio.captured_16k.view_of(), 16_000)
-                            }
-                            if archive is .Some((ap, ab)) {
-                                history_set_audio(mut db, row_id, ap, ab, app.hud.last_cleanup_ms)?
-                                if (row_id % 16) == 0 {
-                                    let evicted = prune_recordings_cap(app.settings.recordings_dir, RECORDINGS_MAX_BYTES)
-                                    if evicted.len() > 0 { history_clear_audio_metadata(mut db, evicted.view_of())? }
-                                }
-                            }
-                        }
-                        clear_pending_history_save_error(mut app)
-                        app.menu.recents_dirty = true
-                        true
-                    } catch {
-                        err => {
-                            record_history_save_error(mut app, err)
-                            false
-                        }
-                    }
+                    execute_save_history(mut app, final_text, app_bundle, duration_ms, now_ns, mut db)
                 }
-                let done_ns = host_now_ns()
-                let after_rel_ms: u64 = if app.hud.release_ns > 0 && done_ns > app.hud.release_ns { (done_ns - app.hud.release_ns) / 1_000_000 } else { 0 }
-                app.hud.last_raw_asr = ""
-                if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] done audio_ms=${duration_ms} asr_ms=${app.hud.last_asr_ms} cleanup_ms=${app.hud.last_cleanup_ms} after_release_ms=${after_rel_ms} tail_ms=${app.hud.tail_ms} finish_to_poll_us=${app.hud.finish_to_poll_us} ready_to_poll_us=${app.hud.ready_to_poll_us} ready_draw_us=${app.hud.handoff.draw_us} ready_flush_us=${app.hud.handoff.flush_us} ready_poll_us=${app.hud.handoff.poll_us}") }
-                app.hud.last_cleanup_ms = 0
-                app.settings.last_activity_ns = now_ns
-                app.hud.release_ns = 0
-                app.pauses.reset()
-                if saved && app.history_open { refresh_history_state(mut app.history, mut db, app.settings.typing_wpm) }
-                audio_clear_capture(mut app.audio)
             }
             Command.SetHud { mode, live_text } => apply_hud_update(mut app.hud, app.status, app.panel, mode, live_text)
             Command.PlayCue { kind } => {
@@ -791,7 +767,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
     }
     // Idle with no pending save means any leftover audio belongs to a discarded take;
     // keep an explicitly armed 48k take and never clear while offline decode is active.
-    if !app.machine.is_active() && !saved_history && !(app.audio.take.phase is .Armed) &&
+    if !app.machine.is_active() && !saved_history && app.pending_history is .None && !(app.audio.take.phase is .Armed) &&
        (app.audio.take.phase is .Recording || app.audio.captured_16k.len() > 0) {
         audio_clear_capture(mut app.audio)
     }

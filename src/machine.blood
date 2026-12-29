@@ -212,14 +212,15 @@ priv struct LiveWaitFlags {
     has_ui_wake: bool = true
 }
 
-/// Base event-loop poll timeout (ms): `0` on HUD reveal, `1` only during active ASR/cleanup handoff,
-/// `4` for active UI/capture/control, `64` while an unwoken background poll is active or the host
-/// shell lacks cross-thread UI wake, `500` when idle with a warm mic open (inside the 262,144-sample
-/// HAL ring and 1.5 s stall watchdog), and `1000` when idle with the mic closed.
+/// Base event-loop poll timeout (ms): `0` on HUD reveal, `8` during active ASR/cleanup handoff
+/// when cross-thread UI wake is available (`1` without UI wake), `4` for active UI/capture/control,
+/// `64` while an unwoken background poll is active or the host shell lacks cross-thread UI wake,
+/// `500` when idle with a warm mic open (inside the 262,144-sample HAL ring and 1.5 s stall
+/// watchdog), and `1000` when idle with the mic closed.
 @budget(max_heap_allocs: 0)
 priv fn live_base_wait_ms(f: LiveWaitFlags) -> u64 {
     if f.fast {
-        if f.reveal_now { 0 } else if f.tight_handoff { 1 } else { 4 }
+        if f.reveal_now { 0 } else if f.tight_handoff { if f.has_ui_wake { 8 } else { 1 } } else { 4 }
     } else if f.ctl_busy {
         4
     } else if f.bg_poll || !f.has_ui_wake {

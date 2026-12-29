@@ -5,8 +5,11 @@ namespace hex
 
 priv const VAD_ROOM: u64 = 240 * 16
 priv const VAD_ONSET: u64 = 96 * 16
+priv const VAD_PLAIN_MIN_SAMPLES: u64 = 160 * 16
+priv const VAD_DELTA_ROOM: u64 = 1024
 priv const VAD_MAX_PAUSE_LAG: u64 = 1000 * 16
 priv const VAD_GRACE_NS: u64 = 24 * NS_PER_MS
+priv const VAD_MAX_REFRESHES: u8 = 3
 
 @derive(Copy, Eq, Show)
 priv enum ProbeState {
@@ -14,6 +17,7 @@ priv enum ProbeState {
     CheckingRoom
     AwaitingAudio
     CheckingTail
+    CheckingDelta
     Verified
 }
 
@@ -25,7 +29,10 @@ priv struct CohereProbe {
     start_ns: u64 = 0
     due_ns: u64 = 0
     snapshot: u64 = 0
-    refreshed: bool = false
+    refreshes: u8 = 0
+    plain_tail: bool = false
+    delta_room_len: u64 = 0
+    delta_onset_len: u64 = 0
     ambiguous: bool = false
     room_ok: bool = false
     code: u64 = 0
@@ -122,20 +129,63 @@ priv fn probe_append(mut dst: Vec<f32>, pcm: [f32], gain: f32) {
     for x in pcm { dst.push(hex_dsp.f32_clamp(x * gain, -1.0, 1.0)) }
 }
 
+priv fn probe_tail_needs_plain(tail_len: u64) -> bool {
+    tail_len >= VAD_PLAIN_MIN_SAMPLES
+}
+
 /// One serial CPU batch with independent recurrent state for each run.
 /// Retain the actual suffix from a pause, even if it predates key-up.
-priv fn probe_tail_submit(c: CohereCapture, pcm: [f32]) -> u64 needs { hex_host.AsrHost } {
+/// Skip the 160 ms min-speech segment run when `tail` is shorter than 160 ms.
+priv fn probe_tail_submit(c: CohereCapture, pcm: [f32]) -> (u64, bool) needs { hex_host.AsrHost } {
     let room = pcm[(c.released - VAD_ROOM)..pcm.len()]
     let tail = pcm[c.cut..pcm.len()]
     let context = pcm[(c.released - VAD_ONSET)..pcm.len()]
-    let n = room.len() + context.len() + 2 * tail.len()
-    if n > 65536 { return 0 }
+    let plain = probe_tail_needs_plain(tail.len())
+    let n = room.len() + context.len() + (if plain { 2 * tail.len() } else { tail.len() })
+    if n > 65536 { return (0, false) }
     let batch: Vec<f32> = Vec.with_capacity(n)
     probe_append(mut batch, room, 32.0)
-    for x in tail { batch.push(x) }
+    if plain {
+        for x in tail { batch.push(x) }
+    }
     probe_append(mut batch, tail, probe_word_gain(tail))
     probe_append(mut batch, context, probe_word_gain(context))
-    host_probe_submit(batch.view_of(), [room.len(), tail.len(), tail.len(), context.len()], [32u64, 160, 32, 32])
+    let ticket = if plain {
+        host_probe_submit(batch.view_of(), [room.len(), tail.len(), tail.len(), context.len()], [32u64, 160, 32, 32])
+    } else {
+        host_probe_submit(batch.view_of(), [room.len(), tail.len(), context.len()], [32u64, 32, 32])
+    }
+    (ticket, plain)
+}
+
+/// Lightweight incremental Silero batch after a full `CheckingTail` verdict passes
+/// and a quiet 5.33 ms HAL packet arrives while Silero was running on CPU.
+priv fn probe_delta_submit(c: CohereCapture, pcm: [f32]) -> (u64, u64, u64) needs { hex_host.AsrHost } {
+    let new_n = pcm.len() - c.probe.snapshot
+    let room_avail = pcm.len() - (c.released - VAD_ROOM)
+    let room_len = if VAD_DELTA_ROOM + new_n < room_avail { VAD_DELTA_ROOM + new_n } else { room_avail }
+    let onset_avail = pcm.len() - (c.released - VAD_ONSET)
+    let onset_len = if VAD_ONSET + new_n < onset_avail { VAD_ONSET + new_n } else { onset_avail }
+    let n = room_len + onset_len
+    if n == 0 || n > 65536 { return (0, 0, 0) }
+    let room = pcm[(pcm.len() - room_len)..pcm.len()]
+    let onset = pcm[(pcm.len() - onset_len)..pcm.len()]
+    let batch: Vec<f32> = Vec.with_capacity(n)
+    probe_append(mut batch, room, 32.0)
+    probe_append(mut batch, onset, probe_word_gain(onset))
+    let ticket = host_probe_submit(batch.view_of(), [room_len, onset_len], [32u64, 32])
+    (ticket, room_len, onset_len)
+}
+
+priv fn probe_delta_decision(room: [f32], onset: [f32], room_ok: bool, ambiguous: bool) -> u64 {
+    let ending = probe_words(onset)
+    if ending is .Ongoing { return 119 }
+    if ending is .Invalid { return 125 }
+    if ending is .Earlier { return 117 }
+    if !room_ok { return 121 }
+    if !probe_room_quiet(room) { return 120 }
+    if ambiguous { return 123 }
+    1
 }
 
 /// 0 pending, 1 accepted, otherwise a terminal reason. Evaluate continuing
@@ -157,21 +207,48 @@ priv fn probe_tail_decision(room: [f32], segments: u64, tail: [f32], onset: [f32
 priv fn probe_verdict(c: CohereCapture) -> u64 needs { hex_host.AsrHost } {
     let q = c.probe
     let pre = q.phase is .CheckingRoom
+    let delta = q.phase is .CheckingDelta
+    if delta {
+        let room_n = probe_frames(q.delta_room_len)
+        let onset_n = probe_frames(q.delta_onset_len)
+        let n = room_n + onset_n
+        if n == 0 || n > 132 { return 125 }
+        provide { Arena } {
+            let scores: [f32] = std.slice.new<f32>(n, 0.0)
+            let segments: [u64] = std.slice.new<u64>(2u64, 0)
+            let status = host_probe_poll(q.ticket, mut scores, mut segments)
+            if status == 1 { return 0 }
+            if status != 2 { return 125 }
+            return probe_delta_decision(scores[0..room_n], scores[room_n..n], q.room_ok, q.ambiguous)
+        }
+    }
     let fresh = if pre { 0u64 } else { q.snapshot - c.released }
     let room_n = probe_frames(VAD_ROOM + fresh)
     let tail_n = if pre { 0u64 } else { probe_frames(q.snapshot - c.cut) }
     let onset_n = if pre { 0u64 } else { probe_frames(VAD_ONSET + fresh) }
-    let n = room_n + 2 * tail_n + onset_n
+    let n = if pre {
+        room_n
+    } else if q.plain_tail {
+        room_n + 2 * tail_n + onset_n
+    } else {
+        room_n + tail_n + onset_n
+    }
     if n > 132 { return 125 }
+    let runs: u64 = if pre { 1u64 } else if q.plain_tail { 4u64 } else { 3u64 }
     provide { Arena } {
         let scores: [f32] = std.slice.new<f32>(n, 0.0)
-        let segments: [u64] = std.slice.new<u64>(if pre { 1u64 } else { 4u64 }, 0)
+        let segments: [u64] = std.slice.new<u64>(runs, 0)
         let status = host_probe_poll(q.ticket, mut scores, mut segments)
         if status == 1 { return 0 }
         if status != 2 { return if pre { 112 } else { 125 } }
         if pre { return if probe_room_quiet(scores) { 1 } else { 111 } }
-        let split = room_n + 2 * tail_n
-        return probe_tail_decision(scores[0..room_n], segments[1], scores[(room_n + tail_n)..split],
+        if q.plain_tail {
+            let split = room_n + 2 * tail_n
+            return probe_tail_decision(scores[0..room_n], segments[1], scores[(room_n + tail_n)..split],
+                scores[split..n], q.room_ok, q.ambiguous)
+        }
+        let split = room_n + tail_n
+        return probe_tail_decision(scores[0..room_n], 0u64, scores[room_n..split],
             scores[split..n], q.room_ok, q.ambiguous)
     }
 }
@@ -239,7 +316,7 @@ priv fn probe_begin(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHost 
     app.pauses.metal.probe = CohereProbe {
         enabled: true, phase: .CheckingRoom, ticket, start_ns: now_ns, due_ns: due,
     }
-    app.machine.vad_wake_ns = now_ns + NS_PER_MS
+    app.machine.vad_wake_ns = now_ns + 2 * NS_PER_MS
 }
 
 priv fn probe_exact(c: CohereCapture, n: u64) -> bool {
@@ -275,7 +352,7 @@ priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHo
         }
         let decision = probe_verdict(app.pauses.metal)
         if decision == 0 {
-            app.machine.vad_wake_ns = now_ns + NS_PER_MS
+            app.machine.vad_wake_ns = now_ns + 2 * NS_PER_MS
             return
         }
         if decision != 1 {
@@ -322,10 +399,10 @@ priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHo
         if now_ns >= timeout { probe_reject(mut app, 113) }
         return
     }
-    if q.phase is .CheckingTail {
+    if q.phase is .CheckingTail || q.phase is .CheckingDelta {
         let verdict = probe_verdict(app.pauses.metal)
         if verdict == 0 {
-            if now_ns >= timeout { probe_reject(mut app, 115) } else { app.machine.vad_wake_ns = now_ns + NS_PER_MS }
+            if now_ns >= timeout { probe_reject(mut app, 115) } else { app.machine.vad_wake_ns = now_ns + 2 * NS_PER_MS }
             return
         }
         if verdict != 1 {
@@ -342,11 +419,25 @@ priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHo
             probe_note(mut app.pauses.metal, accepted)
             return
         }
-        if q.refreshed || now_ns >= timeout {
+        if n <= q.snapshot || q.refreshes >= VAD_MAX_REFRESHES || now_ns >= timeout {
             probe_reject(mut app, 124)
             return
         }
-        app.pauses.metal.probe.refreshed = true
+        let recent = pcm[(released - VAD_ROOM)..n]
+        app.pauses.metal.probe.room_ok = cohere_room(recent, app.pauses.metal.room.draft_only) is .Some
+        let (dticket, dr_len, do_len) = probe_delta_submit(app.pauses.metal, pcm)
+        if dticket == 0 {
+            probe_reject(mut app, 125)
+            return
+        }
+        app.pauses.metal.probe.refreshes += 1
+        app.pauses.metal.probe.phase = .CheckingDelta
+        app.pauses.metal.probe.ticket = dticket
+        app.pauses.metal.probe.snapshot = n
+        app.pauses.metal.probe.delta_room_len = dr_len
+        app.pauses.metal.probe.delta_onset_len = do_len
+        app.machine.vad_wake_ns = now_ns + 2 * NS_PER_MS
+        return
     }
     if now_ns >= timeout {
         probe_reject(mut app, 115)
@@ -354,7 +445,7 @@ priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHo
     }
     let recent = pcm[(released - VAD_ROOM)..n]
     app.pauses.metal.probe.room_ok = cohere_room(recent, app.pauses.metal.room.draft_only) is .Some
-    let ticket = probe_tail_submit(app.pauses.metal, pcm)
+    let (ticket, plain) = probe_tail_submit(app.pauses.metal, pcm)
     if ticket == 0 {
         probe_reject(mut app, 125)
         return
@@ -362,5 +453,6 @@ priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHo
     app.pauses.metal.probe.phase = .CheckingTail
     app.pauses.metal.probe.ticket = ticket
     app.pauses.metal.probe.snapshot = n
-    app.machine.vad_wake_ns = now_ns + NS_PER_MS
+    app.pauses.metal.probe.plain_tail = plain
+    app.machine.vad_wake_ns = now_ns + 2 * NS_PER_MS
 }

@@ -41,8 +41,18 @@ private final class CohereBridgeState {
     private weak var currentEngine: Engine?
     private var keepWarmInFlight = false
     private var loggedKeepWarmError = false
-    // Only the serial cohereQueue accesses the outstanding GPU command.
+    // Only the serial cohereQueue accesses cached GPU resources and weightTouch.
+    private var cachedGPU: GPU?
+    private var scratchBuf: MTLBuffer?
     private var weightTouch: MTLCommandBuffer?
+
+    func sharedGPU() throws -> GPU {
+        if let gpu = cachedGPU { return gpu }
+        let gpu = try GPU()
+        cachedGPU = gpu
+        scratchBuf = gpu.device.makeBuffer(length: 4, options: .storageModePrivate)
+        return gpu
+    }
 
     func registerAndWarm(_ engine: Engine) {
         lock.withLock {
@@ -98,18 +108,19 @@ private final class CohereBridgeState {
     }
 
     private func warm(_ engine: Engine, maintenance: Bool) throws {
-        // Prime all pipelines once at load. A periodic full-model decode
-        // would occupy this queue for tens of ms if key-up arrived mid-pass.
-        guard maintenance, engine.cfg.encoder.dim == 1280 else {
+        // Prime all pipelines once at load. Periodic maintenance touches the
+        // weight mapping with a 4-byte private blit for both Full and Nano so
+        // recording never burns full silence decodes or head-of-line blocks key-up.
+        guard maintenance else {
             try engine.keepWarm()
             return
         }
         if let command = weightTouch, command.status != .completed && command.status != .error {
             return
         }
-        // A four-byte blit keeps the mapping active. It uses no inference
-        // scratch and never waits on this queue for the GPU to finish.
-        weightTouch = prefetchWeights(engine.model.buffer, on: engine.gpu.queue)
+        // A four-byte blit into a cached private buffer keeps the mapping active
+        // without waiting for the GPU to finish.
+        weightTouch = prefetchWeights(engine.model.buffer, on: engine.gpu.queue, scratch: scratchBuf)
     }
 }
 
@@ -182,7 +193,8 @@ public func hexCohereMetalLoad(
     return cohereQueue.sync {
         autoreleasepool {
             do {
-                let engine = try Engine(folder: folderURL, decoderPrecision: .int4)
+                let gpu = try cohereState.sharedGPU()
+                let engine = try Engine(folder: folderURL, decoderPrecision: .int4, gpu: gpu)
                 // The bridge accepts only the two pinned packs. A renamed
                 // Nano or all-q8 export must never stand in for mixed Full.
                 let full = folderURL.lastPathComponent == "cohere-metal-full-q8q4-head-q8"
@@ -240,15 +252,9 @@ public func hexCohereMetalTranscribeCancellable(
         writeError(BridgeError("Sample count exceeds maximum supported length"), to: errorOutput)
         return nil
     }
-    let audio: [Float]
-    if sampleCount == 0 {
-        audio = []
-    } else {
-        guard let samples else {
-            writeError(BridgeError("Audio samples pointer is NULL"), to: errorOutput)
-            return nil
-        }
-        audio = Array(UnsafeBufferPointer(start: samples, count: sampleCount))
+    if sampleCount > 0 && samples == nil {
+        writeError(BridgeError("Audio samples pointer is NULL"), to: errorOutput)
+        return nil
     }
 
     let lang: String
@@ -262,14 +268,20 @@ public func hexCohereMetalTranscribeCancellable(
     return cohereQueue.sync {
         autoreleasepool {
             let engine = Unmanaged<Engine>.fromOpaque(engineHandle).takeUnretainedValue()
-            // The serial queue owns the callback. No command buffer or
-            // completion handler retains the borrowed pointer past sync.
+            // The serial queue owns the callback and borrows `samples` only for the
+            // duration of this synchronous call (direct copy into Metal `audioBuf`).
             if let token, let cancelled {
                 engine.draftCancelled = { cancelled(token) != 0 }
             }
             defer { engine.draftCancelled = nil }
             do {
-                let (text, _) = try engine.transcribe(audio, mode: .clean, language: lang)
+                let text: String
+                if sampleCount == 0 {
+                    text = ""
+                } else {
+                    let buf = UnsafeBufferPointer(start: samples!, count: sampleCount)
+                    (text, _) = try engine.transcribeBuffer(buf, mode: .clean, language: lang)
+                }
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 return strdup(trimmed)
             } catch {

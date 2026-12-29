@@ -723,7 +723,8 @@ test "event-loop wait: base timeout, deadline ceiling clamp, and paste settle gu
     assert live_base_wait_ms(LiveWaitFlags { has_ui_wake: false, mic_open: true }) == 64
     assert live_base_wait_ms(LiveWaitFlags { ctl_busy: true, bg_poll: true, mic_open: true, has_ui_wake: false }) == 4
     assert live_base_wait_ms(LiveWaitFlags { fast: true, mic_open: true }) == 4
-    assert live_base_wait_ms(LiveWaitFlags { fast: true, tight_handoff: true }) == 1
+    assert live_base_wait_ms(LiveWaitFlags { fast: true, tight_handoff: true }) == 8
+    assert live_base_wait_ms(LiveWaitFlags { fast: true, tight_handoff: true, has_ui_wake: false }) == 1
     assert live_base_wait_ms(LiveWaitFlags { fast: true, reveal_now: true, tight_handoff: true }) == 0
 
     let now = 100 * NS_PER_MS

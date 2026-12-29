@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.23.5"
-priv const RELEASE_NOTES_BUILD: u64 = 5
-priv const RELEASE_NOTES_BODY: str = "The floating meeting bar has a new design. Screenshot selection also redraws less as you move the pointer.\nMove unused speech models downloaded by Hex Metal to the Trash from Settings. Models borrowed from other apps stay protected.\nHistory now warns you if a transcript could not be saved. Large vocabulary lists open faster.\nAfter a long dictation, Hex Metal can skip a silent ending without another transcription pass."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.23.6"
+priv const RELEASE_NOTES_BUILD: u64 = 6
+priv const RELEASE_NOTES_BODY: str = "Nano uses less CPU and GPU time while you dictate.\nFull and Nano can reuse more draft text when small bursts of quiet audio arrive just after you release the shortcut.\nHex Metal now gives the receiving app a chance to paste your text before saving the dictation to History."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 
