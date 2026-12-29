@@ -200,16 +200,27 @@ static void test_panes(void) {
     assert(seen == 2);
 }// Every tool, and everything in the toolbar beside it, is on the piece of glass its button is drawn for.
 static void test_shot_panes(void) {
+    assert(SE_GLASS_COUNT <= HG_PANES_MAX);
     HexShotEditorView *v = (HexShotEditorView *)hex_snap_shot_editor(@"styles", YES);
-    v->_st.snapshotMode = NO;
+    v->_st.snapshotMode = NO; v->_st.hasFile = YES;
     [v viewWillDraw];
     assert(v.glass && v->_layout.panel.origin.x > 0.0 && v->_layout.panel.origin.y > 0.0);
-    const struct { int tag, plate; } want[] = { { SE_HIT_TOOL_BASE, SE_PLATE_TOOLS }, { SE_HIT_TOOL_BASE + SE_TOOL_COUNT - 1, SE_PLATE_TOOLS },
-                                               { SE_HIT_UNDO, SE_PLATE_HISTORY }, { SE_HIT_REDO, SE_PLATE_HISTORY }, { SE_HIT_SEND, SE_PLATE_ACTIONS }, { SE_HIT_MORE, SE_PLATE_ACTIONS } };
+    const struct { int tag, plate; } want[] = {
+        { SE_HIT_CLOSE, SE_PLATE_CLOSE }, { SE_HIT_MARKS_TOGGLE, SE_PLATE_MARKS_BTN }, { SE_HIT_TOOL_BASE, SE_PLATE_TOOLS },
+        { SE_HIT_TOOL_BASE + SE_TOOL_COUNT - 1, SE_PLATE_TOOLS }, { SE_HIT_SAVE, SE_PLATE_SAVE }, { SE_HIT_SHORTCUTS, SE_PLATE_SHORTCUTS },
+        { SE_HIT_TRASH, SE_PLATE_TRASH }, { SE_HIT_CLEAR, SE_PLATE_CLEAR }, { SE_HIT_ZOOM, SE_PLATE_ZOOM },
+        { SE_HIT_UNDO, SE_PLATE_HISTORY }, { SE_HIT_REDO, SE_PLATE_HISTORY }, { SE_HIT_PIN, SE_PLATE_PIN }, { SE_HIT_SEND, SE_PLATE_SEND },
+    };
     for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
+        NSView *pv = v.glass->glass[want[i].plate].view;
         BOOL on = NO;
-        for (int k = 0; k < v->_hits.count && !on; k++) on = v->_hits.items[k].tag == want[i].tag && NSContainsRect(v.glass->glass[want[i].plate].view.frame, v->_hits.items[k].rect);
-        assert(on);
+        for (int k = 0; k < v->_hits.count && !on; k++) on = v->_hits.items[k].tag == want[i].tag && NSContainsRect(pv.frame, v->_hits.items[k].rect);
+        assert(!pv.hidden && on);
+    }
+    for (int k = 0; k < v->_hits.count; k++) {
+        int t = v->_hits.items[k].tag, p = (t >= SE_HIT_TOOL_BASE && t < SE_HIT_TOOL_BASE + SE_TOOL_COUNT) ? SE_PLATE_TOOLS
+            : (t >= SE_HIT_PICKER_BASE && t <= SE_HIT_CROP_DONE) ? SE_PLATE_OPTIONS : -1;
+        if (p >= 0) assert(NSContainsRect(v.glass->glass[p].view.frame, v->_hits.items[k].rect));
     }
     assert(v.glass->glass[SE_POPOVER].view.hidden);
     // The sliding pill is a layer on the tools' glass, whose content view runs y up; the buttons are drawn on a
@@ -278,6 +289,20 @@ static void test_setup_layout(void) {
             assert(near(CGRectGetMinX(rs->rect) - mr.origin.x, 8.0) && rs->rect.origin.y == done->rect.origin.y);
         }
     }
+    // Selection-anchored setup card & external dimension tag in HexRecHudView.
+    CGRect stage = CGRectMake(0, 0, 1440, 900), vis = CGRectMake(0, 25, 1440, 819);
+    RhState sel = { 0 };
+    sel.kind = RH_KIND_SELECTION; sel.mode = RH_MODE_AREA;
+    sel.hasSelRect = YES; sel.selRect = CGRectMake(400, 500, 60, 80);
+    CGRect ext = rh_selection_external_tag(stage, &sel);
+    assert(!CGRectIsNull(ext) && near(ext.origin.y, 500.0 - RH_TAG_INSET - RH_TAG_H));
+    sel.cropMode = YES;
+    assert(CGRectIsNull(rh_selection_external_tag(stage, &sel)));
+    sel.cropMode = NO; sel.selRect = CGRectMake(400, 500, 500, 80);
+    assert(CGRectIsNull(rh_selection_external_tag(stage, &sel)));
+    sel.mode = RH_MODE_SCREEN;
+    CGRect scrCard = rh_setup_placement_for(stage, vis, &sel, YES);
+    assert(near(scrCard.origin.x, (1440.0 - RH_SETUP_W) * 0.5) && near(CGRectGetMaxY(scrCard), 25.0 + 819.0 - RH_PLACE_MARGIN));
 }
 // The live bar: stop and grip both on the centres of the end caps, tools evenly stepped, and the confirmation's
 // buttons ending where the tools end.
@@ -287,8 +312,8 @@ static void test_live_layout(void) {
     CGRect br = CGRectMake(10, 10, RH_LIVE_W, RH_LIVE_CELL);
     RhHitList h = { 0 };
     rh_draw_live_bar(NULL, br, &st, &h);
-    const int tools[5] = { RH_HIT_LIVE_MIC, RH_HIT_LIVE_SYS, RH_HIT_LIVE_CAM, RH_HIT_LIVE_ANNOT, RH_HIT_LIVE_ASK_DISCARD };
-    for (int i = 0; i < 5; i++) {
+    const int tools[6] = { RH_HIT_LIVE_PAUSE, RH_HIT_LIVE_MIC, RH_HIT_LIVE_SYS, RH_HIT_LIVE_CAM, RH_HIT_LIVE_ANNOT, RH_HIT_LIVE_ASK_DISCARD };
+    for (int i = 0; i < 6; i++) {
         const RhHit *a = hit_of(&h, tools[i]);
         assert(a && a->rect.size.width == HG_BTN && near(CGRectGetMidY(a->rect), CGRectGetMidY(br)));
         if (i) assert(near(a->rect.origin.x - hit_of(&h, tools[i - 1])->rect.origin.x, RH_LIVE_STEP));
@@ -660,7 +685,7 @@ static void test_picker_frozen_layer_and_dirty_rect(void) {
             CGContextScaleCTM(c, 2.0, 2.0);
             hex_rt_draw_overlay_ex(c, m, b, 0.34, oc != 0, hasCut, cut, cut, cut,
                                    hasCut ? @"184 × 121" : nil, (m == 0) && hasCut, hasCut,
-                                   YES, NO, NSMakePoint(275.0, 195.0), 2.0, frozen, NO);
+                                   YES, NO, NSMakePoint(275.0, 195.0), NSMakePoint(91.25, 73.5), 2.0, frozen, NO);
             CGContextRelease(c);
         }
         int maxDiff = 0;
@@ -677,83 +702,12 @@ static void test_picker_frozen_layer_and_dirty_rect(void) {
     free(inc);
     free(ref);
 }
-static void test_hud_glass_slots(void) {
-    // Invalid slots, invalid styles, and missing HUD window fail closed without crashing.
-    assert(hex_mac_hud_set_glass_slot(HexGlassCount, 0, 0, 100, 40, 20, 1.0f, 0, 0.2f, 0, 0, 0, 0, 0) == 0);
-    assert(hex_mac_hud_set_glass_slot(0, 0, 0, 100, 40, 20, 1.0f, 2, 0.2f, 0, 0, 0, 0, 0) == 0);
-    assert(hex_mac_hud_set_glass_slot(0, 10, 10, 100, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0) == 0);
-    assert(hex_mac_hud_set_glass_pills(10, 10, 100, 40, 20, 1.0f, 0, 0, 0, 0, 0, 0) == 0);
-    assert(hex_mac_hud_set_alpha(0.5f) == 0);
-    assert(hex_mac_hud_poll_hover(0, 0, 100, 40, 20, 1, NULL, 0) == 0);
-    float xy[3] = { 9.0f, 9.0f, 9.0f };
-    assert(hex_mac_hud_poll_hover(0, 0, 100, 40, 20, 1, xy, 1) == 0);
-    assert(hex_mac_hud_poll_hover(0, 0, 100, 40, 20, 1, xy, 3) == 0);
-    assert(xy[0] == -1.0f && xy[1] == -1.0f && xy[2] == 0.0f);
-
-    // Preset index clamps out-of-range values to 0.
-    assert(hex_mac_hud_set_glass_style(99) == 1);
-    assert(atomic_load_explicit(&g_hud_glass_preset, memory_order_acquire) == 0u);
-    assert(hex_mac_hud_set_glass_style(2) == 1);
-    assert(atomic_load_explicit(&g_hud_glass_preset, memory_order_acquire) == 2u);
-
-    // Direct slot updates on a headless view tree (no window opened).
-    bool changed = false;
-    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 500, 200)];
-    root.wantsLayer = YES;
-    assert(!update_glass(nil, 0, 10, 20, 120, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
-    assert(!update_glass(root, HexGlassCount, 10, 20, 120, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
-    assert(!update_glass(root, 0, 10, 20, 120, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
-    (void)hex_make_hud_glass(NSMakeRect(0, 0, 80, 32), 0.2f, HG_CLEAR, NULL);
-
-    NSView *metal = [[NSView alloc] initWithFrame:root.bounds];
-    [root addSubview:metal];
-    Class cls = NSClassFromString(@"NSGlassEffectView");
-    changed = false;
-    bool ok = update_glass(root, 0, 10, 20, 120, 40, 20, 0.8f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed);
-    if (cls != Nil) {
-        assert(ok && changed);
-        NSView *first = hud_glass[0].view;
-        assert(first != nil && [first isKindOfClass:cls]);
-        assert(root.subviews.firstObject == first && root.subviews.lastObject == metal);
-        assert([first valueForKey:@"contentView"] == hud_glass[0].rim);
-        assert(hud_glass[0].rim.layer.borderWidth == 0.0);
-        assert([hud_glass[0].rim.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]);
-        assert(NSEqualRects(first.frame, NSMakeRect(10, 140, 120, 40)));
-        assert(fabs(first.alphaValue - 0.8) < 0.001);
-        assert([[first valueForKey:@"style"] integerValue] == HG_CLEAR);
-        assert([first valueForKey:@"tintColor"] != nil);
-        assert([[first valueForKey:@"cornerRadius"] doubleValue] == 20.0);
-
-        // Identical frame is a no-op and reuses the existing glass view.
-        changed = false;
-        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.8f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
-        assert(!changed && hud_glass[0].view == first);
-
-        // Material, border, and inset updates reuse the same slot view via hg_set.
-        changed = false;
-        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.8f, HG_FROSTED, 0.0f, 1.0f, 0.5f, 2.0f, 0.25f, 0xFFFFFF, &changed));
-        assert(changed && hud_glass[0].view == first);
-        assert([[first valueForKey:@"style"] integerValue] == HG_FROSTED);
-        assert([first valueForKey:@"tintColor"] == nil);
-        assert(hud_glass[0].rim.layer.borderWidth == 1.0);
-        assert(hud_glass[0].inset != nil && !hud_glass[0].inset.hidden);
-        assert(hud_glass[0].inset.cornerRadius == 18.0);
-
-        // Hiding flips hidden once and becomes a no-op on repeat.
-        changed = false;
-        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.0f, HG_FROSTED, 0.0f, 0, 0, 0, 0, 0, &changed));
-        assert(changed && first.hidden && hud_glass[0].hidden);
-        changed = false;
-        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.0f, HG_FROSTED, 0.0f, 0, 0, 0, 0, 0, &changed));
-        assert(!changed);
-    } else {
-        assert(!ok && hud_glass[0].view == nil);
-    }
-    [hud_glass[0].view removeFromSuperview];
-    hud_glass[0] = (HexGlassSlot){ 0 };
-}
+#import "hud_glass_tests.h"
+#import "picker_ocr_tests.h"
+#import "overlay_sharing_tests.h"
 int main(void) {
     @autoreleasepool {
+        test_overlay_sharing();
         test_voice();
         test_glass();
         test_hud_glass_slots();
@@ -767,6 +721,7 @@ int main(void) {
         test_picker_bar();
         test_picker_reticle_loupe();
         test_picker_frozen_layer_and_dirty_rect();
+        test_picker_ocr_tag_overlay();
         printf("ok: glass_kit_tests (voice, glass, hud_slots, symbols, flip, controls, panes, setup, live, picker, reticle, frozen_layer)\n");
     }
     return 0;

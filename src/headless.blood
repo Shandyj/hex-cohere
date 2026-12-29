@@ -98,6 +98,9 @@ priv fn cmd_headless_render(
         if pane is .Meetings {
             sync_meetings_ui_tz(mut st.meetings, if now_ms > 0 { now_ms.to_u64() } else { 0u64 })
         }
+        if pane is .Captures && !demo.empty {
+            seed_captures_demo_thumbs(mut st.captures, mut sh, demo.light)
+        }
         let psc = seed_demo_scope(.Listening, true)
         if pane is .AppIcon {
             snap.live_preview = !demo.waveform
@@ -313,7 +316,7 @@ priv fn cmd_headless_daemon(
                                             let final_txt = process_transcript(txt, rules.view_of(), cont, 0, "daemon")
                                             let dur = (tuple.0.len() * 1000) / 16_000
                                             let _ = try {
-                                                let _ = history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: txt.clone(), final_text: final_txt.clone(), app_bundle: "daemon", model_name: model_label.clone(), duration_ms: dur.to_i64(), asr_ms: ms.to_i64() })?
+                                                let _ = history_record_if_retained(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: txt.clone(), final_text: final_txt.clone(), app_bundle: "daemon", model_name: model_label.clone(), duration_ms: dur.to_i64(), asr_ms: ms.to_i64() })?
                                                 true
                                             } catch {
                                                 err => {
@@ -329,7 +332,7 @@ priv fn cmd_headless_daemon(
                         }
                     }
                     CtlCommand.History { query } => format_history_ctl(mut db, query)
-                    CtlCommand.Delete { id } => delete_history_ctl(mut db, id, recordings_dir_for_db(db_path))
+                    CtlCommand.Delete { id } => delete_history_ctl(mut db, id, resolve_recordings_dir_for_db(db_path))
                     CtlCommand.ReloadShaders { path } => {
                         let resources = host_bundle_resources_dir() ?? ""
                         let ok = reload_hud_shader(mut sh, path, resources)

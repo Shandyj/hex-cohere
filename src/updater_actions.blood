@@ -62,6 +62,8 @@ priv struct UpdaterIdleGates {
     asr_idle: bool = true
     pending_paste: bool = false
     pending_paste_queued: bool = false
+    pending_history: bool = false
+    recording_transfer: bool = false
     pending_cleanup: bool = false
     auto_submit: bool = false
     paste_restore: bool = false
@@ -79,6 +81,8 @@ priv fn updater_idle_for_apply(gates: UpdaterIdleGates, meeting_state: MeetingMe
     gates.asr_idle
         && !gates.pending_paste
         && !gates.pending_paste_queued
+        && !gates.pending_history
+        && !gates.recording_transfer
         && !gates.pending_cleanup
         && !gates.auto_submit
         && !gates.paste_restore
@@ -97,6 +101,8 @@ priv fn updater_is_idle_for_apply(app: LiveRuntime) -> bool {
             asr_idle: live_asr_idle_for_swap(app),
             pending_paste: app.pending_paste is .Some,
             pending_paste_queued: !app.pending_paste_queue.is_empty(),
+            pending_history: app.pending_history is .Some,
+            recording_transfer: rec_send_is_busy(app.rec_send),
             pending_cleanup: app.pending_cleanup is .Some,
             auto_submit: app.auto_submit.is_pending(),
             paste_restore: app.paste_gate.has_pending_restore(),

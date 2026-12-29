@@ -122,7 +122,7 @@ test "updater menu item, Settings Updates row, and status menu TSV stay hidden w
     assert !build_status_menu_spec(msnap).contains("I\t24\t")
     assert !build_status_menu_spec(msnap).contains("What’s New…")
     msnap.release_notes_available = true
-    assert build_status_menu_spec(msnap).contains("I\t30\t0\t1\t\t\tWhat’s New…\n")
+    assert build_status_menu_spec(msnap).contains("I\t32\t0\t1\t\t\tWhat’s New…\n")
     assert decode_menu_bar_tag(MENU_TAG_WHATS_NEW) == .WhatsNew
     msnap.update_item_label = "Check for Updates…"
     msnap.update_item_enabled = true
@@ -171,6 +171,7 @@ test "updater_idle_for_apply blocks on every active runtime state and allows idl
 
     // Every non-idle CapturePhase variant (including picking and countdown).
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Picking }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .RecSetup }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Countdown { due_ms: 1_000, mode: .Area, target_id: 0 } }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Starting }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Recording }, .Idle)

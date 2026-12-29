@@ -7,13 +7,114 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define HEX_PICKER_MIN_RECORD_SIDE 36.0
+#define HEX_PICKER_MODE_OCR 4u
+#define HEX_PICKER_MODE_RECORD_WINDOW 5u
+#define HEX_PICKER_FLAG_WINDOW 4u
+#define HEX_PICKER_OCR_TAG_OFFSET 5.0
+#define HEX_PICKER_OCR_TAG_W 22.0
+#define HEX_PICKER_OCR_TAG_H 16.0
+#define HEX_PICKER_BADGE_MARGIN 8.0
+#define HEX_PICKER_BAR_MARGIN 12.0
+#define HEX_PICKER_BAR_TOP_INSET 64.0
+#define HEX_PICKER_POS_TOP 0u
+#define HEX_PICKER_POS_BOTTOM 1u
+#define HEX_PICKER_POS_CENTER 2u
+#define HEX_PICKER_POS_CUSTOM 3u
+
+// Maps a picker commit into its reported mode and record flags (bit 0 mic, bit 1 sys, bit 2 window target).
+static inline uint64_t hex_picker_record_confirm(uint64_t mode, int rec_window, int rec_mic, int rec_sys, uint64_t *out_mode) {
+    int is_rec_win = (mode == 1u && rec_window != 0);
+    uint64_t reported = is_rec_win ? 3u : mode;
+    if (out_mode) *out_mode = reported;
+    if (reported != 3u) return 0u;
+    return (rec_mic ? 1u : 0u) | (rec_sys ? 2u : 0u) | (is_rec_win ? HEX_PICKER_FLAG_WINDOW : 0u);
+}
 
 static inline double hex_pg_clamp(double v, double lo, double hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
+}
+
+static inline unsigned long long hex_picker_normalize_timer(unsigned long long s) {
+    return (s == 0ull || s == 2ull || s == 3ull || s == 5ull || s == 10ull) ? s : 0ull;
+}
+
+// Computes the clamped origin range [min_x, max_x] x [min_y, max_y] (AppKit bottom-left
+// local coords) for a toolbar of size (bar_w, bar_h) inside visibleFrame (vx, vy, vw, vh).
+static inline void hex_picker_bar_bounds(
+    double bar_w, double bar_h,
+    double vx, double vy, double vw, double vh, double margin,
+    double *min_x, double *max_x, double *min_y, double *max_y
+) {
+    double m = (isfinite(margin) && margin >= 0.0) ? margin : 0.0;
+    double bw = (isfinite(bar_w) && bar_w > 0.0) ? bar_w : 0.0;
+    double bh = (isfinite(bar_h) && bar_h > 0.0) ? bar_h : 0.0;
+    double rx = isfinite(vx) ? vx : 0.0;
+    double ry = isfinite(vy) ? vy : 0.0;
+    double rw = (isfinite(vw) && vw > 0.0) ? vw : 0.0;
+    double rh = (isfinite(vh) && vh > 0.0) ? vh : 0.0;
+    double lo_x = rx + m, hi_x = rx + rw - m - bw;
+    if (hi_x < lo_x) { lo_x = hi_x = rx + (rw - bw) * 0.5; }
+    double lo_y = ry + m, hi_y = ry + rh - m - bh;
+    if (hi_y < lo_y) { lo_y = hi_y = ry + (rh - bh) * 0.5; }
+    if (min_x) *min_x = lo_x;
+    if (max_x) *max_x = hi_x;
+    if (min_y) *min_y = lo_y;
+    if (max_y) *max_y = hi_y;
+}
+
+static inline void hex_picker_bar_clamp(
+    double x, double y, double bar_w, double bar_h,
+    double vx, double vy, double vw, double vh, double margin,
+    double *ox, double *oy
+) {
+    double lo_x = 0.0, hi_x = 0.0, lo_y = 0.0, hi_y = 0.0;
+    hex_picker_bar_bounds(bar_w, bar_h, vx, vy, vw, vh, margin, &lo_x, &hi_x, &lo_y, &hi_y);
+    double cx = isfinite(x) ? hex_pg_clamp(round(x), lo_x, hi_x) : lo_x + (hi_x - lo_x) * 0.5;
+    double cy = isfinite(y) ? hex_pg_clamp(round(y), lo_y, hi_y) : hi_y;
+    if (ox) *ox = cx;
+    if (oy) *oy = cy;
+}
+
+static inline void hex_picker_bar_to_norm(
+    double x, double y, double bar_w, double bar_h,
+    double vx, double vy, double vw, double vh, double margin,
+    double *nx, double *ny
+) {
+    double lo_x = 0.0, hi_x = 0.0, lo_y = 0.0, hi_y = 0.0;
+    hex_picker_bar_bounds(bar_w, bar_h, vx, vy, vw, vh, margin, &lo_x, &hi_x, &lo_y, &hi_y);
+    double ux = (hi_x > lo_x && isfinite(x)) ? hex_pg_clamp((x - lo_x) / (hi_x - lo_x), 0.0, 1.0) : 0.5;
+    double uy = (hi_y > lo_y && isfinite(y)) ? hex_pg_clamp((y - lo_y) / (hi_y - lo_y), 0.0, 1.0) : 0.5;
+    if (nx) *nx = ux;
+    if (ny) *ny = uy;
+}
+
+static inline void hex_picker_bar_resolve(
+    unsigned long long pos_kind, double nx, double ny,
+    double anchor_w, double bar_w, double bar_h, double host_h,
+    double vx, double vy, double vw, double vh, double margin,
+    double *ox, double *oy
+) {
+    double lo_x = 0.0, hi_x = 0.0, lo_y = 0.0, hi_y = 0.0;
+    hex_picker_bar_bounds(bar_w, bar_h, vx, vy, vw, vh, margin, &lo_x, &hi_x, &lo_y, &hi_y);
+    double aw = (isfinite(anchor_w) && anchor_w > 0.0) ? anchor_w : bar_w;
+    double x = floor(vx + (vw - aw) * 0.5);
+    double y = (isfinite(host_h) ? host_h : (vy + vh)) - HEX_PICKER_BAR_TOP_INSET - bar_h;
+    if (pos_kind == HEX_PICKER_POS_BOTTOM) {
+        y = vy + margin;
+    } else if (pos_kind == HEX_PICKER_POS_CENTER) {
+        y = floor(vy + (vh - bar_h) * 0.5);
+    } else if (pos_kind == HEX_PICKER_POS_CUSTOM) {
+        double ux = isfinite(nx) ? hex_pg_clamp(nx, 0.0, 1.0) : 0.5;
+        double uy = isfinite(ny) ? hex_pg_clamp(ny, 0.0, 1.0) : 0.5;
+        x = lo_x + ux * (hi_x - lo_x);
+        y = lo_y + uy * (hi_y - lo_y);
+    }
+    hex_picker_bar_clamp(x, y, bar_w, bar_h, vx, vy, vw, vh, margin, ox, oy);
 }
 
 static inline void hex_pg_axis(double start, double end, double limit, int is_record, double *origin, double *length) {
@@ -82,9 +183,58 @@ static inline int hex_picker_crop_span(
     return 1;
 }
 
+// Compact OCR pointer tag visibility (Hex #4320): stays mounted through idle, press, and drag
+// in Text mode (4) while the pointer is on screen and outside the toolbar.
+static inline int hex_picker_show_ocr_tag(uint64_t mode, int has_cursor, int over_toolbar) {
+    return (mode == HEX_PICKER_MODE_OCR && has_cursor && !over_toolbar) ? 1 : 0;
+}
+
+// Text mode (4) uses its compact OCR pointer tag instead of the floating readout pill
+// (both idle coordinates and the W x H area-drag pill, Hex #4320).
+static inline int hex_picker_show_floating_badge(uint64_t mode) {
+    return (mode != HEX_PICKER_MODE_OCR) ? 1 : 0;
+}
+
+static inline int hex_pg_flip_axis(double p, double reach, double limit, int prefer_before) {
+    if (prefer_before) return (p - reach >= HEX_PICKER_BADGE_MARGIN) ? 1 : 0;
+    return (p + reach > limit - HEX_PICKER_BADGE_MARGIN) ? 1 : 0;
+}
+
+// Top-left display-local coordinates (y grows downward): flips the OCR tag outside backward
+// drags (left/up) and inward when it would cross a display edge (Hex #4320).
+static inline void hex_picker_ocr_tag_flip(
+    double px, double py, int has_drag, double dx, double dy,
+    double sw, double sh, int *flip_x, int *flip_y
+) {
+    int prefer_left = (has_drag && isfinite(dx) && px < dx) ? 1 : 0;
+    int prefer_up = (has_drag && isfinite(dy) && py < dy) ? 1 : 0;
+    int fx = hex_pg_flip_axis(px, HEX_PICKER_OCR_TAG_OFFSET + HEX_PICKER_OCR_TAG_W, sw, prefer_left);
+    int fy = hex_pg_flip_axis(py, HEX_PICKER_OCR_TAG_OFFSET + HEX_PICKER_OCR_TAG_H, sh, prefer_up);
+    if (flip_x) *flip_x = fx;
+    if (flip_y) *flip_y = fy;
+}
+
+// Top-left display-local rect for the compact OCR tag anchored at pixel-snapped (cx, cy),
+// using raw pointer (px, py) and optional drag origin (dx, dy) for flip decisions.
+static inline void hex_picker_ocr_tag_rect_tl(
+    double px, double py, double cx, double cy,
+    int has_drag, double dx, double dy, double sw, double sh,
+    double *ox, double *oy, double *ow, double *oh
+) {
+    int fx = 0, fy = 0;
+    hex_picker_ocr_tag_flip(px, py, has_drag, dx, dy, sw, sh, &fx, &fy);
+    double tx = fx ? (cx - HEX_PICKER_OCR_TAG_OFFSET - HEX_PICKER_OCR_TAG_W)
+                   : (cx + HEX_PICKER_OCR_TAG_OFFSET);
+    double ty = fy ? (cy - HEX_PICKER_OCR_TAG_OFFSET - HEX_PICKER_OCR_TAG_H)
+                   : (cy + HEX_PICKER_OCR_TAG_OFFSET);
+    if (ox) *ox = tx;
+    if (oy) *oy = ty;
+    if (ow) *ow = HEX_PICKER_OCR_TAG_W;
+    if (oh) *oh = HEX_PICKER_OCR_TAG_H;
+}
+
 #ifdef __OBJC__
 #import <CoreGraphics/CoreGraphics.h>
-#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

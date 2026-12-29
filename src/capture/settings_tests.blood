@@ -12,11 +12,12 @@ test "capture settings cycles wrap and default safely" {
     assert csv_next_jpeg_quality(100) == 70
     assert csv_next_jpeg_quality(55) == 90
 
-    assert csv_next_timer(0) == 3
+    assert csv_next_timer(0) == 2
+    assert csv_next_timer(2) == 3
     assert csv_next_timer(3) == 5
     assert csv_next_timer(5) == 10
     assert csv_next_timer(10) == 0
-    assert csv_next_timer(7) == 3
+    assert csv_next_timer(7) == 2
 
     assert csv_next_fps(24) == 30
     assert csv_next_fps(30) == 60
@@ -55,10 +56,15 @@ test "capture settings cycles wrap and default safely" {
 test "capture settings panel height grows for JPEG and clears its top" {
     let png_bottom = capture_settings_panel_bottom(100.0, CaptureSettings {})
     let jpeg_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { format: CaptureFormat.Jpeg })
-    let total_rows: f32 = if host_overlays_supported() { 25.0 } else { 22.0 }
+    let hist_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { history_enabled: true })
+    let total_rows: f32 = 27.0
+        + (if host_overlays_supported() { 7.0 } else { 0.0 })
+        + (if host_overlay_sharing_supported() { 1.0 } else { 0.0 })
+        + (if std.os.macos() { 6.0 } else { 0.0 })
     let base_bottom = 100.0 + total_rows * DS_ROW_H + 3.0 * DS_SECTION_GAP + DS_SPACE_2
     assert png_bottom == base_bottom
     assert jpeg_bottom == base_bottom + DS_ROW_H
+    assert hist_bottom == base_bottom + DS_ROW_H * 2.0
     assert png_bottom > 100.0
     assert jpeg_bottom > png_bottom
 }
@@ -84,33 +90,73 @@ test "capture settings clicks card 1 switches, format, quality, corner and timer
     assert capture_settings_panel_click(width, top_y, data, sx, sy) == .Some(CaptureSettingAction.ToggleScale1x)
     let (cx, cy) = csv_test_center(row_switch_rect(csv_row(card, 3)))
     assert capture_settings_panel_click(width, top_y, data, cx, cy) == .Some(CaptureSettingAction.ToggleCopyFile)
-    let (svx, svy) = csv_test_center(row_switch_rect(csv_row(card, 4)))
+    let (clx, cly) = csv_test_center(row_switch_rect(csv_row(card, 4)))
+    assert capture_settings_panel_click(width, top_y, data, clx, cly) == .Some(CaptureSettingAction.ToggleCopyCloses)
+    let (svx, svy) = csv_test_center(row_switch_rect(csv_row(card, 5)))
     assert capture_settings_panel_click(width, top_y, data, svx, svy) == .Some(CaptureSettingAction.ToggleSaveFile)
     let overlays = host_overlays_supported()
     let timer_idx: u64 = if overlays {
-        let (qx, qy) = csv_test_center(row_switch_rect(csv_row(card, 5)))
+        let (qx, qy) = csv_test_center(row_switch_rect(csv_row(card, 6)))
         assert capture_settings_panel_click(width, top_y, data, qx, qy) == .Some(CaptureSettingAction.ToggleQuickAccess)
-        let corner_row = csv_row(card, 6)
+        let corner_row = csv_row(card, 7)
         let (corner_x, corner_y) = csv_test_center(csv_button_rect(corner_row, "", csv_corner_label(CapsuleCorner.BottomLeft)))
         assert capture_settings_panel_click(width, top_y, data, corner_x, corner_y) == .Some(CaptureSettingAction.CycleCorner)
-        let (fx, fy2) = csv_test_center(row_switch_rect(csv_row(card, 7)))
+        let order_row = csv_row(card, 8)
+        let order_lbl = CaptureStackOrder.NewestFirst.label_for_corner(CapsuleCorner.BottomLeft)
+        let (order_x, order_y) = csv_test_center(csv_button_rect(order_row, "", order_lbl))
+        assert capture_settings_panel_click(width, top_y, data, order_x, order_y) == .Some(CaptureSettingAction.CycleStackOrder)
+        let (acx, acy) = csv_test_center(row_switch_rect(csv_row(card, 9)))
+        assert capture_settings_panel_click(width, top_y, data, acx, acy) == .Some(CaptureSettingAction.ToggleAutoClose)
+        let (cdx, cdy) = csv_test_center(row_switch_rect(csv_row(card, 10)))
+        assert capture_settings_panel_click(width, top_y, data, cdx, cdy) == .Some(CaptureSettingAction.ToggleConfirmDelete)
+        let (fx, fy2) = csv_test_center(row_switch_rect(csv_row(card, 11)))
         assert capture_settings_panel_click(width, top_y, data, fx, fy2) == .Some(CaptureSettingAction.ToggleFreeze)
-        8
+        12
     } else {
-        5
+        6
     }
     let timer_row = csv_row(card, timer_idx)
     let (tx, ty) = csv_test_center(csv_button_rect(timer_row, "", "Off"))
     assert capture_settings_panel_click(width, top_y, data, tx, ty) == .Some(CaptureSettingAction.CycleTimer)
 
+    let is_mac = std.os.macos()
+    if is_mac {
+        let (cix, ciy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 1)))
+        assert capture_settings_panel_click(width, top_y, data, cix, ciy) == .Some(CaptureSettingAction.ToggleCursorInfo)
+        let (hix, hiy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 2)))
+        assert capture_settings_panel_click(width, top_y, data, hix, hiy) == .Some(CaptureSettingAction.ToggleHideDesktopIcons)
+        let (tpx, tpy) = csv_test_center(csv_button_rect(csv_row(card, timer_idx + 3), "", "Top"))
+        assert capture_settings_panel_click(width, top_y, data, tpx, tpy) == .Some(CaptureSettingAction.CycleToolbarPosition)
+        let (wwx, wwy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 4)))
+        assert capture_settings_panel_click(width, top_y, data, wwx, wwy) == .Some(CaptureSettingAction.ToggleWindowWallpaper)
+        let (wpx, wpy) = csv_test_center(csv_button_rect(csv_row(card, timer_idx + 5), "", "None"))
+        assert capture_settings_panel_click(width, top_y, data, wpx, wpy) == .Some(CaptureSettingAction.CycleWindowPadding)
+        let (wsx, wsy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 6)))
+        assert capture_settings_panel_click(width, top_y, data, wsx, wsy) == .Some(CaptureSettingAction.ToggleWindowShadow)
+    }
+
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
-    draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 1600.0), Palette.dark())
+    draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 2000.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Close editor after copy")
+    assert drawn.contains("Close the screenshot editor and dismiss its card when you copy")
     assert drawn.contains("Quick-access preview") == overlays
     assert drawn.contains("Preview corner") == overlays
+    assert drawn.contains("Stack order") == overlays
+    assert drawn.contains("Newest at bottom") == overlays
+    assert drawn.contains("Auto-close quick-access cards") == overlays
+    assert drawn.contains("Close after 30 s when idle; pauses while hovering") == overlays
+    assert !drawn.contains("after opening or copying")
+    assert drawn.contains("Confirm before deleting") == overlays
     assert drawn.contains("Freeze screen") == overlays
     assert drawn.contains("Countdown timer")
+    assert drawn.contains("Show cursor coordinates") == is_mac
+    assert drawn.contains("Hide desktop icons") == is_mac
+    assert drawn.contains("Toolbar position") == is_mac
+    assert drawn.contains("Window wallpaper") == is_mac
+    assert drawn.contains("Window padding") == is_mac
+    assert drawn.contains("Window shadow") == is_mac
 
     let jdata = CaptureSettingsPanelData { cfg: CaptureSettings { format: CaptureFormat.Jpeg, jpeg_quality: 80 } }
     let jcard = csv_layout(width, top_y, CaptureFormat.Jpeg).card1
@@ -150,6 +196,22 @@ test "capture settings clicks card 2 recording controls" {
     assert capture_settings_panel_click(width, top_y, data, ccx, ccy) == .Some(CaptureSettingAction.ToggleRecordCopy)
     let (rsx, rsy) = csv_test_center(row_switch_rect(csv_row(card2, 6)))
     assert capture_settings_panel_click(width, top_y, data, rsx, rsy) == .Some(CaptureSettingAction.ToggleRecordSave)
+    let next_idx: u64 = 7
+    if host_overlays_supported() {
+        let (rqx, rqy) = csv_test_center(row_switch_rect(csv_row(card2, next_idx)))
+        assert capture_settings_panel_click(width, top_y, data, rqx, rqy) == .Some(CaptureSettingAction.ToggleRecordQuickAccess)
+        next_idx += 1
+    }
+    if host_overlay_sharing_supported() {
+        let (sox, soy) = csv_test_center(row_switch_rect(csv_row(card2, next_idx)))
+        assert capture_settings_panel_click(width, top_y, data, sox, soy) == .Some(CaptureSettingAction.ToggleShowOverlaysInRecordings)
+    }
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 1800.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Show overlays in recordings") == host_overlay_sharing_supported()
 }
 
 test "capture settings clicks card 3 shortcut record and clear" {
@@ -157,9 +219,13 @@ test "capture settings clicks card 3 shortcut record and clear" {
     let top_y = 90.0
     let card3 = csv_layout(width, top_y, CaptureFormat.Png).card3
     let binding = HotkeyBinding.paste_last_default()
-    let data = CaptureSettingsPanelData { cfg: CaptureSettings { area_hotkey: .Some(binding) } }
+    let data = CaptureSettingsPanelData { cfg: CaptureSettings { area_hotkey: .Some(binding), repeat_area_hotkey: .Some(binding) } }
 
-    let area_row = csv_row(card3, 0)
+    let tb_row = csv_row(card3, 0)
+    let (tbx, tby) = csv_test_center(csv_shortcut_button_rect(tb_row, "Not set", false))
+    assert capture_settings_panel_click(width, top_y, data, tbx, tby) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapToolbar })
+
+    let area_row = csv_row(card3, 1)
     let (clx, cly) = csv_test_center(csv_shortcut_clear_rect(area_row))
     assert capture_settings_panel_click(width, top_y, data, clx, cly) == .Some(CaptureSettingAction.ClearShortcut { slot: ShortcutSlot.CapArea })
     let area_lbl = csv_shortcut_label(false, ShortcutSlot.Primary, .Some(binding), ShortcutSlot.CapArea)
@@ -168,37 +234,189 @@ test "capture settings clicks card 3 shortcut record and clear" {
     let (rx, ry) = csv_test_center(csv_shortcut_button_rect(area_row, area_lbl, true))
     assert capture_settings_panel_click(width, top_y, data, rx, ry) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapArea })
 
-    let window_row = csv_row(card3, 1)
+    let repeat_row = csv_row(card3, 2)
+    let (pclx, pcly) = csv_test_center(csv_shortcut_clear_rect(repeat_row))
+    assert capture_settings_panel_click(width, top_y, data, pclx, pcly) == .Some(CaptureSettingAction.ClearShortcut { slot: ShortcutSlot.CapRepeatArea })
+    let repeat_lbl = csv_shortcut_label(false, ShortcutSlot.Primary, .Some(binding), ShortcutSlot.CapRepeatArea)
+    assert repeat_lbl == hotkey_verb_keys(binding)
+    let (prx, pry) = csv_test_center(csv_shortcut_button_rect(repeat_row, repeat_lbl, true))
+    assert capture_settings_panel_click(width, top_y, data, prx, pry) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapRepeatArea })
+    let rfb = ui.engine.FrameBuffers.new()
+    let rtb: Vec<u8> = []
+    draw_capture_settings_panel(mut rfb, mut rtb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 2000.0), Palette.dark())
+    assert (std.text.from_utf8(rtb) ?? "").contains("Capture previous area")
+
+    let window_row = csv_row(card3, 3)
     let (wx, wy) = csv_test_center(csv_shortcut_button_rect(window_row, "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, wx, wy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapWindow })
-    let (ocx, ocy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 3), "Not set", false))
+    let (ocx, ocy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 5), "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, ocx, ocy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapOcr })
-    let (rcx, rcy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 4), "Not set", false))
+    let (hx, hy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 6), "Not set", false))
+    assert capture_settings_panel_click(width, top_y, data, hx, hy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapHistory })
+    let (rcx, rcy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 7), "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, rcx, rcy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapRecord })
-    let (anx, any2) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 5), "Not set", false))
+    let (anx, any2) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 8), "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, anx, any2) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapAnnotate })
 
-    let screen_row = csv_row(card3, 2)
+    let screen_row = csv_row(card3, 4)
     let rec_data = CaptureSettingsPanelData { recording_hotkey: true, recording_slot: ShortcutSlot.CapScreen }
     let (sx, sy) = csv_test_center(csv_shortcut_button_rect(screen_row, "Press shortcut…", false))
     assert capture_settings_panel_click(width, top_y, rec_data, sx, sy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapScreen })
+
+    // Capability-gated macOS screenshot shortcut replacement row (off by default, no OS calls).
+    let sym_data = CaptureSettingsPanelData { sym_hotkeys_available: true }
+    let show_sym = csv_show_sym_hotkeys(sym_data)
+    assert show_sym == host_sym_hotkeys_supported()
+    if show_sym {
+        let sym_c3 = csv_layout_for(width, top_y, CaptureFormat.Png, true, false).card3
+        let sym_row = csv_row(sym_c3, 9)
+        let (p_x, p_y) = csv_test_center(csv_button_rect(sym_row, "", "Set up…"))
+        assert capture_settings_panel_click(width, top_y, sym_data, p_x, p_y) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: false })
+
+        let conf_rep = CaptureSettingsPanelData { sym_hotkeys_available: true, sym_hotkeys_confirm: .Replace }
+        let (can_r, rep_r) = csv_sym_confirm_rects(sym_row, "Replace")
+        let (can_x, can_y) = csv_test_center(can_r)
+        let (rep_x, rep_y) = csv_test_center(rep_r)
+        assert capture_settings_panel_click(width, top_y, conf_rep, can_x, can_y) == .Some(CaptureSettingAction.CancelSymHotkeys)
+        assert capture_settings_panel_click(width, top_y, conf_rep, rep_x, rep_y) == .Some(CaptureSettingAction.ConfirmSymHotkeys { restore: false })
+
+        let bk_data = CaptureSettingsPanelData { sym_hotkeys_has_backup: true }
+        let (rs_x, rs_y) = csv_test_center(csv_button_rect(sym_row, "", "Restore…"))
+        assert capture_settings_panel_click(width, top_y, bk_data, rs_x, rs_y) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: true })
+
+        let conf_res = CaptureSettingsPanelData { sym_hotkeys_has_backup: true, sym_hotkeys_confirm: .Restore }
+        let (_, res_r) = csv_sym_confirm_rects(sym_row, "Restore")
+        let (res_x, res_y) = csv_test_center(res_r)
+        assert capture_settings_panel_click(width, top_y, conf_res, res_x, res_y) == .Some(CaptureSettingAction.ConfirmSymHotkeys { restore: true })
+        assert capture_settings_panel_bottom_for(top_y, sym_data) == capture_settings_panel_bottom(top_y, CaptureSettings {}) + DS_ROW_H
+    }
 }
 
-test "capture settings clicks card 4 reveal, router toggle and retry" {
+test "capture settings clicks card 4 reveal, private history, router toggle and retry" {
     let width = 712.0
     let top_y = 90.0
     let card4 = csv_layout(width, top_y, CaptureFormat.Png).card4
     let data = CaptureSettingsPanelData { router_enabled: true, router_retries: 4, folder_label: "Pictures" }
 
     let folder_row = csv_row(card4, 0)
-    let (rvx, rvy) = csv_test_center(csv_button_rect(folder_row, "folder", "Reveal"))
+    let fbtns = csv_folder_buttons(folder_row, false)
+    assert fbtns.reset is .None
+    let (rvx, rvy) = csv_test_center(fbtns.reveal)
     assert capture_settings_panel_click(width, top_y, data, rvx, rvy) == .Some(CaptureSettingAction.RevealFolder)
+    if host_folder_picker_supported() {
+        let .Some(cr) = fbtns.choose else {
+            assert false
+            return
+        }
+        assert cr.x + cr.w <= fbtns.reveal.x
+        let (chx, chy) = csv_test_center(cr)
+        assert capture_settings_panel_click(width, top_y, data, chx, chy) == .Some(CaptureSettingAction.ChooseFolder)
+    } else {
+        assert fbtns.choose is .None
+    }
 
-    let (tx, ty) = csv_test_center(row_switch_rect(csv_row(card4, 1)))
+    let custom_data = CaptureSettingsPanelData {
+        cfg: CaptureSettings { folder: "/tmp/custom-captures" },
+        folder_label: "/tmp/custom-captures",
+    }
+    let cbtns = csv_folder_buttons(folder_row, true)
+    let .Some(rr) = cbtns.reset else {
+        assert false
+        return
+    }
+    let (rsx, rsy) = csv_test_center(rr)
+    assert capture_settings_panel_click(width, top_y, custom_data, rsx, rsy) == .Some(CaptureSettingAction.ResetFolder)
+    assert capture_settings_panel_click(width, top_y, data, rsx, rsy) is .None
+
+    let (hx, hy) = csv_test_center(row_switch_rect(csv_row(card4, 1)))
+    assert capture_settings_panel_click(width, top_y, data, hx, hy) == .Some(CaptureSettingAction.ToggleHistoryEnabled)
+
+    let (tx, ty) = csv_test_center(row_switch_rect(csv_row(card4, 2)))
     assert capture_settings_panel_click(width, top_y, data, tx, ty) == .Some(CaptureSettingAction.ToggleRouterAuto)
 
-    let retry_row = csv_row(card4, 2)
+    let retry_row = csv_row(card4, 3)
     let (rtx, rty) = csv_test_center(csv_button_rect(retry_row, "arrow.clockwise", "Retry"))
     assert capture_settings_panel_click(width, top_y, data, rtx, rty) == .Some(CaptureSettingAction.RouterRetryAll)
     assert capture_settings_panel_click(width, top_y, data, card4.x + 4.0, card4.y + 4.0) is .None
+
+    // Enabling private history inserts retention-days (2) and Clear private copies (3), shifting router rows down.
+    let hdata = CaptureSettingsPanelData { cfg: CaptureSettings { history_enabled: true, history_days: 7 }, router_enabled: false, router_retries: 0, folder_label: "Pictures" }
+    let hcard4 = csv_layout_for(width, top_y, CaptureFormat.Png, false, true).card4
+    let (dx, dy) = csv_test_center(csv_button_rect(csv_row(hcard4, 2), "", "7 days"))
+    assert capture_settings_panel_click(width, top_y, hdata, dx, dy) == .Some(CaptureSettingAction.CycleHistoryDays)
+    // 0 private copies: Clear button is disabled (returns .None).
+    let (zclx, zcly) = csv_test_center(csv_button_rect(csv_row(hcard4, 3), "", "Clear"))
+    assert capture_settings_panel_click(width, top_y, hdata, zclx, zcly) is .None
+    // Non-zero private copies: 2-step Clear… -> Cancel / Confirm clear.
+    let pdata = CaptureSettingsPanelData { cfg: CaptureSettings { history_enabled: true, history_days: 7 }, private_count: 3, folder_label: "Pictures" }
+    let (pclx, pcly) = csv_test_center(csv_button_rect(csv_row(hcard4, 3), "", "Clear…"))
+    assert capture_settings_panel_click(width, top_y, pdata, pclx, pcly) == .Some(CaptureSettingAction.PromptClearPrivate)
+    let cdata = CaptureSettingsPanelData { cfg: CaptureSettings { history_enabled: true, history_days: 7 }, private_count: 3, clear_private_confirm: true, folder_label: "Pictures" }
+    let (can_r, conf_r) = csv_sym_confirm_rects(csv_row(hcard4, 3), "Confirm clear")
+    let (canx, cany) = csv_test_center(can_r)
+    let (confx, confy) = csv_test_center(conf_r)
+    assert capture_settings_panel_click(width, top_y, cdata, canx, cany) == .Some(CaptureSettingAction.CancelClearPrivate)
+    assert capture_settings_panel_click(width, top_y, cdata, confx, confy) == .Some(CaptureSettingAction.ConfirmClearPrivate)
+    let (htx, hty) = csv_test_center(row_switch_rect(csv_row(hcard4, 4)))
+    assert capture_settings_panel_click(width, top_y, hdata, htx, hty) == .Some(CaptureSettingAction.ToggleRouterAuto)
+    let (hrx, hry) = csv_test_center(csv_button_rect(csv_row(hcard4, 5), "arrow.clockwise", "Retry"))
+    assert capture_settings_panel_click(width, top_y, hdata, hrx, hry) == .Some(CaptureSettingAction.RouterRetryAll)
+    // Leftover private copies stay clearable even after turning Keep private history off.
+    let ldata = CaptureSettingsPanelData { private_count: 2, folder_label: "Pictures" }
+    let lcard4 = csv_layout_data(width, top_y, ldata).card4
+    let (lclx, lcly) = csv_test_center(csv_button_rect(csv_row(lcard4, 2), "", "Clear…"))
+    assert capture_settings_panel_click(width, top_y, ldata, lclx, lcly) == .Some(CaptureSettingAction.PromptClearPrivate)
+}
+
+test "capture auto_close defaults true, persists under screenshot_auto_close, and stays out of Labs" {
+    assert (CaptureSettings {}).auto_close
+    assert labs_default_value("screenshot_auto_close") is .None
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        assert load_capture_settings(mut db).auto_close
+
+        save_capture_settings(mut db, CaptureSettings { auto_close: false })?
+        assert !load_capture_settings(mut db).auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("0")
+
+        save_capture_settings(mut db, CaptureSettings { auto_close: true })?
+        assert load_capture_settings(mut db).auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("1")
+    }
+}
+
+test "capture copy_closes defaults true, appears in shot rows, round-trips and toggles" {
+    let def_cfg = CaptureSettings {}
+    assert def_cfg.copy_closes
+    let in_png = for r in csv_shot_rows(CaptureFormat.Png) {
+        if r == CsvShotRow.CopyCloses { break true }
+    } else { false }
+    let in_jpeg = for r in csv_shot_rows(CaptureFormat.Jpeg) {
+        if r == CsvShotRow.CopyCloses { break true }
+    } else { false }
+    assert in_png && in_jpeg
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        assert load_capture_settings(mut db).copy_closes
+        save_capture_settings(mut db, CaptureSettings { copy_closes: false })?
+        assert !load_capture_settings(mut db).copy_closes
+        save_capture_settings(mut db, CaptureSettings { copy_closes: true })?
+        assert load_capture_settings(mut db).copy_closes
+
+        let app = guide_app(mut db)
+        assert app.capture.settings.copy_closes
+        apply_capture_setting_action(mut app, CaptureSettingAction.ToggleCopyCloses, 1_000u64, mut db)
+        assert !app.capture.settings.copy_closes
+        assert !app.history.captures.settings_data.cfg.copy_closes
+        assert !load_capture_settings(mut db).copy_closes
+        apply_capture_setting_action(mut app, CaptureSettingAction.ToggleCopyCloses, 2_000u64, mut db)
+        assert app.capture.settings.copy_closes
+        assert app.history.captures.settings_data.cfg.copy_closes
+        assert load_capture_settings(mut db).copy_closes
+    }
 }

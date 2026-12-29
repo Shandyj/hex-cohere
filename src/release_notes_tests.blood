@@ -60,6 +60,16 @@ test "pending release notes wait for onboarding, work and shutdown to clear" {
         assert !release_notes_ready(app)
         app.release_notes_pending = true
         assert release_notes_ready(app)
+        app.pending_history = .Some(PendingHistorySave { final_text: "", app_bundle: "", duration_ms: 0 })
+        assert !updater_is_idle_for_apply(app)
+        assert !release_notes_ready(app)
+        app.pending_history = .None
+        assert release_notes_ready(app)
+        app.rec_send.send_tok = 1
+        assert !updater_is_idle_for_apply(app)
+        assert !release_notes_ready(app)
+        app.rec_send.send_tok = 0
+        assert release_notes_ready(app)
         app.history.onboarding.active = true
         assert !release_notes_ready(app)
         app.history.onboarding.active = false
