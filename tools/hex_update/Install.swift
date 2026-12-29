@@ -135,7 +135,7 @@ func runUpdate(_ command: Command, root: URL, installed: VerifiedApp, profile: U
     if applied { try emit("APPLIED\t\(version)") }
 }
 
-#if !UPDATE_FIXTURES
+#if !UPDATE_FIXTURES && !UPDATE_READBACK
 @main
 enum UpdateMain {
     static func emit(_ line: String) throws {

@@ -150,14 +150,20 @@ def download(p, directory, pointer=None, *, published=False):
         read_pointer(pointer, p["public_key"])
 
 
-def advance(p, pointer):
+def advance(p, pointer, *, owner=False):
     # An explicit parent plus an ordinary fast-forward update prevents concurrent
     # writers replacing each other. Creation is distinct and must fail on conflict.
     root = api("git/trees", "POST", tree=[dict(path=POINTER, mode="100644", type="blob",
                                               content=pointer.decode("ascii"))])
     require(matches(root["sha"], OID), "Missing feed tree")
     parents = [p["previous"]] if p["previous"] else []
-    commit = api("git/commits", "POST", message="Blood beta " + tag(p), tree=root["sha"], parents=parents)
+    authors = {}
+    if owner:
+        account = parse(gh("api", "user"))
+        require(account["login"] == OWNER and positive(account["id"]), "Expected repository owner")
+        author = dict(name=OWNER, email=f"{account['id']}+{OWNER}@users.noreply.github.com")
+        authors.update(author=author, committer=author)
+    commit = api("git/commits", "POST", message="Blood beta " + tag(p), tree=root["sha"], parents=parents, **authors)
     target = commit["sha"]
     require(matches(target, OID) and [x["sha"] for x in commit["parents"]] == parents
             and feed_at(target, p["public_key"]) == parse(manifest(p)), "Feed readback mismatch")

@@ -143,6 +143,10 @@ def verify_image(dmg, p, expected):
     signed(dmg, p["team"])
     run("xcrun", "stapler", "validate", dmg)
     run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", dmg)
+    compare_image(dmg, expected, lambda app: verify_app(app, p))
+
+
+def compare_image(dmg, expected, verify):
     # Never recursively clean up a mount, including after a failed detach.
     mount = Path(tempfile.mkdtemp(prefix="blood-dmg-"))
     try:
@@ -153,7 +157,7 @@ def verify_image(dmg, p, expected):
         hidden = {".Trashes", ".fseventsd", ".Spotlight-V100", ".TemporaryItems"}
         require({f.name for f in mount.iterdir()} - hidden == {APP, "Applications"}
                 and link.is_symlink() and os.readlink(link) == "/Applications", "Unexpected image contents")
-        require(verify_app(mount / APP, p) == expected, "ZIP and DMG app contents differ")
+        require(verify(mount / APP) == expected, "ZIP and DMG app contents differ")
     finally:
         if os.path.ismount(mount):
             run("hdiutil", "detach", mount)

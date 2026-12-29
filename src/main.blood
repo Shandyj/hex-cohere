@@ -8,7 +8,7 @@
 ///   blood-hex --version | --help
 namespace hex
 
-priv const HEX_VERSION: str = "4.0.0-beta.18.3"
+priv const HEX_VERSION: str = "4.0.0-beta.18.4"
 priv const METAL_BUNDLE_ID: str = "com.shandyj.hex-metal.blood"
 priv const METAL_PROFILE: str = "Library/Application Support/Hex Metal"
 
@@ -159,6 +159,8 @@ priv struct CliOptions {
     listen: Option<ListenSource> = Option<ListenSource>.None
     show_help: bool = false
     show_version: bool = false
+    verify_updater: bool = false
+    verify_metal_runtime: bool = false
     verbose: bool = false
     use_stream: bool = false
     use_gpu: bool = true
@@ -223,6 +225,11 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
         let a = args[i]
         if a == "--help" || a == "-h" {
             o.show_help = true
+            return .Ok(o)
+        } else if a == "--verify-updater" {
+            o.verify_updater = true
+        } else if a == "--verify-metal-runtime" {
+            o.verify_metal_runtime = true
             return .Ok(o)
         } else if a == "--version" || a == "-V" {
             o.show_version = true
@@ -487,6 +494,22 @@ pub fn run_main() -> u8
     if opts.show_help {
         print_help(host_app_version())
         return 0u8
+    }
+    if opts.verify_metal_runtime {
+        if metal_packs_supported() {
+            println("Hex Metal runtime verified")
+            return 0u8
+        }
+        eprintln("Metal runtime unavailable")
+        return 1u8
+    }
+    if opts.verify_updater {
+        if host_verify_updater() {
+            println("Hex Metal updater verified")
+            return 0u8
+        }
+        eprintln("This installation is not eligible for updates")
+        return 1u8
     }
     if opts.show_version {
         println("blood-hex ${host_app_version()}")

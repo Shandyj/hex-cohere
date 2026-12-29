@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.18.3"
-priv const RELEASE_NOTES_BUILD: u64 = 3
-priv const RELEASE_NOTES_BODY: str = "After an update, Hex Metal now shows what changed the first time you reopen the app. If you’re dictating, the notes wait until you finish.\nTo read these notes again, click the Hex Metal icon in the menu bar and choose What’s New…"
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.18.4"
+priv const RELEASE_NOTES_BUILD: u64 = 4
+priv const RELEASE_NOTES_BODY: str = "Hex Metal now checks GitHub for new Blood releases. Choose Check for Updates… in the menu bar to check at any time.\nUpdates are verified before installation. Choose Restart to Update when you’re ready. Hex Metal waits for dictation to finish."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

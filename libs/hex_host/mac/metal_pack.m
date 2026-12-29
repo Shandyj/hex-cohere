@@ -4,7 +4,7 @@
 #import "hex_host.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
-#include <dlfcn.h>
+#include "cohere_metal/runtime.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -26,7 +26,7 @@ uint64_t hex_mac_pack_supported(void) {
     dispatch_once(&once, ^{
         @autoreleasepool {
             // Ask the same runtime that will load the pack. This does not load any weights.
-            void *lib = dlopen("@executable_path/libHexCohereMetal.dylib", RTLD_NOW | RTLD_LOCAL);
+            void *lib = hex_cohere_runtime();
             if (!lib) return;
             int32_t (*probe)(char **) = dlsym(lib, "hex_cohere_metal_supported");
             supported = probe && dlsym(lib, "hex_cohere_metal_load") &&

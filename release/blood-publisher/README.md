@@ -1,6 +1,10 @@
 # Hex Metal Blood beta publisher
 
-**Inactive template.** Nothing here registers a workflow. There is no signing
+Use the [on-device signer and publisher](ON-DEVICE.md) for the self-signed
+Blood prereleases. This page describes the separate Developer ID and
+GitHub Actions route only.
+
+**Inactive Actions template.** Nothing here registers a workflow. There is no signing
 key, team configuration or owner approval in this directory. Private builds
 stay offline. Keep Apple Development bundles, receipts, local test records and
 all personal material off GitHub, including drafts and Actions artifacts.

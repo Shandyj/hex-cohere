@@ -1,8 +1,20 @@
+import CryptoKit
 import Darwin
 import Foundation
 import Security
 
+// A dedicated, non-Apple release identity. Never accept this mode as a
+// replacement for a Developer ID installation, or vice versa. Check the
+// certificate DER digest in addition to the platform requirement selector.
+enum BloodSigner {
+    static let mode = "hex-metal-v1"
+    static let certificate = "ef04b5f3b57b62c77015a12532023e0dd7a4c5ff4f8c3a4e0bf593ce0589d11e"
+    static let selector = "a1f850593d64819e04a2dd8415700c94400e38f4"
+    static let key = "165665129adee4a4b5ee59eaf4dd53747c0a48374c23151e4826aba0897b24cf"
+}
+
 struct Distribution: Equatable {
+    let community: Bool
     let build: UInt64
     let version: String
     let source: String
@@ -23,6 +35,11 @@ struct Distribution: Equatable {
               let treeID = plist["HexMetalTree"] as? String, revision(treeID),
               let publicKey = plist["HexMetalUpdateKey"] as? String
         else { throw UpdateError.ineligible }
+        community = plist["HexMetalSigner"] != nil
+        if community {
+            guard plist["HexMetalSigner"] as? String == BloodSigner.mode,
+                  publicKey == BloodSigner.key, number >= 4 else { throw UpdateError.ineligible }
+        }
         _ = try versionParts(label)
         _ = try updateKey(publicKey)
         build = number
@@ -44,6 +61,7 @@ struct VerifiedApp: Equatable {
 
     func requireSuccessor(of current: VerifiedApp, release: Release) throws {
         guard team == current.team, distribution.key == current.distribution.key,
+              distribution.community == current.distribution.community,
               distribution.build > current.distribution.build, distribution.matches(release)
         else { throw UpdateError.identity }
     }
@@ -97,13 +115,15 @@ private func requirement(_ id: String, team: String? = nil, notarized: Bool = fa
     var text = "anchor apple generic and identifier \"\(id)\""
     text += " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
     text += " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-    if let team {
+    if team == BloodSigner.certificate {
+        text = "identifier \"\(id)\" and certificate leaf = H\"\(BloodSigner.selector)\""
+    } else if let team {
         guard team.utf8.count == 10,
               team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) })
         else { throw UpdateError.identity }
         text += " and certificate leaf[subject.OU] = \"\(team)\""
     }
-    if notarized { text += " and notarized" }
+    if notarized && team != BloodSigner.certificate { text += " and notarized" }
     var req: SecRequirement?
     guard SecRequirementCreateWithString(text as CFString, [], &req) == errSecSuccess, let req
     else { throw UpdateError.identity }
@@ -122,8 +142,14 @@ private func verifyCode(at url: URL, id: String, team: String?, app: Bool) throw
     guard SecStaticCodeCreateWithPath(url as CFURL, [], &object) == errSecSuccess, let object,
           SecStaticCodeCheckValidity(object, flags, req) == errSecSuccess else { throw UpdateError.identity }
     let info = try signingInfo(object)
-    guard info[kSecCodeInfoTimestamp] is Date,
-          let bits = info[kSecCodeInfoFlags] as? NSNumber,
+    if team == BloodSigner.certificate {
+        guard let chain = info[kSecCodeInfoCertificates] as? [SecCertificate], chain.count == 1,
+              hex(SHA256.hash(data: SecCertificateCopyData(chain[0]) as Data)) == BloodSigner.certificate
+        else { throw UpdateError.identity }
+    } else {
+        guard info[kSecCodeInfoTimestamp] is Date else { throw UpdateError.identity }
+    }
+    guard let bits = info[kSecCodeInfoFlags] as? NSNumber,
           bits.uint32Value & 0x10000 != 0 // kSecCodeSignatureRuntime
     else { throw UpdateError.identity }
     return info
@@ -166,11 +192,19 @@ func verifyBundle(_ root: URL) throws -> VerifiedApp {
                                                                format: nil) as? [String: Any]
     else { throw UpdateError.ineligible }
     let distribution = try Distribution(plist: plist)
-    try plainFile(root.appendingPathComponent("Contents/CodeResources"), limit: 4_194_304)
+    if !distribution.community {
+        try plainFile(root.appendingPathComponent("Contents/CodeResources"), limit: 4_194_304)
+    } else {
+        let pin = root.appendingPathComponent("Contents/Resources/blood-beta.pub")
+        try plainFile(pin, limit: 65)
+        guard try Data(contentsOf: pin) == Data((BloodSigner.key + "\n").utf8) else { throw UpdateError.identity }
+    }
     let main = root.appendingPathComponent(Channel.main)
     try verifyInventory(root)
-    let info = try verifyCode(at: root, id: Channel.id, team: nil, app: true)
-    guard let team = info[kSecCodeInfoTeamIdentifier] as? String,
+    let pinned = distribution.community ? BloodSigner.certificate : nil
+    let info = try verifyCode(at: root, id: Channel.id, team: pinned, app: true)
+    guard let team = pinned ?? (info[kSecCodeInfoTeamIdentifier] as? String),
+          distribution.community || team != BloodSigner.certificate,
           let hash = info[kSecCodeInfoUnique] as? Data,
           let executable = info[kSecCodeInfoMainExecutable] as? URL, executable.path == main.path
     else { throw UpdateError.identity }

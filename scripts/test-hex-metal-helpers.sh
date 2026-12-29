@@ -20,6 +20,8 @@ xcrun swiftc "${swift_flags[@]}" -D UPDATE_FIXTURES -module-name HexUpdateTests 
   tools/hex_update/*.swift tools/hex_update/tests/*.swift -o "$root/update"
 "$root/update"
 python3 -E -s -B release/blood-publisher/test_publisher.py
+python3 -E -s -B release/blood-publisher/test_on_device.py
+python3 -E -s -B scripts/test-metal-cleanup.py
 export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
 python3 -E -s -B release/blood-publisher/test_ed25519.py
 "$root/update" --wire-fixture | python3 -E -s -B release/blood-publisher/test_wire.py

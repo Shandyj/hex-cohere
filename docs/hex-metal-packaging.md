@@ -1,8 +1,31 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.18.3 (build 3) is a private, arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.18.4 (build 4) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
+
+## GitHub releases
+
+Use the **Hex Metal · Blood beta** prereleases on
+[Shandyj/hex-cohere](https://github.com/Shandyj/hex-cohere/releases).
+The default Latest download is for Rust. Build 4 is the first release with the
+Blood update key. Install it manually once. This changes the signing identity,
+so macOS may ask again for permissions. These packages use a dedicated
+self-signed Hex Metal certificate. **Apple has not notarised them.** macOS
+may block the first launch. Leave system protections enabled.
+
+The hardened desktop links the Swift bridge and DSP directly into its
+executable. This preserves library validation without an Apple Team ID.
+Run `blood-hex --verify-metal-runtime` inside the signed bundle to check
+the bridge, GPU support and kernel resources without loading any model.
+
+After installation use **Check for Updates…** in the menu bar, then choose the
+offered version and **Restart to Update…**. The updater checks the signed
+Blood feed, downloads the ZIP from the matching GitHub prerelease and checks
+its digest, app identity, nested signatures, key, version and build before
+swapping the bundle. It waits until activity finishes. Read the
+[on-device publisher guide](../release/blood-publisher/ON-DEVICE.md) for
+verification, packaging and recovery instructions.
 
 ## Install or roll back
 
@@ -29,13 +52,15 @@ or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
    stopped. Keep the newer folder to preserve anything recorded since then.
    For a first install, removing just the stopped app leaves its profile intact.
 
-These files are for the local development Mac. An Apple Development signature
+## Private Apple Development packages
+
+The private build commands below are for the local development Mac. An Apple Development signature
 contains identifying public certificate information. Keep the app, archives
 and receipts private. The default private commands do not export certificates or keys, change
 trust, reset permissions, launch apps, install or publish anything. They skip
 secure timestamping and notarisation. If macOS blocks the app, check the
 identity and rebuild locally. Leave Gatekeeper and quarantine protections in
-place. Public distribution needs a separate
+place. Apple-notarised distribution needs a separate
 [Developer ID signing and notarisation process](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 ## What’s New

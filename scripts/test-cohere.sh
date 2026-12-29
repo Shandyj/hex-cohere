@@ -81,7 +81,7 @@ for model in "$@"; do
   grep -q '^meta: backend=cohere-metal mode=offline ' "$out/result"
   grep -Eq '^transcript: *$' "$out/result"
   if "$out/plain/blood-hex" "${args[@]}" >"$out/rejected" 2>&1; then exit 1; fi
-  grep -Eq 'Missing or incompatible libHexCohereMetal|bundled Metal runtime' "$out/rejected"
+  grep -Eq 'Missing or incompatible libHexCohereMetal|bundled Metal runtime|Metal kernels are missing' "$out/rejected"
   if "$app" "${args[@]}" --cpu >"$out/rejected" 2>&1; then exit 1; fi
   grep -q 'requires GPU' "$out/rejected"
   if "$app" "${args[@]}" --stream >"$out/rejected" 2>&1; then exit 1; fi

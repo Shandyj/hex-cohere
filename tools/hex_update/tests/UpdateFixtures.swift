@@ -141,6 +141,16 @@ private func identities(_ f: Fixture, in temp: URL) throws {
         wrong[name] = value
         try reject("wrong metadata") { _ = try Distribution(plist: wrong) }
     }
+    var community = f.plist(4)
+    community["HexMetalSigner"] = BloodSigner.mode
+    try reject("other manifest key") { _ = try Distribution(plist: community) }
+    community["HexMetalUpdateKey"] = BloodSigner.key
+    try require(try Distribution(plist: community).community, "missing pinned signer")
+    community["CFBundleVersion"] = "3"
+    try reject("before channel floor") { _ = try Distribution(plist: community) }
+    community["CFBundleVersion"] = "4"
+    community["HexMetalSigner"] = "unknown"
+    try reject("unknown signing policy") { _ = try Distribution(plist: community) }
     let wrongTeam = VerifiedApp(distribution: next.distribution, team: "0123456789", codeHash: next.codeHash)
     for wrong in [wrongTeam, try f.app(4), try Fixture().app(3)] {
         try reject("untrusted successor") { try wrong.requireSuccessor(of: current, release: offer.release) }

@@ -34,7 +34,7 @@ test "Hex Metal keeps a private profile across moves and bounds the socket path"
     assert default_home_dir_for_exe(home, "/moved/${app}") == dir
     assert hex_bundle_display_name(METAL_BUNDLE_ID) == "Hex Metal"
     assert HotkeyBinding.from_preset("custom:hold:ctrl+shift+H") is .Some
-    assert live_socket_path(dir, home) == "${dir}/ctl.sock"
+    assert live_socket_path(dir, home) == path_join(dir, "ctl.sock")
     let long_home = "/Volumes/External/Managed/Accounts/0123456789012345678901234567890123456789"
     assert live_socket_path("${long_home}/${METAL_PROFILE}", long_home).len() <= 103
 }

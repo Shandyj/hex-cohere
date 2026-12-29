@@ -1,9 +1,9 @@
 // Internal to asr_shim.c. The normal binary has no Swift link dependency.
-// The sibling dylib remains loaded for process lifetime. The Blood worker
+// The bridge remains available for the process lifetime. The Blood worker
 // owns its one engine and calls release after its last synchronous user.
 #pragma once
 #include "hex_cohere_metal.h"
-#include <dlfcn.h>
+#include "runtime.h"
 #include <time.h>
 
 typedef struct {
@@ -22,7 +22,7 @@ static atomic_bool cohere_owned = false;
 static atomic_bool cohere_ready = false;
 
 static void bind_cohere(void) {
-    void *lib = dlopen("@executable_path/libHexCohereMetal.dylib", RTLD_NOW | RTLD_LOCAL);
+    void *lib = hex_cohere_runtime();
     if (!lib) return;
     CohereApi api = {
         .supported = dlsym(lib, "hex_cohere_metal_supported"),

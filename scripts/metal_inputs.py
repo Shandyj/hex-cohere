@@ -111,8 +111,10 @@ def inputs():
     require(tree_sha(ROOT / "pkg", ("image",)) == IMAGE, "Restore the pinned Blood image package")
     source = tree_sha(ROOT, ("workspace.blood", "src", "cmd", "libs", "vendor", "scripts/build-cohere.sh",
                              "scripts/metal_inputs.py", "tools/hex_library", "tools/hex_update", "tools/hex_rust_view",
-                             "scripts/package-cohere.py", "scripts/metal_distribution.py", "scripts/hex-metal"),
-                      {".blood", ".m", ".mm", ".c", ".h", ".inc", ".swift", ".py", ".sh", ".plist", ".md"})
+                             "scripts/package-cohere.py", "scripts/metal_distribution.py", "scripts/metal_public.py",
+                             "release/blood-publisher/blood-identity.json", "release/blood-publisher/blood-beta.pub",
+                             "scripts/hex-metal"),
+                      {".blood", ".m", ".mm", ".c", ".h", ".inc", ".swift", ".py", ".sh", ".plist", ".md", ".pub", ".json"})
     return {
         "source_sha256": source,
         "checkout_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip(),

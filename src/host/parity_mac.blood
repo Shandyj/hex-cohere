@@ -598,3 +598,18 @@ priv fn host_spawn_updater_helper(exe_path: str, move args: Vec<str>) -> Option<
         std.sys.IoError { .. } => .None
     }
 }
+
+/// Offline diagnostic. The signed helper validates this running parent and
+/// every nested signature, with no feed request, store, staging or install.
+priv fn host_verify_updater() -> bool needs { hex_host.PasteHost, std.sys.Process } {
+    if !std.os.macos() || host_bundle_id() != METAL_BUNDLE_ID { return false }
+    let bundle = host_bundle_path()
+    if !bundle.ends_with("/Hex Metal.app") || host_bundle_executable_path() != path_join(bundle, "Contents/MacOS/blood-hex") { return false }
+    let cmd = std.sys.command(path_join(bundle, "Contents/MacOS/hex-update"))
+    cmd.args = ["--probe"]
+    cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(reply) => reply.stdout == "ELIGIBLE\n" && reply.status is .Code(0)
+        .Err(_) => false
+    }
+}

@@ -60,6 +60,7 @@ void transcribe_set_abort_callback(struct transcribe_session *s, transcribe_abor
 bool transcribe_was_aborted(const struct transcribe_session *s) { (void)s; return false; }
 void transcribe_run_params_init(struct transcribe_run_params *p) { memset(p, 0, sizeof(*p)); }
 transcribe_status transcribe_run(struct transcribe_session *s, const float *pcm, int n, const struct transcribe_run_params *p) { (void)s; (void)pcm; (void)n; (void)p; return (transcribe_status)-1; }
+const char *transcribe_detected_language(const struct transcribe_session *s) { (void)s; return NULL; }
 const char *transcribe_full_text(const struct transcribe_session *s) { (void)s; return ""; }
 transcribe_timestamp_kind transcribe_returned_timestamp_kind(const struct transcribe_session *s) { (void)s; return TRANSCRIBE_TIMESTAMPS_NONE; }
 int transcribe_n_segments(const struct transcribe_session *s) { (void)s; return 0; }
@@ -80,7 +81,6 @@ transcribe_status transcribe_stream_get_text(const struct transcribe_session *s,
 void transcribe_parakeet_vocabulary_ext_init(struct transcribe_parakeet_vocabulary_ext *e) { memset(e, 0, sizeof(*e)); }
 void transcribe_parakeet_stream_ext_init(struct transcribe_parakeet_stream_ext *e) { memset(e, 0, sizeof(*e)); }
 void transcribe_parakeet_buffered_stream_ext_init(struct transcribe_parakeet_buffered_stream_ext *e) { memset(e, 0, sizeof(*e)); }
-
 uint64_t hex_asr_shim_load(const uint8_t *path, size_t path_len, uint64_t use_gpu, uint64_t n_threads,
                            uint64_t *out_caps, size_t caps_cap, uint8_t *out_err, size_t err_cap);
 void     hex_asr_shim_free(uint64_t handle);

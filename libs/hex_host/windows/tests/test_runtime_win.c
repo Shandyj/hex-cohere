@@ -107,6 +107,7 @@ transcribe_status transcribe_run(struct transcribe_session *s, const float *pcm,
     (void)s; (void)pcm; (void)n; (void)p; g_stub_run_calls++; return TRANSCRIBE_ERR_INVALID_ARG;
 }
 bool transcribe_was_aborted(const struct transcribe_session *s) { (void)s; return g_stub_was_aborted; }
+const char *transcribe_detected_language(const struct transcribe_session *s) { (void)s; return NULL; }
 const char *transcribe_full_text(const struct transcribe_session *s) { (void)s; return ""; }
 transcribe_timestamp_kind transcribe_returned_timestamp_kind(const struct transcribe_session *s) {
     (void)s; return TRANSCRIBE_TIMESTAMPS_NONE;

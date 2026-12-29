@@ -143,7 +143,23 @@ static bool hex_dsp_load_from_candidates(const char *const *paths, size_t n, boo
     return false;
 }
 
+static void *main_dsp_open(const char *path, int mode) {
+    (void)path;
+    (void)mode;
+    return RTLD_MAIN_ONLY;
+}
+
+static int main_dsp_close(void *handle) {
+    (void)handle;
+    return 0;
+}
+
 static bool load_hex_dsp_dylib(void) {
+    if (dlsym(RTLD_MAIN_ONLY, "hex_cohere_metal_supported")) {
+        const HexDspDlOps ops = { main_dsp_open, dlsym, main_dsp_close };
+        const char *only[] = { "main executable" };
+        return hex_dsp_load_from_candidates(only, 1u, true, &ops, &g_dsp, NULL);
+    }
     const char *envp = getenv("BLOOD_HEX_DSP_DYLIB");
     if (envp && envp[0] != '\0') {
         const char *only[1] = { envp };

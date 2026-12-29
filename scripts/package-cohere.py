@@ -17,7 +17,10 @@ from metal_inputs import (ROOT, BUILD, CODE, COMPILER, KERNELS, LICENSE, VENDOR,
 
 from metal_distribution import AUTHORITY, Distribution
 
+from metal_public import BloodRelease, ISSUER, PUBLIC_KEY
+
 DISTRIBUTION = None
+BLOOD = None
 PRODUCT = ROOT / "scripts/hex-metal"
 INFO = PRODUCT / "Info.plist"
 PLIST = plistlib.loads(INFO.read_bytes())
@@ -66,14 +69,19 @@ def run(tool, *args, details=False):
 
 
 def authority():
+    if BLOOD:
+        return ISSUER
     return AUTHORITY if DISTRIBUTION else "Apple Development"
 
 
 def expected_info():
-    return plistlib.dumps(DISTRIBUTION.plist) if DISTRIBUTION else INFO.read_bytes()
+    variant = DISTRIBUTION or BLOOD
+    return plistlib.dumps(variant.plist) if variant else INFO.read_bytes()
 
 
 def identity():
+    if BLOOD:
+        return BLOOD.leaf
     listing = run("security", "find-identity", "-v", "-p", "codesigning")
     if DISTRIBUTION:
         matches = re.findall(rb'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"Developer ID Application: [^"]+ '
@@ -86,6 +94,8 @@ def identity():
 
 
 def sign(app, leaf):
+    if BLOOD:
+        return BLOOD.sign(app, IDENTIFIERS, ENTITLEMENTS)
     # Signing the bundle signs its main executable and seals the nested code.
     for relative in (SWIFT, DSP, LIBRARY, UPDATER, RUST_VIEW, Path(".")):
         extra = ("--entitlements", ENTITLEMENTS) if relative == Path(".") else ()
@@ -97,6 +107,9 @@ def verify_signature(app, leaf):
     teams = set()
     for relative, identifier in [*IDENTIFIERS.items(), (Path("."), BUNDLE_ID)]:
         path = app / relative
+        if BLOOD:
+            BLOOD.verify(run, path, identifier)
+            continue
         run("codesign", "--verify", "--strict", f'-R=certificate leaf = H"{leaf}"', path)
         info = run("codesign", "-dvv", path, details=True)
         team = re.search(rb"^TeamIdentifier=([A-Z0-9]{10})$", info, re.M)
@@ -106,7 +119,7 @@ def verify_signature(app, leaf):
                 and b"Signature=adhoc" not in info and f"Identifier={identifier}\n".encode() in info,
                 "Wrong identity, identifier or runtime flags on " + path.name)
         teams.add(team.group(1))
-    require(len(teams) == 1, "Mismatched development teams")
+    require(BLOOD or len(teams) == 1, "Mismatched development teams")
     run("codesign", "--verify", "--strict", "--deep", app)
     sealed = plistlib.loads(run("codesign", "-d", "--entitlements", "-", "--xml", app))
     require(sealed == plistlib.loads(ENTITLEMENTS.read_bytes()), "Unexpected sealed entitlements")
@@ -133,16 +146,21 @@ def check_code(app):
             require(value.startswith(("/usr/lib/", "/System/Library/"))
                     or value == "@executable_path/../Frameworks", "Unexpected dependency in " + path.name)
     symbols = run("nm", "-gU", app / SWIFT).split()
+    embedded = set(run("nm", "-gU", app / EXE).split())
+    dsp = {s for s in run("nm", "-gU", app / DSP).split() if s.startswith(b"_hex_dsp_")}
+    require(b"_hex_dsp_abi_version" in dsp and dsp <= embedded, "Missing embedded DSP entry points")
     exe = (app / EXE).read_bytes()
     require(b"@executable_path/libHexCohereMetal.dylib" in exe
             and b"live-bench" not in exe and b"_hex_mac_bench" not in exe, "Wrong desktop executable")
     for name in ("load", "supported", "transcribe", "transcribe_cancellable",
                  "keep_warm_async", "free_string", "release"):
         symbol = ("hex_cohere_metal_" + name).encode()
-        require(b"_" + symbol in symbols and symbol in exe, "Missing Swift bridge symbol " + name)
+        require(b"_" + symbol in symbols and b"_" + symbol in embedded, "Missing Swift bridge symbol " + name)
 
 
 def resources(detector):
+    if BLOOD:
+        yield PUBLIC_KEY, "blood-beta.pub"
     yield detector, VAD
     yield ROOT / "LICENSE", "LICENSE"
     yield BUILD / LICENSE, "Licenses/" + LICENSE
@@ -191,6 +209,9 @@ def manifest(app):
         executable = path.is_dir() or relative in IDENTIFIERS
         require(mode & 0o400 and not mode & 0o7022 and bool(mode & 0o100) == executable,
                 "Unexpected permissions on " + path.name)
+        if BLOOD:
+            require(mode == (0o755 if executable else 0o644),
+                    "Updater requires exact Unix permissions on " + str(relative))
         modes[str(relative)] = oct(mode)
         if not path.is_dir():
             files[str(relative)] = sha(path)
@@ -208,6 +229,8 @@ def assemble(out, detector):
             "Check the bundle identity and source version")
     require(BUILD.resolve() == BUILD, "Unexpected link in build path")
     receipt = checked_build(BUILD)
+    if BLOOD:
+        require(receipt["checkout_head"] == BLOOD.local, "Wrong local build source")
     require(outputs(BUILD) == receipt["binaries"], "Staged code changed. Rerun scripts/build-cohere.sh")
     with tempfile.TemporaryDirectory(dir=out) as folder:
         app = Path(folder) / APP
@@ -218,7 +241,7 @@ def assemble(out, detector):
             dst = app / relative
             dst.parent.mkdir(parents=True, exist_ok=True)
             digest = sha(src)
-            if src == INFO and DISTRIBUTION:
+            if src == INFO and (DISTRIBUTION or BLOOD):
                 dst.write_bytes(expected_info())
                 digest = sha(dst)
             else:
@@ -263,7 +286,7 @@ def assemble(out, detector):
         write_json(Path(folder) / "verification.json",
                    dict(bundle=BUNDLE_ID, version=VERSION, sequence=PLIST["CFBundleVersion"], arch="arm64",
                         build=receipt, files=files, modes=modes, signing=authority(), strict_deep=True,
-                        hardened_runtime=True, notarised=bool(DISTRIBUTION), private=not DISTRIBUTION))
+                        hardened_runtime=True, notarised=bool(DISTRIBUTION), private=not (DISTRIBUTION or BLOOD)))
         app.rename(out / APP)
         (Path(folder) / "verification.json").rename(out / "verification.json")
     print(f"Verified {APP} with {len(files)} files and {authority()} signatures.")
@@ -306,7 +329,7 @@ def check_dmg(image, receipt, leaf):
 def archive(out):
     receipt = json.loads((out / "verification.json").read_text())
     require(receipt["signing"] == authority() and receipt["notarised"] == bool(DISTRIBUTION)
-            and receipt["private"] == (not DISTRIBUTION), "Distribution and local receipts may never mix")
+            and receipt["private"] == (not (DISTRIBUTION or BLOOD)), "Distribution and local receipts may never mix")
     require(receipt["bundle"] == BUNDLE_ID and receipt["version"] == VERSION
             and receipt["sequence"] == PLIST["CFBundleVersion"], "Build receipt mismatch")
     app = out / APP
@@ -329,6 +352,9 @@ def archive(out):
             run("codesign", "--force", "--timestamp", "--sign", leaf, dmg)
             run("codesign", "--verify", "--strict", dmg)
             DISTRIBUTION.notarize(dmg, dmg)
+        if BLOOD:
+            BLOOD.sign(dmg)
+            BLOOD.verify(run, dmg)
         check_dmg(dmg, receipt, leaf)
         check_copy(app, receipt, leaf)
         hashes = {}
@@ -336,7 +362,7 @@ def archive(out):
             path.chmod(0o600)
             hashes[path.name] = sha(path)
         write_json(stage / REPORT, dict(sha256=hashes, bundle=BUNDLE_ID, version=VERSION,
-                                        files_compared=len(receipt["files"]), private=not DISTRIBUTION,
+                                        files_compared=len(receipt["files"]), private=not (DISTRIBUTION or BLOOD),
                                         signing=authority(), strict_deep=True,
                                         zip_extracted=True, dmg_readonly=True, dmg_detached=True,
                                         bundle_receipt_sha256=sha(out / "verification.json")))
@@ -347,12 +373,14 @@ def archive(out):
 
 
 def main():
-    global DISTRIBUTION
+    global DISTRIBUTION, BLOOD
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("app", "archive"):
         command = commands.add_parser(name)
+        command.add_argument("--blood-release", help="Public snapshot SHA for the dedicated unnotarised channel")
+        command.add_argument("--identity-dir", type=Path, help="External Hex Metal signing directory")
         command.add_argument("--submit-to-apple", action="store_true",
                              help="Explicitly submit a separately signed Developer ID distribution to Apple")
         command.add_argument("--notary-profile", help="Name of existing Keychain profile, never a password")
@@ -367,6 +395,10 @@ def main():
     require(out != ROOT and ROOT not in out.parents and Path("/Applications") not in out.parents,
             "Choose a private output directory outside the checkout and Applications")
     require(args.submit_to_apple == bool(args.notary_profile), "Apple submission requires both explicit options")
+    require(bool(args.blood_release) == bool(args.identity_dir) and not (args.blood_release and args.submit_to_apple),
+            "Choose one signing mode and supply both of its inputs")
+    if args.blood_release:
+        BLOOD = BloodRelease(PLIST, args.blood_release, args.identity_dir)
     if args.submit_to_apple:
         DISTRIBUTION = Distribution(PLIST, args.notary_profile, SIGNING_HOME)
         identity()

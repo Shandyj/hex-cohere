@@ -95,7 +95,10 @@ increase the build counter, refresh the pin and version, then test and sign
 into a fresh directory. Never replace an installed or running app. Keep
 the preceding signed archive and the corresponding source commit.
 
-The private bundle has no active update feed. The upstream release workflow
+The [on-device publisher](release/blood-publisher/ON-DEVICE.md) signs the
+independent GitHub Blood prereleases and update manifest on the release Mac.
+The app starts accepting that channel at build 4. The private Apple Development
+variant stays offline. The upstream release workflow
 is reserved for upstream. Do not run it for this fork. The [Blood publisher
 template](release/blood-publisher/README.md) is inactive and requires
 separate review on the trusted default branch. It accepts pinned, locally

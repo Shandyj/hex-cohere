@@ -36,8 +36,11 @@ priv fn init_updater(mut app: LiveRuntime, mut _db: bsqlite.Database, db_path: s
     app.settings.release_notes_available = release_notes_eligible(bundle_id, bundle, version, replaceable, db_path)
     if !updater_is_eligible(bundle_id, bundle, version, replaceable) { return }
     let helper = path_join(bundle, "Contents/MacOS/hex-update")
-    // No helper startup or updater state for unstapled personal builds.
-    if !hex_import_file_exists(path_join(bundle, "Contents/CodeResources")) || !hex_import_file_exists(helper) { return }
+    // The marker only starts a probe. The helper checks the complete signature
+    // and pinned key before a check. Personal Apple Development builds stay offline.
+    let has_ticket = hex_import_file_exists(path_join(bundle, "Contents/CodeResources"))
+    let has_pin = hex_import_file_exists(path_join(bundle, "Contents/Resources/blood-beta.pub"))
+    if (!has_ticket && !has_pin) || !hex_import_file_exists(helper) { return }
     app.updater.enabled = true
     app.updater.bundle_path = bundle
     app.updater.exe_path = helper

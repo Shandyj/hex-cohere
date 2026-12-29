@@ -25,12 +25,15 @@ trap 'rm -rf "$stage"' EXIT
 python3 -B scripts/metal_inputs.py prepare "$stage" "$BLOOD"
 (
   cd "$stage"
-  xcrun swiftc -O -wmo -swift-version 5 -parse-as-library -emit-library \
+  xcrun swiftc -O -wmo -swift-version 5 -parse-as-library -emit-object \
     -module-name HEXCohereMetalBridge -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
-    -target arm64-apple-macosx26.0 -framework Accelerate -framework AVFoundation \
+    -target arm64-apple-macosx26.0 bridge/*.swift engine/*.swift -o bridge.o
+  # Keep the standalone ABI for the native test harness and signed bundle layout.
+  xcrun swiftc -emit-library bridge.o -target arm64-apple-macosx26.0 \
+    -framework Accelerate -framework AVFoundation \
     -framework CoreML -framework Foundation -framework IOKit -framework Metal \
     -Xlinker -install_name -Xlinker '@rpath/libHexCohereMetal.dylib' \
-    bridge/*.swift engine/*.swift -o libHexCohereMetal.dylib
+    -o libHexCohereMetal.dylib
 )
 # Build the three signed, noninteractive helper executables separately. They
 # have no dependency on a Python runtime, system scripts or developer tools.
@@ -46,7 +49,26 @@ branch="${BLOOD_BRANCH:-main}"
 if [[ ! -d "$db" ]]; then
   "$BLOOD" --db "$db" --store-branch "$branch" load --stage-only "$ROOT"
 fi
-"$BLOOD" --db "$db" --store-branch "$branch" build hex_cmd.main --release -o "$stage/blood-hex"
+# A hardened process without an Apple Team ID cannot map even its own
+# separately signed libraries. Link the bridge into the desktop, exporting
+# its C ABI and the DSP ABI already compiled by Blood. Keep validation on.
+cat > "$stage/link-desktop" <<'LINK'
+#!/bin/bash
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    -ltranscribe|*/libtranscribe.a)
+      swift_lib="$(dirname "$(xcrun -f swiftc)")/../lib/swift/macosx"
+      exec /usr/bin/clang "$@" "$(dirname "$0")/bridge.o" \
+        -L"$swift_lib" -L"$(xcrun --sdk macosx --show-sdk-path)/usr/lib/swift" \
+        '-Wl,-exported_symbol,_hex_cohere_metal_*' '-Wl,-exported_symbol,_hex_dsp_*'
+      ;;
+  esac
+done
+exec /usr/bin/clang "$@"
+LINK
+chmod 700 "$stage/link-desktop"
+BLOOD_CC="$stage/link-desktop" "$BLOOD" --db "$db" --store-branch "$branch" build hex_cmd.main --release -o "$stage/blood-hex"
 "$BLOOD" --db "$db" --store-branch "$branch" build hex_dsp.c --emit cdylib -o "$stage/libhex_dsp.dylib"
 
 # The receipt moves last. Packaging refuses mixed generations and stale inputs.

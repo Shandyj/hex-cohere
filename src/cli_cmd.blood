@@ -503,5 +503,5 @@ priv fn print_help(version: str) needs { std.sys.Stdio } {
     println("    unload_idle defaults off. unload_idle_minutes accepts 5, 15, 30 or 60.")
     println("      Keys: hotkey, scope (hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line), anchor, streaming,")
     println("            haptics (true|false), replacements (\"find=>replace;~sub=>rep\")")
-    println("  blood-hex --verbose | --version | --help")
+    println("  blood-hex --verbose | --version | --verify-updater | --verify-metal-runtime | --help")
 }
