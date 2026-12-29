@@ -131,6 +131,7 @@ pub struct OnbModel {
     priv here: bool
     priv failed: bool
     priv multilingual: bool
+    priv metal_slot: u64 = 0
 }
 
 priv fn onb_model(onb: OnboardingState, download: ModelDownloadSnap, models: [InstalledModel]) -> OnbModel {
@@ -149,6 +150,7 @@ priv fn onb_model(onb: OnboardingState, download: ModelDownloadSnap, models: [In
         here
         failed: !here && !on && (found || download.failed_slot == slot + 1)
         multilingual: slot == MODEL_SLOT_COHERE
+        metal_slot: if metal_pack_slot(slot) { slot } else { 0 }
     }
 }
 
@@ -160,7 +162,11 @@ priv fn OnbModel.fraction(m: OnbModel) -> f32 {
 
 priv fn OnbModel.percent(m: OnbModel) -> str { "${(m.fraction() * 100.0 + 0.5).to_u64()}%" }
 
-priv fn OnbModel.language(m: OnbModel) -> str { if m.multilingual { "Multilingual" } else { "English" } }
+priv fn OnbModel.language(m: OnbModel) -> str {
+    if m.metal_slot == MODEL_SLOT_METAL_FULL { return "Metal Full 2.15B" }
+    if m.metal_slot == MODEL_SLOT_METAL_NANO { return "Metal Nano" }
+    if m.multilingual { "Multilingual" } else { "English" }
+}
 
 priv fn OnbModel.amount(m: OnbModel) -> str { "${(m.done + 500_000) / 1_000_000} of ${(m.total + 500_000) / 1_000_000} MB" }
 
@@ -300,7 +306,10 @@ pub fn OnbSetup.spots(lay: OnbSetup, m: OnbModel) -> Vec<OnbSpot> {
     let out: Vec<OnbSpot> = []
     for s in lay.help { out.push(s.clone()) }
     for s in lay.more { out.push(s.clone()) }
-    if !lay.waiting { out.push(OnbSpot { act: .PickSlot { slot: if m.multilingual { MODEL_SLOT_PARAKEET } else { MODEL_SLOT_COHERE } }, rect: lay.lang }) }
+    let other = if m.metal_slot == MODEL_SLOT_METAL_FULL { MODEL_SLOT_METAL_NANO }
+        else if m.metal_slot == MODEL_SLOT_METAL_NANO { MODEL_SLOT_METAL_FULL }
+        else if m.multilingual { MODEL_SLOT_PARAKEET } else { MODEL_SLOT_COHERE }
+    if !lay.waiting { out.push(OnbSpot { act: .PickSlot { slot: other }, rect: lay.lang }) }
     out
 }
 
@@ -417,7 +426,8 @@ priv fn draw_onb_models(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbC
     let c = p.c
     let head = onb_mark(fb)
     onb_heading(mut fb, mut tb, v, lay.head_y, "Choose a speech model", "")
-    onb_text_mid(mut fb, mut tb, p, v.w * 0.5, lay.head_y + 43.0, "${brand} found speech models already on this computer.", ONB_LEAD, c.muted)
+    let note = if onb.metal_packs { "Full and Nano run on this Mac using Metal." } else { "${brand} found speech models already on this computer." }
+    onb_text_mid(mut fb, mut tb, p, v.w * 0.5, lay.head_y + 43.0, note, ONB_LEAD, c.muted)
     onb_settle(mut fb, head, v.rise(0.0, 8.0))
     let list = onb_mark(fb)
     onb_card(mut fb, p, lay.card)
@@ -430,7 +440,7 @@ priv fn draw_onb_models(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbC
         onb_radio(mut fb, p, r.x + 12.0, r.y + 13.5, onboarding_option_selected(onb, o))
         onb_text(mut fb, mut tb, p, r.x + 36.0, r.y + 11.0, o.title, ONB_UI, c.text)
         onb_text(mut fb, mut tb, p, r.x + 36.0, r.y + 37.0, o.whereabouts(onb, m, brand), ONB_SMALL, c.muted)
-        if o.slot is .Some(slot) && slot == MODEL_SLOT_PARAKEET { onb_badge(mut fb, mut tb, p, r.x + r.w - 12.0, r.y + 22.0, "Recommended") }
+        if o.slot is .Some(slot) && slot == picker_speech_slot(0, onb.metal_packs) { onb_badge(mut fb, mut tb, p, r.x + r.w - 12.0, r.y + 22.0, "Recommended") }
     }
     onb_settle(mut fb, list, v.rise(1.0, 8.0))
     let foot = onb_mark(fb)

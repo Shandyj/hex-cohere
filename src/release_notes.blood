@@ -1,0 +1,53 @@
+/// This build's text is part of the signed executable. No feed or network is needed.
+namespace hex
+
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.18.3"
+priv const RELEASE_NOTES_BUILD: u64 = 3
+priv const RELEASE_NOTES_BODY: str = "After an update, Hex Metal now shows what changed the first time you reopen the app. If you’re dictating, the notes wait until you finish.\nTo read these notes again, click the Hex Metal icon in the menu bar and choose What’s New…"
+
+priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
+
+priv fn release_notes_eligible(bundle_id: str, bundle: str, version: str, replaceable: bool, db_path: str) -> bool {
+    version == HEX_VERSION && version == RELEASE_NOTES_VERSION
+        && is_metal_bundle(bundle_id, bundle, version)
+        && (replaceable || bundle.ends_with("/Applications/Hex Metal.app"))
+        && db_path.ends_with("/${METAL_PROFILE}/history.sqlite")
+}
+
+/// First installs silently establish a baseline. Existing profiles from before
+/// this feature have no marker and get the current notes on their first upgrade.
+/// Never lower the marker on a rollback or consume an upgrade on a read error.
+priv fn prepare_release_notes(mut db: bsqlite.Database, first_launch: bool, build: u64) -> bool needs { std.sys.Fs } {
+    let previous = match (try history_get_setting(mut db, SETTING_NOTES_BUILD)) {
+        .Ok(value) => value
+        .Err(_) => return false
+    }
+    if previous is .Some(raw) {
+        let seen = (try std.num.parse_u64(raw)).ok() ?? 0
+        return seen < build
+    }
+    if !first_launch { return true }
+    save_setting_quiet(mut db, SETTING_NOTES_BUILD, "${build}")
+    false
+}
+
+priv fn release_notes_ready(app: LiveRuntime) -> bool {
+    app.release_notes_pending && app.running && !app.quit_requested && !app.updater.applying
+        && !app.updater.applied && !app.history.onboarding.active && updater_is_idle_for_apply(app)
+}
+
+/// The menu also reaches here after a failed automatic presentation or a rollback.
+/// Only move the saved build forward, and only after AppKit reports a visible panel.
+priv fn finish_release_notes(mut db: bsqlite.Database, build: u64, visible: bool) needs { std.sys.Fs } {
+    if visible && prepare_release_notes(mut db, false, build) {
+        save_setting_quiet(mut db, SETTING_NOTES_BUILD, "${build}")
+    }
+}
+
+priv fn present_release_notes(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.StatusHost, std.sys.Fs } {
+    if !app.settings.release_notes_available { return }
+    let visible = host_show_release_notes(RELEASE_NOTES_VERSION, RELEASE_NOTES_BODY)
+    finish_release_notes(mut db, RELEASE_NOTES_BUILD, visible)
+    // If presentation failed, retry on the next launch instead of every idle tick.
+    app.release_notes_pending = false
+}

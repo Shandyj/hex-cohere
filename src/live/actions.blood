@@ -338,9 +338,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             app.history.dirty = true
         }
         HistoryUiAction.ToggleCleanup => {
-            let next = !app.settings.cleanup_enabled
-            set_live_bool_setting(mut app, "cleanup_enabled", next, mut db)
-            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            if toggle_live_cleanup(mut app, mut db) && tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetHudStyle { index } => {
             if index == 0 || index == 1 {
@@ -553,6 +551,14 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         return
     }
     app.hud.preview_sync_pending = false
+    if is_cohere_metal_model(app.models.active_path) || (app.models.exclusive && app.models.active_handle == 0) {
+        // The authoritative worker owns all Metal drafts.
+        let old_draft = app.models.take_draft_handle()
+        if old_draft != 0 { host_asr_free(old_draft) }
+        app.settings.live_words_available = false
+        app.machine.set_stream_mode(.Off)
+        return
+    }
     if app.models.active_handle != 0 && host_asr_ready_state(app.models.active_handle) is .Ready {
         app.models.active_streams = host_asr_get_caps(app.models.active_handle).supports_streaming
     }

@@ -1,0 +1,234 @@
+/// Cohere Transcribe 2 exports, pinned to the mixed Full and Nano variants in
+/// fork/cohere-dev aa3d29c757452ac6060cec2bf0cd5d23367ab908, src/cohere_metal/bundle.rs.
+/// A model is the complete directory. Neither weights.bin nor a receipt is a model.
+namespace hex
+
+priv const MODEL_SLOT_METAL_FULL: u64 = 23
+priv const MODEL_SLOT_METAL_NANO: u64 = 24
+priv const DL_KIND_METAL_PACK: u64 = 2
+priv const METAL_FULL_DIR: str = "cohere-metal-full-q8q4-head-q8"
+priv const METAL_NANO_DIR: str = "cohere-metal-nano-q8q4"
+
+@budget(max_heap_allocs: 0)
+priv fn metal_pack_slot(slot: u64) -> bool {
+    slot == MODEL_SLOT_METAL_FULL || slot == MODEL_SLOT_METAL_NANO
+}
+
+priv fn metal_model(slot: u64) -> Option<DownloadableModel> {
+    if !metal_pack_slot(slot) { return .None }
+    let full = slot == MODEL_SLOT_METAL_FULL
+    .Some(DownloadableModel {
+        slot,
+        kind: DL_KIND_METAL_PACK,
+        filename: if full { METAL_FULL_DIR } else { METAL_NANO_DIR },
+        display_name: if full { "Cohere Metal Full 2.15B" } else { "Cohere Metal Nano" },
+        size_label: if full { "2.16 GB" } else { "486 MB" },
+        bytes: if full { 2_156_318_655u64 } else { 485_747_865u64 },
+        // Each member has its own hash. There is no aggregate archive.
+        sha256: "",
+        hf_repo: if full { "jshandy/cohere-transcribe-2.0-metal-q8q4-head-q8" } else { "Xylene33/cohere-transcribe-2.0-nano-metal-q8q4" },
+        hf_rev: if full { "217405df0ec51b953ad432b275ed40a5d78ddd6e" } else { "606b4964f50c1a5682b8f0e3280401228a08e19d" },
+        direct_url: "",
+        lang_badge: "14 langs",
+        lang_set: .Cohere,
+        accepts_language_hint: true,
+        // The Swift engine needs an explicit ISO hint. Empty maps to English.
+        supports_language_detection: false,
+    })
+}
+
+priv fn metal_model_by_leaf(leaf: str) -> Option<DownloadableModel> {
+    if leaf == METAL_FULL_DIR { return metal_model(MODEL_SLOT_METAL_FULL) }
+    if leaf == METAL_NANO_DIR { return metal_model(MODEL_SLOT_METAL_NANO) }
+    .None
+}
+
+priv struct MetalPackFile {
+    name: str
+    bytes: u64
+    sha256: str
+    local_sha256: str = ""
+}
+
+priv fn metal_pack_files(slot: u64) -> Vec<MetalPackFile> {
+    let vocab = MetalPackFile {
+        name: "vocab.json", bytes: 170_589,
+        sha256: "71fdbd5e26b07d5310d59ab46e3dda6e2bc9f143e9ed21a4c47b14ab1604517e",
+    }
+    if slot == MODEL_SLOT_METAL_FULL {
+        return [
+            MetalPackFile {
+                name: "index.json", bytes: 177_506,
+                sha256: "82d4147ea0e65c2620bbf2a7127d1142e0ba43c9cd1191fdf5e44b6f5fa70413",
+            },
+            vocab,
+            MetalPackFile {
+                name: "weights.bin", bytes: 2_155_970_560u64,
+                sha256: "aea790894e03a2fa09a1513f42c6d384c640d7466cce9f8c76280531bab0d052",
+            },
+        ]
+    }
+    if slot == MODEL_SLOT_METAL_NANO {
+        return [
+            MetalPackFile {
+                name: "index.json", bytes: 93_690,
+                // The hosted export records 5c711e6. The original local export records bb5db01.
+                sha256: "de8e0889760a76b8f28f29ce78341ef1bde7f123b2ca338f1ef4935d7de87bb3",
+                local_sha256: "af3daac0b9a218d74a8322bbe0f0896d6de3fcbc5a801ad195973d39fe0bb9e0",
+            },
+            vocab,
+            MetalPackFile {
+                name: "alignment.json", bytes: 599_106,
+                sha256: "8d9588869cf05c4244e33fd797fafb38677d30ff9fc18f27f50a805d228551f3",
+            },
+            MetalPackFile {
+                name: "weights.bin", bytes: 484_884_480,
+                sha256: "611d35c61de34ddea2b4671a5b60ee4dd01d93dd563df1a953e6f509bd55629e",
+            },
+        ]
+    }
+    []
+}
+
+/// Serialize only pinned constants for the native file worker, never paths or user input.
+/// Downloaded bytes must match the hosted revision. Existing packs may use either Nano index.
+priv fn metal_manifest(slot: u64, allow_local: bool) -> str {
+    let rows: Vec<str> = []
+    for f in metal_pack_files(slot) {
+        let alt = if allow_local { f.local_sha256 } else { "" }
+        rows.push("${f.name}\t${f.bytes}\t${f.sha256}\t${alt}")
+    }
+    std.text.join(rows, "\n")
+}
+
+priv fn metal_pack_path(blood_hex_home: str, slot: u64) -> str {
+    let .Some(m) = metal_model(slot) else { return "" }
+    if blood_hex_home.len() == 0 { return "" }
+    path_join(path_join(blood_hex_home, "models"), m.filename)
+}
+
+/// Cheap structural check for filesystem-only catalogue clients. Never grants load permission.
+priv fn metal_pack_shape(path: str, m: DownloadableModel) -> Result<str, str> needs { std.sys.Fs } {
+    for f in metal_pack_files(m.slot) {
+        let n: u64 = try {
+            std.sys.Fs.stat(path_join(path, f.name))?.len
+        } catch { std.sys.IoError { .. } => 0 }
+        if n != f.bytes { return .Err("Missing or incomplete ${f.name} in ${m.display_name}") }
+    }
+    .Ok(m.display_name.clone())
+}
+
+/// The exact directory names also select the Swift loader. Foreign model stores are read-only.
+priv fn validate_metal_pack(path: str) -> Result<str, str> needs { hex_host.AsrHost, std.sys.Fs } {
+    let .Some(m) = metal_model_by_leaf(path_basename(path)) else { return .Err("Unknown Metal pack") }
+    if !metal_packs_supported() { return .Err("Cohere Metal requires macOS 26, M3 or later and the bundled Metal runtime") }
+    if metal_pack_shape(path, m) is .Err(e) { return .Err(e) }
+    if !host_metal_pack_verify(path, metal_manifest(m.slot, true)) {
+        return .Err("Could not verify ${m.display_name}. Download the model again.")
+    }
+    .Ok(m.display_name.clone())
+}
+
+/// Resolve the companion Rust fork only beside an actual Hex store. Do not escape an
+/// arbitrary redirected HEX_APPLICATION_SUPPORT_DIR or a test's isolated model root.
+priv fn metal_search_dirs(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<ModelDirSpec> {
+    let dirs: Vec<ModelDirSpec> = []
+    if metal_model_by_leaf(path_basename(active_path)) is .Some {
+        push_unique_model_dir(mut dirs, path_dirname(active_path), .Custom)
+    }
+    if blood_hex_home.len() > 0 {
+        push_unique_model_dir(mut dirs, path_join(blood_hex_home, "models"), .BloodHex)
+    }
+    if hex_models_dir.len() > 0 {
+        let data = path_dirname(hex_models_dir)
+        if path_basename(data) == "hex" && path_basename(hex_models_dir) == "models" {
+            let support = path_dirname(data)
+            if support.len() > 0 {
+                push_unique_model_dir(mut dirs, path_join(support, "hex-test/models"), .Hex)
+            }
+        }
+        push_unique_model_dir(mut dirs, hex_models_dir, .Hex)
+    }
+    dirs
+}
+
+priv fn find_metal_pack(dirs: [ModelDirSpec], slot: u64) -> Option<CatalogModel> needs { std.sys.Fs } {
+    let .Some(m) = metal_model(slot) else { return .None }
+    for spec in dirs {
+        let path = path_join(spec.dir, m.filename)
+        if metal_pack_shape(path, m) is .Ok {
+            return .Some(CatalogModel {
+                path,
+                filename: m.filename.clone(),
+                display_name: m.display_name.clone(),
+                family: .Cohere,
+                supports_streaming: false,
+                size_mb: model_size_mb(m.bytes),
+                verified: false,
+                active: false,
+                source: spec.source,
+            })
+        }
+    }
+    .None
+}
+
+/// Only for an unpinned profile with no saved selection. Empty defers to first-run setup.
+priv fn metal_default_path(hex_models_dir: str, blood_hex_home: str) -> str needs { hex_host.AsrHost, std.sys.Fs } {
+    if !metal_packs_supported() { return "" }
+    let dirs = metal_search_dirs(hex_models_dir, blood_hex_home, "")
+    for spec in dirs {
+        let path = path_join(spec.dir, METAL_FULL_DIR)
+        if validate_metal_pack(path) is .Ok { return path }
+    }
+    ""
+}
+
+priv fn discover_metal_packs(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { std.sys.Fs } {
+    let out: Vec<CatalogModel> = []
+    if !std.os.macos() { return out }
+    let dirs = metal_search_dirs(hex_models_dir, blood_hex_home, active_path)
+    for slot in [MODEL_SLOT_METAL_FULL, MODEL_SLOT_METAL_NANO] {
+        if find_metal_pack(dirs.view_of(), slot) is .Some(m) {
+            m.active = path_eq(m.path, active_path)
+            out.push(m)
+        }
+    }
+    out
+}
+
+/// Prefer the active copy. If one store is corrupt, still try independent stores before
+/// offering a download. The native digest cache avoids repeated reads of unchanged weights.
+priv fn verified_metal_packs(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { hex_host.AsrHost, std.sys.Fs } {
+    let out: Vec<CatalogModel> = []
+    if !metal_packs_supported() { return out }
+    let dirs = metal_search_dirs(hex_models_dir, blood_hex_home, active_path)
+    for slot in [MODEL_SLOT_METAL_FULL, MODEL_SLOT_METAL_NANO] {
+        for i in 0..dirs.len() {
+            if find_metal_pack(dirs.view_of()[i..(i + 1)], slot) is .Some(m) {
+                if !host_metal_pack_verify(m.path, metal_manifest(slot, true)) { continue }
+                m.active = path_eq(m.path, active_path)
+                m.verified = true
+                out.push(m)
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn metal_download_start(jid: u64, slot: u64, blood_hex_home: str, hf_env: str, ua: str) -> bool needs { hex_host.StatusHost } {
+    let .Some(m) = metal_model(slot) else { return false }
+    let dest = metal_pack_path(blood_hex_home, slot)
+    if jid == 0 || !std.os.macos() || !dest.starts_with("/") { return false }
+    host_metal_pack_start(jid, slot, dest, core_model_download_url(m, hf_env), metal_manifest(slot, false), m.bytes, ua)
+}
+
+/// Preselect Full only for a fresh profile. Offer to repair a missing first-run choice.
+priv fn onboarding_initial_pack(saved: Option<str>) -> Option<u64> {
+    let .Some(path) = saved else { return .Some(MODEL_SLOT_METAL_FULL) }
+    if catalog_model_by_filename(path) is .Some(m) {
+        if metal_pack_slot(m.slot) || m.slot < MODEL_ONBOARDING_CATALOG_COUNT { return .Some(m.slot) }
+    }
+    .None
+}

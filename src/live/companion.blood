@@ -141,6 +141,8 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         ax_continuation_enabled: ls.ax_continuation_enabled,
         screen_vocab_enabled: ls.screen_vocab_enabled,
         app_modes_enabled: ls.app_modes_enabled, labs: ls.labs,
+        library_available: !ls.library_helper.is_empty(),
+        metal_controls: is_cohere_metal_model(ls.model_path) && metal_packs_supported(),
         shortcuts_paused: ls.pause.is_suspended(),
         caps_lock_dictation: ls.caps_lock_dictation,
         middle_mouse_dictation: ls.middle_mouse_dictation,
@@ -195,7 +197,8 @@ priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs
 }
 
 /// Rescans local models and CoreAudio inputs for the inline pickers.
-priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, audio: AudioPipeline) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, audio: AudioPipeline) needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs } {
+    hist_st.metal_packs = metal_packs_supported()
     hist_st.models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
     hist_st.mics = host_audio_list_inputs()
     hist_st.mic_uid = audio.device_uid.clone()
@@ -324,7 +327,7 @@ priv fn companion_uses_opaque_sidebar(is_windows: bool, has_backdrop: bool) -> b
     is_windows && !has_backdrop
 }
 
-priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsqlite.Database) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio } {
+priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsqlite.Database) needs { ui.WindowHost, hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio } {
     let _ = set_tab(mut app.history, tab)
     let win_title = app.settings.app_name.clone()
     app.history.app_name = win_title.clone()

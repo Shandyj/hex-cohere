@@ -5,6 +5,7 @@ namespace hex
 /// `LivePausePlanner` so sealed spans are decoded in the background while the user is speaking,
 /// and release submits only the remaining tail instead of re-decoding the whole clip from 0.
 pub struct LivePauseCapture {
+    priv metal: CohereCapture = CohereCapture {}
     priv planner: LivePausePlanner
     priv fed: u64 = 0
     priv gen: u64 = 0
@@ -17,6 +18,7 @@ pub fn LivePauseCapture.new() -> LivePauseCapture {
 }
 
 pub fn LivePauseCapture.reset(mut lp: LivePauseCapture) {
+    lp.metal = CohereCapture {}
     lp.planner = LivePausePlanner.new()
     lp.fed = 0
     lp.gen = 0
@@ -44,12 +46,17 @@ priv fn combine_draft_partial(prefix: str, partial: str) -> str {
 
 /// Starts a fresh planning window for `gen`; `enabled` is false for authoritative streaming.
 priv fn live_reset_capture(mut lp: LivePauseCapture, mut chunks: ChunkDecodeQueue, gen: u64, enabled: bool) {
-    lp.planner = LivePausePlanner.new()
-    lp.fed = 0
+    lp.reset()
     lp.gen = gen
     lp.recording = enabled
-    lp.draft_prefix = ""
     chunks.reset()
+}
+
+/// Cohere consumes exact 16 kHz PCM. Parakeet's trailing pad would push a
+/// maximum-length piece over the encoder window and cause a second decode.
+priv fn live_submit_slice(asr: u64, gen: u64, pcm: [f32], metal: bool) -> bool needs { hex_host.AsrHost } {
+    if metal { return host_asr_submit_offline(asr, gen, pcm) }
+    submit_padded_slice(asr, gen, pcm)
 }
 
 /// Feeds capture samples appended since the previous tick and queues every newly sealed span for
@@ -66,19 +73,23 @@ priv fn live_feed_pauses(
 ) -> bool needs { hex_host.AsrHost, hex_host.PasteHost } {
     if !lp.recording || asr == 0 || cap.len() <= lp.fed { return false }
     let sealed: Vec<AudioChunkSpan> = []
-    provide { Arena } {
-        let out: [AudioChunkSpan] = std.slice.new<AudioChunkSpan>(4, AudioChunkSpan { start: 0, end: 0 })
-        let wrote = lp.planner.feed_into(cap[lp.fed..cap.len()], mut out)
-        lp.fed = cap.len()
-        for i in 0..wrote { sealed.push(out[i]) }
+    if lp.metal.enabled {
+        cohere_plan(mut lp.metal, mut lp.planner, cap, mut sealed)
+    } else {
+        provide { Arena } {
+            let out: [AudioChunkSpan] = std.slice.new<AudioChunkSpan>(4, AudioChunkSpan { start: 0, end: 0 })
+            let wrote = lp.planner.feed_into(cap[lp.fed..cap.len()], mut out)
+            for i in 0..wrote { sealed.push(out[i]) }
+        }
     }
+    lp.fed = cap.len()
     if sealed.len() == 0 { return false }
     if chunks.gen != lp.gen { chunks.reset() }
     chunks.gen = lp.gen
     sync_asr_vocabulary(asr, rules, screen_vocab_enabled)
     for sp in sealed {
         chunks.spans.push(sp)
-        if submit_padded_slice(asr, lp.gen, cap[sp.start..sp.end]) {
+        if live_submit_slice(asr, lp.gen, cap[sp.start..sp.end], lp.metal.enabled) {
             chunks.next_idx = chunks.spans.len()
         } else {
             chunks.reset()
@@ -108,6 +119,17 @@ priv fn live_tick_pauses(mut app: LiveRuntime, asr: u64, now_ns: u64, mut follow
         now_ns,
         mut followups,
     )
+    if app.pauses.metal.enabled {
+        // The PCM drain precedes event dispatch. Never label a new job on
+        // the key-up tick as a pause. Stop will inspect this same PCM below.
+        if app.pauses.metal.adaptive && app.machine.phase is .Recording {
+            for event in followups {
+                if event is Event.StopRequested || event is Event.CancelRequested || event is Event.ErrorOccurred { return }
+            }
+        }
+        cohere_observe(mut app, now_ns, false)
+        return
+    }
     if !sealed || !live_single_draft(app.machine.cfg, app.models) || app.models.stream_handle() != asr { return }
     let n = app.chunks.spans.len()
     if n == 0 || !app.machine.stream_started { return }
@@ -144,15 +166,17 @@ priv fn live_run_offline(mut app: LiveRuntime, gen: u64, now_ns: u64, mut follow
     needs { hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, std.sys.Stdio }
 {
     let asr = app.models.active_handle
-    let cap = app.audio.captured_16k.view_of()
-    if !live_text_has_word(app.machine.live_text) && !audio_has_speech(cap) {
+    if !live_text_has_word(app.machine.live_text) && !audio_has_speech(app.audio.captured_16k.view_of()) {
+        if app.pauses.metal.enabled { cohere_discard(mut app.pauses, asr) }
         app.chunks.reset()
         app.pauses.reset()
         followups.push(Event.OfflineFinished { gen, text: "", ok: true, t_ns: now_ns })
         return
     }
-    let fam = app.models.active_family
-    let max_win = model_effective_chunk_samples(fam, app.settings.asr_max_audio_ms)
+    let metal = is_cohere_metal_model(app.models.active_path)
+    if metal && cohere_use_draft(mut app, gen, now_ns, mut followups) { return }
+    let cap = app.audio.captured_16k.view_of()
+    let max_win = if metal { COHERE_WINDOW } else { model_effective_chunk_samples(app.models.active_family, app.settings.asr_max_audio_ms) }
     if app.pauses.gen == gen && app.chunks.gen == gen && app.chunks.next_idx > 0 {
         let _ = live_feed_pauses(mut app.pauses, mut app.chunks, asr, cap, app.machine.replacements.view_of(), app.settings.screen_vocab_enabled, now_ns, mut followups)
         let start = if app.pauses.planner.pending() > 0 {
@@ -166,7 +190,7 @@ priv fn live_run_offline(mut app: LiveRuntime, gen: u64, now_ns: u64, mut follow
             for ts in plan_audio_chunks(cap[start..cap.len()], max_win) {
                 let sp = AudioChunkSpan { start: start + ts.start, end: start + ts.end }
                 app.chunks.spans.push(sp)
-                if good && submit_padded_slice(asr, gen, cap[sp.start..sp.end]) {
+                if good && live_submit_slice(asr, gen, cap[sp.start..sp.end], metal) {
                     app.chunks.next_idx = app.chunks.spans.len()
                 } else {
                     good = false
@@ -193,9 +217,9 @@ priv fn live_run_offline(mut app: LiveRuntime, gen: u64, now_ns: u64, mut follow
         app.chunks.gen = gen
         app.chunks.spans = move spans
         app.chunks.next_idx = 1
-        submit_padded_slice(asr, gen, cap[first.start..first.end])
+        live_submit_slice(asr, gen, cap[first.start..first.end], metal)
     } else {
-        submit_padded_slice(asr, gen, cap)
+        live_submit_slice(asr, gen, cap, metal)
     }
     if !ok {
         app.chunks.reset()
@@ -210,8 +234,9 @@ priv fn live_finish_chunks(mut app: LiveRuntime, job_id: u64, now_ns: u64, mut e
 {
     let asr = app.models.active_handle
     let cap = app.audio.captured_16k.view_of()
-    let max_win = model_effective_chunk_samples(app.models.active_family, app.settings.asr_max_audio_ms)
-    if cap.len() <= max_win && !app.chunks.retried_whole && chunks_ask_before_seam(app.chunks.parts.view_of()) && submit_padded_slice(asr, job_id, cap) {
+    let metal = is_cohere_metal_model(app.models.active_path)
+    let max_win = if metal { COHERE_WINDOW } else { model_effective_chunk_samples(app.models.active_family, app.settings.asr_max_audio_ms) }
+    if cap.len() <= max_win && !app.chunks.retried_whole && chunks_ask_before_seam(app.chunks.parts.view_of()) && live_submit_slice(asr, job_id, cap, metal) {
         app.chunks.reset()
         app.chunks.retried_whole = true
         app.machine.renew_offline_deadline(now_ns)
@@ -258,7 +283,7 @@ priv fn live_offline_final(mut app: LiveRuntime, text: str, job_id: u64, chunk_m
         let sp = app.chunks.spans[app.chunks.next_idx]
         app.chunks.next_idx += 1
         let end_i = if sp.end <= cap.len() { sp.end } else { cap.len() }
-        if sp.start < end_i && submit_padded_slice(asr, job_id, cap[sp.start..end_i]) {
+        if sp.start < end_i && live_submit_slice(asr, job_id, cap[sp.start..end_i], is_cohere_metal_model(app.models.active_path)) {
             app.machine.renew_offline_deadline(now_ns)
             return
         }

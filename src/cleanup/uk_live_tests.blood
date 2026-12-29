@@ -1,0 +1,76 @@
+/// Exercise the real finish seam with a memory poller and pasteboard. No
+/// capture, model, personal script runtime, external service or system paste.
+namespace hex
+
+test "detected English survives cleanup off and a settings change through paste and history" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-uk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let raw = "Canceled for 4 pounds."
+        let app = tx_new_finalizing_app(mut db, tmp.path(), raw)
+        app.settings.model_lang = "auto"
+        app.settings.app_modes_enabled = false
+        app.settings.cleanup_enabled = false
+        app.settings.dictation_transform = "uk-style"
+        app.dictation_language = dictation_language(1, "auto", "cohere-transcribe-2.0-Q8_0.gguf")
+        app.settings.model_lang = "fr"
+        let queue = asr_poller_memory([
+            HostAsrEvent { job_id: 0, kind: .OfflineFinal, elapsed_us: 20, ready_to_poll_us: 1, text: "Stale.", heard_language: "fr" },
+            HostAsrEvent { job_id: 1, kind: .OfflineFinal, elapsed_us: 30, ready_to_poll_us: 1, text: raw.clone(), heard_language: "en-GB" },
+        ])
+        let events: Vec<Event> = []
+        let now = 800 * NS_PER_MS
+        drain_asr_events_with(mut app, now, mut events, mut db, mut queue)
+        assert events.len() == 1 && app.pending_cleanup is .None
+        assert events[0] is Event.OfflineFinished { text, .. } && text == raw
+        let pb = pb_memory("")
+        let followups: Vec<Event> = []
+        step_live_commands(mut app, events[0], now, mut db, mut followups, mut pb)
+        assert pb.mem.pastes.len() == 1 && pb.mem.pastes[0] == "Cancelled for £4."
+        assert app.machine.last_pasted == pb.mem.pastes[0]
+        assert app.settings.dictation_transform == "uk-style"
+        let rows = history_recent(mut db, 1)?
+        assert rows.len() == 1 && rows[0].raw_text == raw && rows[0].final_text == pb.mem.pastes[0]
+    }
+}
+
+test "UK chunk evidence resets only on replacement and controls stream and offline numbers-only bypass" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-uk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let raw = "One, two, three."
+        let app = tx_new_finalizing_app(mut db, tmp.path(), raw)
+        app.settings.cleanup_enabled = true
+        app.settings.app_modes_enabled = false
+        app.dictation_language = dictation_language(1, "auto", "cohere-transcribe-2.0-Q8_0.gguf")
+        app.chunks.gen = 1
+        app.chunks.next_idx = 2
+        live_observe_language(mut app, 1, "", false)
+        app.chunks.parts.push("One,")
+        live_observe_language(mut app, 1, "en", false)
+        assert !app.dictation_language.english
+        let events: Vec<Event> = []
+        live_finish_with_cleanup(mut app, raw, 1, false, 700 * NS_PER_MS, mut events)
+        assert events[0] is Event.OfflineFinished { text, .. } && text == raw
+        app.chunks.reset()
+        app.chunks.retried_whole = true
+        live_observe_language(mut app, 1, "en", false)
+        assert app.dictation_language.english
+        live_finish_with_cleanup(mut app, raw, 1, false, 710 * NS_PER_MS, mut events)
+        assert events[1] is Event.OfflineFinished { text, .. } && text == "1, 2, 3."
+        assert app.pending_cleanup is .None && app.hud.last_cleanup_ms == 0
+        live_observe_language(mut app, 1, "fr", true)
+        live_finish_with_cleanup(mut app, raw, 1, true, 720 * NS_PER_MS, mut events)
+        assert events[2] is Event.StreamFinished { text, .. } && text == raw
+        live_observe_language(mut app, 1, "en", true)
+        live_finish_with_cleanup(mut app, raw, 1, true, 730 * NS_PER_MS, mut events)
+        assert events[3] is Event.StreamFinished { text, .. } && text == "1, 2, 3."
+        app.settings.cleanup_enabled = false
+        live_finish_with_cleanup(mut app, raw, 1, true, 740 * NS_PER_MS, mut events)
+        assert events[4] is Event.StreamFinished { text, .. } && text == raw
+    }
+}

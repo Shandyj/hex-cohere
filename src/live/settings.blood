@@ -38,10 +38,12 @@ priv struct LiveSettings {
     blood_hex_home: str = ""
     db_path: str = ""
     app_name: str = "Blood Hex"
+    library_helper: str = ""
     retention: HistoryRetention = HistoryRetention.Forever
     startup_prune_error: Option<str> = .None
     cleanup_available: bool = false
     download: ModelDownloadSnap = ModelDownloadSnap {}
+    release_notes_available: bool = false
     updater: UpdaterSnap = UpdaterSnap {}
     cleanup_enabled: bool = true
     login_available: bool = false
@@ -179,6 +181,7 @@ priv fn default_live_preview(no_model: bool, model_path: str) -> bool {
 /// Same as `default_live_preview`, consulting GGUF `stt.capability.streaming` when `model_path`
 /// exists on disk before falling back to `model_name_streams`.
 priv fn default_live_preview_for_file(no_model: bool, model_path: str) -> bool needs { std.sys.Fs } {
+    if is_cohere_metal_model(model_path) { return false }
     if no_model { return false }
     if model_path.len() == 0 { return true }
     let meta = read_gguf_model_meta(model_path)
@@ -271,22 +274,31 @@ priv fn load_live_startup_settings(
     let temp_dir = std.sys.temp_dir()
     // The companion's saved model pick wins unless the CLI / env pinned one (and it still exists).
     let model_path: str = cli_model_path.clone()
-    if !model_pinned && load_text_setting(mut db, "model_path") is .Some(saved) {
+    let metal_profile = metal_profile_dir(blood_hex_home)
+    let preference = load_text_setting(mut db, "model_path")
+    let fresh_metal = !no_model && !model_pinned && preference is .None && metal_packs_supported()
+    if fresh_metal {
+        model_path = metal_default_path(hex_models_dir, blood_hex_home)
+    }
+    if !model_pinned && preference is .Some(saved) {
         let exists: bool = try {
             let _ = std.sys.Fs.stat(saved)?
             true
         } catch { std.sys.IoError { .. } => false }
-        if exists { model_path = saved }
+        if is_cohere_metal_model(saved) {
+            model_path = if exists && validate_metal_pack(saved) is .Ok { saved.clone() } else { "" }
+        } else if exists { model_path = saved.clone() }
     }
     // A fresh installation may only have Cohere in Hex's model folder, or no model yet.
     // Never override an explicit model or an existing file.
-    if !no_model && !model_pinned {
+    if !no_model && !model_pinned && !fresh_metal && model_path.len() > 0 {
         let present = try {
             let _ = std.sys.Fs.stat(model_path)?
             true
         } catch { std.sys.IoError { .. } => false }
         if !present {
-            let catalog = discover_catalog_models_in(hex_models_dir, blood_hex_home, model_path)
+            // A missing GGUF is not permission to change engines.
+            let catalog = discover_stock_catalog_models_in(hex_models_dir, blood_hex_home, model_path)
             for m in catalog {
                 if m.family is .Parakeet || m.family is .Cohere {
                     model_path = m.path.clone()
@@ -297,7 +309,9 @@ priv fn load_live_startup_settings(
             if !present { model_path = "" }
         }
     }
-    let binding = load_hotkey_binding(mut db, cli_hotkey)
+    let binding = if metal_profile && cli_hotkey is .None && load_text_setting(mut db, "hotkey") is .None {
+        HotkeyBinding.from_preset("custom:hold:ctrl+shift+H") ?? HotkeyBinding.default()
+    } else { load_hotkey_binding(mut db, cli_hotkey) }
     let raw_extras = match load_text_setting(mut db, "extra_dictation_hotkeys") { .Some(v) => parse_extra_hotkeys_setting(v), .None => [] }
     let extras = filter_extra_hotkeys_for_primary(raw_extras.view_of(), binding)
     let recordings_dir = recordings_dir_for_db(db_path)
@@ -327,7 +341,7 @@ priv fn load_live_startup_settings(
         cleanup_enabled: load_bool_setting(mut db, "cleanup_enabled", true),
         auto_submit_mask: as_mask,
         auto_submit_extra: as_extra,
-        paste_last_binding: match load_text_setting(mut db, "paste_last_hotkey") { .Some(v) => parse_paste_last_setting(v), .None => .Some(HotkeyBinding.paste_last_default()) },
+        paste_last_binding: match load_text_setting(mut db, "paste_last_hotkey") { .Some(v) => parse_paste_last_setting(v), .None => if metal_profile { .None } else { .Some(HotkeyBinding.paste_last_default()) } },
         cancel_binding,
         cancel_uses_escape,
         sfx_volume: 0.65f32,
@@ -357,7 +371,7 @@ priv fn load_live_startup_settings(
         recordings_dir: recordings_dir.clone(),
         save_audio_enabled: load_bool_setting(mut db, "save_audio", false),
         avoid_bt_hfp: load_bool_setting(mut db, "avoid_bt_hfp", true),
-        keep_mic_open: load_bool_setting(mut db, "keep_mic_open", true),
+        keep_mic_open: load_bool_setting(mut db, "keep_mic_open", !metal_profile),
         show_dock_icon: load_bool_setting(mut db, "show_dock_icon", true),
         screen_vocab_enabled: load_bool_setting(mut db, "screen_vocab_enabled", true),
         app_modes_enabled: load_bool_setting(mut db, "app_modes_enabled", true),

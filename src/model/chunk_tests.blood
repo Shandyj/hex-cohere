@@ -15,9 +15,10 @@ test "model catalog: family inference, chunk windows, Cleanup v3 prefixes & quer
     assert model_effective_chunk_samples(.Parakeet, 0) == 45_000 * 16
     assert model_effective_chunk_samples(.Parakeet, 20_000) == 19_000 * 16
 
-    assert model_cleanup_asr(.Qwen3) == .Qwen3
-    assert model_cleanup_asr(.Parakeet) == .Parakeet
-    assert model_cleanup_asr(.Cohere) == .Parakeet
+    assert model_cleanup_asr(.Qwen3, false) == .Qwen3
+    assert model_cleanup_asr(.Parakeet, false) == .Parakeet
+    assert model_cleanup_asr(.Cohere, false) == .Qwen3
+    assert model_cleanup_asr(.Cohere, true) == .Parakeet
     assert ComputeDevice.from_slug("cpu") == .Some(.Cpu) && !ComputeDevice.Cpu.use_gpu()
     assert ComputeDevice.from_slug("auto") == .Some(.Auto) && ComputeDevice.Auto.use_gpu()
     assert model_name_streams("parakeet-unified-en-0.6b-Q8_0.gguf") && !model_name_streams("cohere-transcribe-2.0-Q8_0.gguf") && !model_name_streams("fluid-speech-pro-Q8_0.gguf")

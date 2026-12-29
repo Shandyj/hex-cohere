@@ -451,6 +451,10 @@ pub fn win_pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut o
 }
 
 @target(os: "windows")
+@export("hex_mac_show_release_notes")
+pub fn win_show_release_notes(_version: [u8], _body: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
 @export("hex_mac_show_error_dialog")
 pub fn win_show_error_dialog(title: [u8], body: [u8]) -> u64 {
     if win_decode_cstr(title, 4096) is .None { return 0 }

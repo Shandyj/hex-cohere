@@ -112,6 +112,7 @@ pub struct HistoryUiState {
     /// General: expanded inline picker, discovered models and inputs, the chosen input.
     priv picker: GeneralPicker = GeneralPicker.Closed
     priv models: Vec<InstalledModel> = []
+    priv metal_packs: bool = false
     priv model_lang: str = "auto"
     priv mics: Vec<AudioDevice> = []
     priv mic_uid: str = ""

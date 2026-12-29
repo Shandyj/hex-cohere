@@ -610,6 +610,10 @@ priv fn linux_show_error_dialog_impl(title: [u8], body: [u8]) -> u64
 }
 
 @target(os: "linux")
+@export("hex_mac_show_release_notes")
+pub fn linux_show_release_notes(_version: [u8], _body: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_show_error_dialog")
 pub fn linux_show_error_dialog(title: [u8], body: [u8]) -> u64 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {

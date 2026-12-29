@@ -135,7 +135,7 @@ test "shortcuts sheet generated from single table, opens on Cmd+/, filters, and 
 }
 test "labs key spec table is complete, unique, and round-trips through get/set and JSON" {
     let specs = labs_key_specs()
-    assert specs.len() == 26
+    assert specs.len() == 32
     for i in 0..specs.len() {
         for j in (i + 1)..specs.len() {
             assert specs[i].key != specs[j].key
@@ -497,6 +497,12 @@ test "apply_labs_action flips and persists every boolean toggle and keeps side e
         (.ToggleCancelAnyMode, "cancel_any_mode"),
         (.ToggleKeepCancelledWords, "keep_cancelled_words"),
         (.ToggleUnloadIdle, "unload_idle"),
+        (.ToggleMetalPauseDrafts, "metal_pause_drafts"),
+        (.ToggleMetalReleaseDrafts, "metal_release_drafts"),
+        (.ToggleMetalSilero, "metal_silero"),
+        (.ToggleMetalPrewarm, "metal_prewarm"),
+        (.ToggleLocalHistorySync, "local_history_sync"),
+        (.ToggleMetalDiagnostics, "metal_diagnostics"),
         (.ToggleSpokenFormatting, "spoken_formatting_enabled"),
         (.ToggleFillerWords, "filler_words_enabled"),
         (.ToggleTechWords, "tech_words_enabled"),

@@ -8,6 +8,7 @@
 static inline NSArray<NSString *> *hex_own_bundle_ids(void) {
     return @[
         @"anomaly.hex",
+        @"com.shandyj.hex-metal.blood",
         @"anomaly.blood-hex",
         @"anomaly.blood-hex.live",
         @"com.kitlangton.blood-hex",

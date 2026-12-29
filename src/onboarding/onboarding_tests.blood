@@ -222,7 +222,7 @@ test "onboarding: other models found on this Mac are offered first" {
     s.begin(.Welcome, env, models, cohere.path, false)
     assert s.page() == .Models && s.choosing && !s.picked
     assert s.selected_slot == MODEL_SLOT_PARAKEET && !s.fetches(env)
-    assert onboarding_model_options(models).len() == 3
+    assert onboarding_model_options_for(models, false).len() == 3
 
     // The list holds the guide until Continue, and a pick starts at once.
     s.wait(env, 5.0, mut now)

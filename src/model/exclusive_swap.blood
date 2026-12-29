@@ -1,0 +1,75 @@
+/// Metal packs only support the GPU. Keep the user's saved preference for GGUF.
+namespace hex
+
+priv fn model_device(path: str, preferred: ComputeDevice) -> ComputeDevice {
+    if is_cohere_metal_model(path) { .Metal } else { preferred }
+}
+
+priv fn queue_model_restore(mut pool: WarmModelPool) -> bool {
+    let recover = !pool.restoring && pool.active_path.len() > 0
+    let _ = pool.clear_staging()
+    if recover {
+        let path = pool.active_path.clone()
+        let _ = pool.begin_stage(0, path, pool.active_device)
+        pool.exclusive = true
+        pool.restoring = true
+    }
+    recover
+}
+
+priv fn fail_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost } {
+    if app.models.staging_handle != 0 { host_asr_free(app.models.staging_handle) }
+    if queue_model_restore(mut app.models) {
+        app.history.status_note = "Load failed. Restoring previous model…"
+    } else {
+        app.settings.last_model_state = .Failed
+        app.history.status_note = "Could not load speech model. Choose or download a model to retry."
+    }
+    app.history.dirty = true
+}
+
+priv fn advance_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
+    if !live_asr_idle_for_swap(app) { return }
+    // A queued file needs an owner too. Do not wait on it after retirement.
+    if app.models.active_handle != 0 && (!(app.meetings.menu_state is .Idle) ||
+        drop_has_work(app.drop) || !(app.annot.phase is .Idle) || app.pending_cleanup is .Some ||
+        app.pending_paste is .Some || app.router.pending is .Some) { return }
+    if app.models.active_handle != 0 || app.models.draft_handle != 0 {
+        cohere_discard(mut app.pauses, app.models.active_handle)
+        app.pauses.metal = CohereCapture {}
+        app.machine.set_stream_mode(.Off)
+        app.settings.live_words_available = false
+        let draft = app.models.take_draft_handle()
+        if draft != 0 { host_asr_free(draft) }
+        if app.models.active_handle != 0 { host_asr_free(app.models.active_handle) }
+        app.models.active_handle = 0
+        app.settings.last_model_state = .Loading
+        app.history.dirty = true
+    }
+    if host_asr_retire_pending() { return }
+    let path = app.models.staging_path.clone()
+    // A queued model can change while the user finishes a take. Recheck
+    // the identity before opening it, including the rollback path.
+    if is_cohere_metal_model(path) && validate_metal_pack(path) is .Err {
+        fail_exclusive_swap(mut app)
+        return
+    }
+    let gpu = !app.models.staging_retried_cpu && app.models.staging_device.use_gpu()
+    let next = host_asr_load_async(path, gpu, 0)
+    if next == 0 {
+        fail_exclusive_swap(mut app)
+        return
+    }
+    app.models.staging_handle = next
+    let _ = host_asr_set_language(next, runtime_language_for_model(path, app.settings.model_lang))
+    if is_cohere_metal_model(path) {
+        app.models.staging_family = .Cohere
+        app.models.staging_streams = false
+    } else {
+        let meta = read_gguf_model_meta(path)
+        app.models.staging_family = model_family_from_meta(meta, path)
+        app.models.staging_streams = model_streams_from_meta(meta, path)
+    }
+    app.history.status_note = "Loading ${model_display_name(path)}…"
+    app.history.dirty = true
+}

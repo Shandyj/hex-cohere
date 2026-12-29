@@ -178,10 +178,11 @@ priv fn publish_and_wake(
     elapsed_us: u64,
     move text: str,
     move timings: Option<str>,
+    language_code: u64 = 0,
 ) needs { AsrEngine, std.sys.Clock } {
     std.sync.Shared.with_mutex(state) { mut st =>
         let now_ns = std.sys.Clock.now()
-        let _ = st.queue.publish_timed(job_id, kind, elapsed_us, move text, move timings, now_ns)
+        let _ = st.queue.publish_timed(job_id, kind, elapsed_us, move text, move timings, now_ns, language_code)
         sig.with { s => s.has_result.store(true, .Release) }
     }
     AsrEngine.wake_ui()
@@ -412,16 +413,17 @@ priv fn run_active_job(
         return false
     }
     match job.kind {
-        .Offline | .OfflineTimed => {
+        .Offline | .OfflineTimed | .Draft => {
             let timed = job.kind is .OfflineTimed
             AsrEngine.stream_reset(handle)
             let params = snapshot_run_params(state, slot.caps.vocab_support, false, timed)
+            params.draft = job.kind is .Draft
             let outcome = AsrEngine.transcribe(handle, job.pcm.view_of(), params)
             let us = elapsed_us_between(t0, std.sys.Clock.now())
-            if !job_cancelled_sig(sig, false, job.job_id) {
+            if !job_cancelled_sig(sig, is_stream, job.job_id) {
                 match move outcome {
                     .Ok(out) => {
-                        let OfflineOutput { text, timings } = move out
+                        let OfflineOutput { text, timings, language_code } = move out
                         let tsv: Option<str> = if timed {
                             match move timings {
                                 .Some(tm) => tm.to_tsv()
@@ -430,12 +432,18 @@ priv fn run_active_job(
                         } else {
                             .None
                         }
-                        publish_and_wake(state, sig, job.job_id, .OfflineFinal, us, move text, move tsv)
+                        let kind = if params.draft { AsrResultKind.DraftFinal } else { AsrResultKind.OfflineFinal }
+                        publish_and_wake(state, sig, job.job_id, kind, us, move text, move tsv, language_code)
                     }
-                    .Aborted => {}
+                    .Aborted => {
+                        if params.draft {
+                            publish_and_wake(state, sig, job.job_id, .DraftError, us, "draft aborted", .None)
+                        }
+                    }
                     .Err(err) => {
                         let msg = if err.is_empty() { "offline failed" } else { move err }
-                        publish_and_wake(state, sig, job.job_id, .OfflineError, us, move msg, .None)
+                        let kind = if params.draft { AsrResultKind.DraftError } else { AsrResultKind.OfflineError }
+                        publish_and_wake(state, sig, job.job_id, kind, us, move msg, .None)
                     }
                 }
             }
@@ -485,7 +493,10 @@ priv fn run_active_job(
                 let us = elapsed_us_between(t0, std.sys.Clock.now())
                 if !job_cancelled_sig(sig, true, job.job_id) {
                     match move res {
-                        .Ok(txt) => publish_and_wake(state, sig, job.job_id, .StreamFinal, us, move txt, .None)
+                        .Ok(out) => {
+                            let StreamFinalOutput { text, language_code } = move out
+                            publish_and_wake(state, sig, job.job_id, .StreamFinal, us, move text, .None, language_code)
+                        }
                         .Err(err) => {
                             let msg = if err.is_empty() { "stream finalize failed" } else { move err }
                             publish_and_wake(state, sig, job.job_id, .StreamError, us, move msg, .None)
@@ -529,7 +540,8 @@ pub fn WorkerLoop.run(move wl: WorkerLoop) needs { AsrEngine, std.sys.Clock } {
             } else if slot.handle == 0 {
                 let is_stream = job.kind.is_stream()
                 if !job_cancelled_sig(wl.sig, is_stream, job.job_id) {
-                    let ek = if is_stream { AsrResultKind.StreamError } else { AsrResultKind.OfflineError }
+                    let ek = if job.kind is .Draft { AsrResultKind.DraftError }
+                        else if is_stream { AsrResultKind.StreamError } else { AsrResultKind.OfflineError }
                     publish_and_wake(wl.state, wl.sig, job.job_id, ek, 0, "model not ready", .None)
                 }
                 false

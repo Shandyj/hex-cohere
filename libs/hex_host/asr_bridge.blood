@@ -1,7 +1,7 @@
 /// Cross-platform pure-Blood ASR bridge wiring `libs/hex_asr` (`AsrWorker`,
 /// `AsrRetirer`, `AsrQueue`, `PackedVocab`) onto `AsrEngineLive` (`asr_engine.blood`).
 ///
-/// Exports all 24 `hex_asr_*` symbols plus `hex_asr_shutdown` as needs-free
+/// Exports the `hex_asr_*` symbols plus `hex_asr_shutdown` as needs-free
 /// `@export` roots (matching `mac_objc.blood`), sealing `std.sys.Threads.Live`,
 /// `std.sys.Clock.Live`, `AsrShim`, and `AsrEngineLive` inside `hex_host` so
 /// `src/` callers keep their existing `hex_host.AsrHost` signatures unchanged.
@@ -228,11 +228,12 @@ priv fn open_model_impl(path: [u8], use_gpu: u64, n_threads: u64, async_load: bo
         AsrShim.set_error("invalid model path")
         return 0
     }
+    let geometry = if is_cohere_metal_bundle(path_str) { hex_asr.StreamGeometry {} } else { current_stream_geometry() }
     let cfg = hex_asr.ModelConfig {
         path: move path_str,
         use_gpu: use_gpu != 0,
         n_threads,
-        stream_geometry: current_stream_geometry(),
+        stream_geometry: geometry,
         prewarm,
     }
     let res = if async_load {
@@ -330,6 +331,7 @@ priv fn slot_submit(handle: u64, kind: hex_asr.AsrJobKind, job_id: u64, pcm: [f3
         let .Some(w) = s.worker else { return false }
         let accepted = match kind {
             .Offline => w.submit_offline(job_id, pcm)
+            .Draft => w.submit_draft(job_id, pcm)
             .OfflineTimed => w.submit_offline_timed(job_id, pcm)
             .StreamBegin => w.submit_stream_begin(job_id)
             .StreamFeed => w.submit_stream_feed(job_id, pcm)
@@ -378,8 +380,10 @@ priv fn slot_poll_result(handle: u64, mut meta: [u64], mut out: [u8]) -> i64
                 .None => .None
             }
             if move polled is .Some(r) {
-                let hex_asr.AsrResult { job_id, kind, elapsed_us, published_ns, ready_to_poll_us: _rtp, text, has_timings } = move r
-                s.pending.stash_result(job_id, kind.to_u64(), elapsed_us, published_ns, has_timings, move text)
+                let hex_asr.AsrResult {
+                    job_id, kind, elapsed_us, published_ns, ready_to_poll_us: _rtp, text, has_timings, language_code,
+                } = move r
+                s.pending.stash_result(job_id, kind.to_u64(), elapsed_us, published_ns, has_timings, move text, language_code)
             }
         }
         take_result_step(mut s.pending, std.sys.Clock.now(), out_cap)
@@ -563,6 +567,11 @@ pub fn asr_export_submit_offline(handle: u64, job_id: u64, pcm: [f32]) -> u64 {
     provide { std.sys.Clock.Live, AsrShim, AsrEngineLive } { slot_submit(handle, .Offline, job_id, pcm) }
 }
 
+@export("hex_asr_submit_draft")
+pub fn asr_export_submit_draft(handle: u64, job_id: u64, pcm: [f32]) -> u64 {
+    provide { std.sys.Clock.Live, AsrShim, AsrEngineLive } { slot_submit(handle, .Draft, job_id, pcm) }
+}
+
 @export("hex_asr_submit_offline_timed")
 pub fn asr_export_submit_offline_timed(handle: u64, job_id: u64, pcm: [f32]) -> u64 {
     if handle == 0 || pcm.is_empty() || pcm.len() > hex_asr.MAX_SYNC_PCM_SAMPLES { return 0 }
@@ -634,164 +643,26 @@ pub fn asr_export_last_error(mut out: [u8]) -> u64 {
     provide { AsrShim } { AsrShim.last_error(mut out) }
 }
 
-// ---- Non-exported regression probe for `src/host/asr_bridge_tests.blood` ----
-
-priv struct ProbeGates {
-    entered: std.sync.Semaphore
-    abort_seen: std.sync.Semaphore
-    release_run: std.sync.Semaphore
-    aborted: std.sync.Atomic<bool>
-    in_run: std.sync.Atomic<bool>
-}
-
-priv fn probe_wait_abort(gates: std.sync.Shared<ProbeGates>) -> bool {
-    gates.with { g =>
-        g.in_run.store(true, .Release)
-        g.entered.release(1)
-        let ab = g.abort_seen.acquire_timeout(1, std.time.seconds(5))
-        let _ = g.release_run.acquire_timeout(1, std.time.seconds(5))
-        g.in_run.store(false, .Release)
-        ab
-    }
-}
-
-priv fn release_probe_gates(move g: std.sync.Shared<ProbeGates>) {
-    std.sync.Shared.release(move g)
-}
-
-priv layer BlockingProbeEngine(move gates: std.sync.Shared<ProbeGates>): hex_asr.AsrEngine {
-    defer release_probe_gates(move gates)
-
-    fn set_worker_qos(_qos: hex_asr.WorkerQos) {}
-    fn load_model(_path: str, _use_gpu: bool, _n_threads: u64) -> Result<hex_asr.LoadedModel, str> {
-        .Ok(hex_asr.LoadedModel { handle: 1, caps: hex_asr.ModelCaps { supports_streaming: true } })
-    }
-    fn free_model(_handle: u64) {}
-    fn set_abort(_handle: u64, aborted: bool) {
-        gates.with { g =>
-            g.aborted.store(aborted, .Release)
-            if aborted { g.abort_seen.release(1) }
+/// Query the existing retire queue without joining or taking a worker slot on the UI thread.
+@export("hex_asr_retire_pending")
+pub fn asr_export_retire_pending() -> u64 {
+    provide { AsrShim } {
+        AsrShim.anchor_lock()
+        let box_id = AsrShim.anchor_get()
+        if box_id == 0 {
+            AsrShim.anchor_unlock()
+            return 0
         }
-    }
-    fn transcribe(_handle: u64, _pcm: [f32], _params: hex_asr.RunParams) -> hex_asr.OfflineOutcome {
-        if probe_wait_abort(gates) { .Aborted } else { .Ok(hex_asr.OfflineOutput { text: "late" }) }
-    }
-    fn stream_begin(_handle: u64, _params: hex_asr.RunParams, _policy: hex_asr.StreamPolicy) -> Result<(), str> { .Ok(()) }
-    fn stream_feed(_handle: u64, _pcm: [f32]) -> Result<hex_asr.StreamFeedOutput, str> {
-        if probe_wait_abort(gates) { .Err("aborted") } else { .Ok(hex_asr.StreamFeedOutput { result_changed: true, text: .Some("late") }) }
-    }
-    fn stream_finish(_handle: u64) -> Result<str, str> {
-        if probe_wait_abort(gates) { .Err("aborted") } else { .Ok("late") }
-    }
-    fn stream_reset(_handle: u64) {}
-    fn stream_is_active(_handle: u64) -> bool { true }
-    fn wake_ui() {}
-}
-
-priv linear struct ProbeWorkerArg {
-    wl: hex_asr.WorkerLoop
-    gates: std.sync.Shared<ProbeGates>
-}
-
-priv linear struct ProbeSyncArg {
-    handle: u64
-    op: SyncTextOp
-    gates: std.sync.Shared<ProbeGates>
-}
-
-priv fn run_probe_worker(move a: ProbeWorkerArg) needs { std.sys.Clock } {
-    let ProbeWorkerArg { wl, gates } = move a
-    provide { BlockingProbeEngine(move gates) } {
-        hex_asr.WorkerLoop.run(move wl)
-    }
-}
-
-priv fn run_probe_sync(move a: ProbeSyncArg) -> i64 needs { AsrShim } {
-    let ProbeSyncArg { handle, op, gates } = move a
-    provide { BlockingProbeEngine(move gates), std.mem.Arena } {
-        let pcm: [f32] = std.slice.new<f32>(8, 0.25)
-        let out: [u8] = std.slice.new<u8>(64, 0u8)
-        slot_sync_text(handle, op, pcm, mut out)
-    }
-}
-
-priv fn probe_one_sync_op(op: SyncTextOp) -> Result<(), str> needs { std.sys.Threads, std.sys.Clock, AsrShim } {
-    let gates = std.sync.Shared.new(ProbeGates {
-        entered: std.sync.Semaphore.new(0),
-        abort_seen: std.sync.Semaphore.new(0),
-        release_run: std.sync.Semaphore.new(0),
-        aborted: std.sync.Atomic.new(false),
-        in_run: std.sync.Atomic.new(false),
-    })
-    defer release_probe_gates(move gates)
-    provide { BlockingProbeEngine(gates.share()) } {
-        let opened = hex_asr.AsrWorker.open_with_spawner(hex_asr.ModelConfig { path: "probe.gguf" }, false) { move wl, opts =>
-            let arg = ProbeWorkerArg { wl: move wl, gates: gates.share() }
-            match std.sys.Thread.spawn(move arg, opts, { move a => run_probe_worker(move a) }) {
-                .Ok(th) => .Ok(move th)
-                .Err(err) => {
-                    let std.sys.Thread.SpawnError { arg: lost, error } = move err
-                    let ProbeWorkerArg { wl: lost_wl, gates: lost_g } = move lost
-                    hex_asr.WorkerLoop.discard(move lost_wl)
-                    release_probe_gates(move lost_g)
-                    .Err(error)
-                }
-            }
+        let .Some(reg) = std.hot.try_box_take<AsrRegistry>(box_id) else {
+            AsrShim.anchor_unlock()
+            return 1
         }
-        let .Ok(w) = move opened else { return .Err("open_with_spawner failed") }
-        let h = insert_worker(move w)
-        if h == 0 { return .Err("insert_worker failed") }
-        let sarg = ProbeSyncArg { handle: h, op, gates: gates.share() }
-        let sopts = std.sys.Thread.Options { name: .Some("hex-asr-probe") }
-        let spawned = std.sys.Thread.spawn(move sarg, sopts, { move a => run_probe_sync(move a) })
-        let sync_th = match move spawned {
-            .Ok(th) => move th
-            .Err(err) => {
-                let std.sys.Thread.SpawnError { arg: lost, error: _e } = move err
-                let ProbeSyncArg { handle: _h, op: _o, gates: lg } = move lost
-                std.sync.Shared.release(move lg)
-                if remove_entry(h) is .Some(e) {
-                    let AsrEntry { id: _id, slot } = move e
-                    if take_slot_worker(move slot) is .Some(cw) { hex_asr.AsrWorker.close(move cw) }
-                }
-                return .Err("spawn sync thread failed")
-            }
+        let pending = match reg.retirer {
+            .Some(r) => r.pending_count() > 0
+            .None => false
         }
-        let did_enter = gates.with { g => g.entered.acquire_timeout(1, std.time.seconds(5)) }
-        let poll_rc: i64 = provide { std.mem.Arena } {
-            let meta: [u64] = std.slice.new<u64>(5, 0)
-            let out: [u8] = std.slice.new<u8>(64, 0u8)
-            slot_poll_result(h, mut meta, mut out)
-        }
-        let ready_rc = slot_ctrl(h, .IsReady, 0)
-        let cancel_rc = slot_ctrl(h, .CancelAll, std.u64.MAX)
-        // Both poll_result and cancel(u64.MAX) must have returned while the fake
-        // engine is still blocked awaiting `release_run`.
-        let still_blocked = gates.with { g => g.in_run.load(.Acquire) }
-        let saw_abort = gates.with { g => g.aborted.load(.Acquire) }
-        gates.with { g => g.release_run.release(1) }
-        let sync_rc = std.sys.Thread.join(move sync_th)
-        if remove_entry(h) is .Some(e) {
-            let AsrEntry { id: _id, slot } = move e
-            if take_slot_worker(move slot) is .Some(cw) { hex_asr.AsrWorker.close(move cw) }
-        }
-        if !did_enter { return .Err("sync run never entered fake engine") }
-        if poll_rc != -1 { return .Err("unexpected poll_rc=${poll_rc}") }
-        if ready_rc != ASR_STATE_READY { return .Err("unexpected ready_rc=${ready_rc}") }
-        if cancel_rc != 1 { return .Err("cancel returned ${cancel_rc}") }
-        if !still_blocked { return .Err("sync run exited before release_run") }
-        if !saw_abort { return .Err("cancel did not signal set_abort") }
-        if sync_rc != -1 { return .Err("expected aborted sync_rc=-1, got ${sync_rc}") }
-        .Ok(())
+        std.hot.box_put<AsrRegistry>(box_id, move reg)
+        AsrShim.anchor_unlock()
+        if pending { 1 } else { 0 }
     }
-}
-
-/// Verifies `slot_poll_result` and `slot_ctrl(.CancelAll, u64.MAX)` return immediately
-/// while `slot_sync_text` is blocked in a fake `AsrEngine` (offline, feed, finalize).
-/// Called by `src/host/asr_bridge_tests.blood` (not `@export`ed; excluded from `hex_cmd.main`).
-pub fn asr_bridge_probe_sync_cancel_poll() -> Result<(), str> needs { std.sys.Threads, std.sys.Clock, AsrShim } {
-    probe_one_sync_op(.Offline)?
-    probe_one_sync_op(.StreamFeed)?
-    probe_one_sync_op(.StreamFinalize)?
-    .Ok(())
 }

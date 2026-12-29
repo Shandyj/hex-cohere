@@ -1,0 +1,382 @@
+/// Deterministic spoken numbers for English cleanup. Work on byte ranges in
+/// the original line, so punctuation, wrappers and whitespace survive edits.
+namespace hex
+
+priv struct NumberPiece {
+    start: u64
+    end: u64
+    word: str
+    trail: str
+    linked: bool
+    wrapped: bool
+}
+
+priv fn number_pieces(line: str) -> Vec<NumberPiece> {
+    let pieces: Vec<NumberPiece> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let gap = i
+        while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+        if i == line.len() { break }
+        let token = i
+        while i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { i += 1 }
+        let start = token
+        while start < i && itn_is_open_qb_cp(std.text.scalar_at(line, start)) {
+            start += std.text.decode_char(line, start).len
+        }
+        let end = i
+        while end > start {
+            let k = std.text.char_start_before(line, end)
+            if !itn_is_close_punct_cp(std.text.scalar_at(line, k)) { break }
+            end = k
+        }
+        let wrapped = start != token
+        let linked = !wrapped && token == gap + 1 && line.byte(gap) == ' '
+        pieces.push(NumberPiece {
+            start, end, word: std.text.lower(line[start..end]), trail: line[end..i].clone(), linked, wrapped,
+        })
+    }
+    pieces
+}
+
+priv fn number_follows(p: [NumberPiece], at: u64) -> bool {
+    at > 0 && at < p.len() && p[at].linked && p[at - 1].trail.len() == 0
+}
+
+priv fn number_bare_is(p: [NumberPiece], at: u64, word: str) -> bool {
+    at < p.len() && !p[at].wrapped && p[at].trail.len() == 0 && p[at].word == word
+}
+
+@derive(Copy)
+priv struct NumberItem {
+    first: u64
+    next: u64
+    value: u64
+    spoken: bool = true
+    ordinal: bool = false
+    fraction: u64 = 0
+    dash_before: bool = false
+}
+
+priv fn number_written(at: u64, digits: str, ordinal: bool) -> Option<NumberItem> {
+    if !itn_is_digits(digits) { return .None }
+    let value = try { std.num.parse_u64(digits)? } catch {
+        std.Malformed => return .None
+        std.Overflow => return .None
+    }
+    .Some(NumberItem { first: at, next: at + 1, value, spoken: false, ordinal })
+}
+
+/// Spoken values through thousands. Keep million and billion as readable
+/// scale words. A punctuation mark always ends the current number.
+priv fn number_cardinal(p: [NumberPiece], at: u64, allow_thousand: bool) -> Option<NumberItem> {
+    if at >= p.len() { return .None }
+    let word = p[at].word
+    if itn_is_digits(word) { return number_written(at, word, false) }
+    let .Some(base) = itn_spoken_cardinal_99(word) else { return .None }
+    let total: u64 = 0
+    let current = base.0
+    let tens = base.1
+    let scale = false
+    let next = at + 1
+    while number_follows(p, next) {
+        let w = p[next].word
+        if w == "hundred" && current > 0 && current < 100 {
+            current = current * 100
+            scale = true
+            tens = false
+        } else if w == "thousand" && allow_thousand && total == 0 && current > 0 {
+            total = current * 1_000
+            current = 0
+            scale = true
+            tens = false
+        } else {
+            if !tens && !scale { break }
+            let and_word = w == "and" && scale && number_follows(p, next + 1)
+            let k = if and_word { next + 1 } else { next }
+            let .Some(part) = itn_spoken_cardinal_99(p[k].word) else { break }
+            if part.0 == 0 || (tens && part.0 >= 10) { break }
+            current += part.0
+            tens = part.1
+            scale = false
+            next = k
+        }
+        next += 1
+    }
+    .Some(NumberItem { first: at, next, value: total + current })
+}
+
+priv fn number_ordinal(p: [NumberPiece], at: u64) -> Option<NumberItem> {
+    if at >= p.len() { return .None }
+    let w = p[at].word
+    if w.len() > 2 && (w.ends_with("st") || w.ends_with("nd") || w.ends_with("rd") || w.ends_with("th")) {
+        let digits = w[0..(w.len() - 2)]
+        if itn_is_digits(digits) { return number_written(at, digits, true) }
+    }
+    if itn_ordinal(w) is .Some(ord) {
+        return .Some(NumberItem { first: at, next: at + 1, value: ord.0, ordinal: true })
+    }
+    let next = at + 1
+    let tens: u64 = 0
+    let unit: u64 = 0
+    if itn_tens(w) is .Some(t) && number_follows(p, next) {
+        let .Some(ord) = itn_ordinal(p[next].word) else { return .None }
+        tens = t
+        unit = ord.0
+        next += 1
+    } else if w.contains("-") {
+        let dash = try { w.find("-")? } catch { NotFound => return .None }
+        let .Some(t) = itn_tens(w[0..dash]) else { return .None }
+        let .Some(ord) = itn_ordinal(w[(dash + 1)..w.len()]) else { return .None }
+        tens = t
+        unit = ord.0
+    } else { return .None }
+    if unit > 9 { return .None }
+    .Some(NumberItem { first: at, next, value: tens + unit, ordinal: true })
+}
+
+priv fn number_decimal(p: [NumberPiece], base: NumberItem) -> NumberItem {
+    let pt = base.next
+    if !number_follows(p, pt) || p[pt].word != "point" { return base }
+    let next = pt + 1
+    while number_follows(p, next) && (itn_is_digit_word(p[next].word) || itn_is_single_digit(p[next].word)) {
+        next += 1
+    }
+    if next == pt + 1 { return base }
+    let item = base
+    item.next = next
+    item.fraction = pt + 1
+    item
+}
+
+/// Keep clock contexts separate from four-digit years.
+priv fn number_year(p: [NumberPiece], at: u64) -> Option<NumberItem> {
+    if !number_follows(p, at + 1) { return .None }
+    let word = p[at].word
+    if word != "seventeen" && word != "eighteen" && word != "nineteen" && word != "twenty" { return .None }
+    let .Some(century) = itn_spoken_cardinal_99(word) else { return .None }
+    let next = at + 2
+    let tail: u64 = 0
+    if p[at + 1].word == "oh" && number_follows(p, next) {
+        let .Some(digit) = itn_spoken_ones_nz(p[next].word) else { return .None }
+        tail = digit
+        next += 1
+    } else {
+        let .Some(part) = itn_spoken_cardinal_99(p[at + 1].word) else { return .None }
+        if part.0 < 10 { return .None }
+        tail = part.0
+        if part.1 && number_follows(p, next) && itn_spoken_ones_nz(p[next].word) is .Some(digit) {
+            tail += digit
+            next += 1
+        }
+    }
+    if tail <= 59 && at > 0 && p[at - 1].word == "at" && p[at - 1].trail.len() == 0 { return .None }
+    if next < p.len() && p[next - 1].trail.len() == 0
+        && itn_in_pipes("|a.m|am|cet|est|gmt|hours|local|o'clock|p.m|pm|pst|utc|hundred|thousand|million|billion|", p[next].word) {
+        return .None
+    }
+    .Some(NumberItem { first: at, next, value: century.0 * 100 + tail })
+}
+
+priv fn number_range(p: [NumberPiece], first: NumberItem) -> Option<NumberItem> {
+    let at = first.first
+    let link = first.next
+    if !number_follows(p, link) { return .None }
+    let prev = if at > 0 && p[at - 1].trail.len() == 0 { p[at - 1].word } else { "" }
+    let ratio = number_bare_is(p, link, "out") && number_follows(p, link + 1) && number_bare_is(p, link + 1, "of")
+    let to = number_bare_is(p, link, "to")
+    let between = prev == "between" && number_bare_is(p, link, "and")
+    if !ratio && !to && !between && !number_bare_is(p, link, "through") { return .None }
+    let second = if ratio { link + 2 } else { link + 1 }
+    if !number_follows(p, second) { return .None }
+    let .Some(base) = number_cardinal(p, second, first.value >= 1_000) else { return .None }
+    let last = number_decimal(p, base)
+    if !first.spoken && !last.spoken && first.fraction == 0 && last.fraction == 0 { return .None }
+    if ratio && (first.value > last.value || last.value == 0) { return .None }
+    if between && first.value == last.value { return .None }
+    if to && prev != "from" && prev != "of" {
+        if first.value >= last.value { return .None }
+        if itn_in_pipes("|assign|assigned|bring|brought|gave|give|hand|handed|leave|left|lend|lent|offer|offered|owe|owed|paid|pass|passed|pay|sell|send|sent|show|showed|sold|tell|told|", prev) {
+            return .None
+        }
+    }
+    last.dash_before = to
+    .Some(last)
+}
+
+priv fn number_pronoun_one(p: [NumberPiece], i: u64) -> bool {
+    let trail = p[i].trail
+    let next = if trail.len() == 0 && i + 1 < p.len() { p[i + 1].word } else { "" }
+    if i > 0 && p[i - 1].trail.len() == 0 {
+        let prev = p[i - 1].word
+        if itn_in_pipes("|another|any|each|either|every|her|his|its|my|neither|no|other|our|some|that|the|their|this|what|which|your|", prev) { return true }
+        if prev == "for" && trail.starts_with(",") { return true }
+        if prev == "as" && next.len() == 0 { return true }
+        if prev == "by" && i >= 2 && p[i - 2].word == "one" { return true }
+        if i >= 2 && p[i - 2].trail.len() == 0 && itn_in_pipes("|a|an|her|his|my|our|that|the|their|this|your|", p[i - 2].word) {
+            if next.len() == 0 || itn_in_pipes("|and|are|as|at|but|by|can|could|did|do|does|failed|fails|feels|for|from|gets|gives|goes|had|has|have|here|if|in|instead|is|looks|makes|may|might|must|needs|now|of|on|or|please|runs|seems|shall|should|takes|than|that|there|to|today|too|wants|was|were|when|where|which|who|will|with|without|worked|works|would|", next) { return true }
+        }
+    }
+    itn_in_pipes("|of|another|can|could|may|might|must|shall|should|will|would|", next)
+        || (next == "by" && i + 2 < p.len() && p[i + 2].word == "one")
+}
+
+priv fn number_keep_word(p: [NumberPiece], item: NumberItem) -> bool {
+    let i = item.first
+    if item.next != i + 1 { return false }
+    if item.value == 1 && number_pronoun_one(p, i) { return true }
+    if item.value == 0 && item.next < p.len() && p[i].trail.len() == 0 {
+        let next = p[item.next].word
+        if next == "in" || next == "out" { return true }
+    }
+    // Do not split "section two dot one" after the developer token pass.
+    (i > 0 && number_bare_is(p, i - 1, "dot")) || number_bare_is(p, i + 1, "dot")
+}
+
+priv fn number_separator(trail: str) -> bool { trail == "," || trail == ";" }
+
+priv fn number_label(word: str) -> bool {
+    itn_in_pipes("|box|case|channel|chapter|column|day|example|group|item|level|line|month|node|number|option|page|part|phase|player|point|port|priority|round|row|rule|section|slide|slot|stage|step|tab|task|team|test|tier|track|version|week|", word)
+}
+
+@derive(Copy)
+priv enum NumberGroup { List, Sequence, Labels }
+
+/// Recognise a group before interpreting any member as a year, a pronoun
+/// or a range endpoint. In particular "ten twenty thirty" is a sequence.
+priv fn number_group(p: [NumberPiece], first: NumberItem, kind: NumberGroup) -> Vec<NumberItem> {
+    let items: Vec<NumberItem> = [first]
+    let last = first
+    let conj = false
+    let any_written = !first.spoken
+    while last.next < p.len() {
+        let trail = p[last.next - 1].trail
+        let at = last.next
+        if kind is .Sequence {
+            if !number_follows(p, at) { break }
+        } else {
+            let joined = number_bare_is(p, at, "and") || number_bare_is(p, at, "or")
+            if !number_separator(trail) && !(joined && trail.len() == 0 && (items.len() >= 2 || kind is .Labels)) { break }
+            if joined { at += 1 }
+            if kind is .Labels {
+                if !number_bare_is(p, at, p[first.first - 1].word) || !number_follows(p, at + 1) { break }
+                at += 1
+            }
+            conj = joined
+        }
+        let candidate = if first.ordinal { number_ordinal(p, at) } else { number_cardinal(p, at, true) }
+        let .Some(item) = candidate else { break }
+        if !item.spoken { any_written = true }
+        items.push(item)
+        last = item
+        if conj { break }
+    }
+    if items.len() < 2 { return [] }
+    if items.len() >= 3 || kind is .Labels { return items }
+    if kind is .Sequence { return [] }
+    if first.ordinal {
+        if any_written { return items }
+        return []
+    }
+    if conj { return [] }
+    let diff = if first.value >= last.value { first.value - last.value } else { last.value - first.value }
+    let end = last.next == p.len() || p[last.next - 1].trail.len() > 0
+    if first.spoken != last.spoken {
+        if first.value < 1000 && last.value < 1000 && (diff == 1 || end) { return items }
+    } else if diff == 1 && end { return items }
+    []
+}
+
+priv fn number_edits(p: [NumberPiece], at: u64) -> Vec<NumberItem> {
+    if number_ordinal(p, at) is .Some(ord) {
+        if number_separator(p[ord.next - 1].trail) && !(ord.value == 2 && at > 0 && p[at - 1].word == "a") {
+            let group = number_group(p, ord, .List)
+            if group.len() > 0 { return group }
+        }
+        // Leave standalone ordinals intact, including the two separate
+        // words of a date the later UK style pass will interpret.
+        return []
+    }
+    let .Some(first) = number_cardinal(p, at, true) else { return [] }
+    let trail = p[first.next - 1].trail
+    if number_separator(trail) {
+        let group = number_group(p, first, .List)
+        if group.len() > 0 { return group }
+    }
+    if number_follows(p, at) && number_label(p[at - 1].word) {
+        let group = number_group(p, first, .Labels)
+        if group.len() > 0 { return group }
+    }
+    let extended = number_decimal(p, first)
+    if number_range(p, extended) is .Some(last) { return [extended, last] }
+    if number_year(p, at) is .Some(year) { return [year] }
+    if trail.len() == 0 && first.next < p.len() && extended.fraction == 0 {
+        let group = number_group(p, first, .Sequence)
+        if group.len() > 0 { return group }
+    }
+    if !extended.spoken && extended.fraction == 0 { return [] }
+    if number_keep_word(p, extended) { return [] }
+    [extended]
+}
+
+priv fn number_suffix(value: u64) -> str {
+    if value >= 11 && value <= 13 { return "th" }
+    let last = value % 10
+    match last {
+        1 => "st"
+        2 => "nd"
+        3 => "rd"
+        _ => "th"
+    }
+}
+
+priv fn number_line(line: str) -> str {
+    let pieces = number_pieces(line)
+    let p = pieces.view_of()
+    let out = std.text.with_capacity(line.len())
+    let cursor: u64 = 0
+    let at: u64 = 0
+    while at < p.len() {
+        let edits = number_edits(p, at)
+        if edits.len() == 0 {
+            at += 1
+            continue
+        }
+        for item in edits {
+            let first = p[item.first]
+            if item.dash_before { out.push(" - ") }
+            else { out.push(line[cursor..first.start]) }
+            if item.spoken {
+                std.text.push_u64(mut out, item.value)
+                if item.ordinal { out.push(number_suffix(item.value)) }
+            } else {
+                out.push(line[first.start..first.end])
+            }
+            if item.fraction > 0 {
+                out.push(".")
+                for j in item.fraction..item.next {
+                    if itn_digit_word(p[j].word) is .Some(digit) { std.text.push_u64(mut out, digit) }
+                    else { out.push(p[j].word) }
+                }
+            }
+            cursor = p[item.next - 1].end
+            at = item.next
+        }
+    }
+    out.push(line[cursor..line.len()])
+    out
+}
+
+priv fn normalize_number_lists(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' || text.byte(i) == '\r' {
+            if i > start { out.push(number_line(text[start..i])) }
+            out.push(text[i..i + 1])
+            start = i + 1
+        }
+    }
+    if start < text.len() { out.push(number_line(text[start..text.len()])) }
+    out
+}

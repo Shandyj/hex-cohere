@@ -1,0 +1,104 @@
+/// Cleanup v3 is a separate, optional CoreML model. Never install over another app's copy.
+namespace hex
+
+priv fn cleanup_models_dir(ls: LiveSettings) -> str {
+    model_download_dir(ls, MODEL_SLOT_CLEANUP)
+}
+
+priv fn cleanup_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.stat(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The receipt identifies the archive the installer verified. It can't vouch for a later
+/// modification, so readiness still requires the real tokenizer and CoreML self-check.
+priv fn cleanup_receipt_matches(dir: str) -> bool needs { std.sys.Fs } {
+    let .Some(m) = core_download_model(MODEL_SLOT_CLEANUP) else { return false }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path_join(dir, ".pin"), 64) else { return false }
+    if raw.len() != 64 { return false }
+    let .Ok(pin) = try std.text.from_utf8_slice(raw.view_of()) else { return false }
+    pin == m.sha256
+}
+
+priv fn cleanup_install_complete(dir: str) -> bool needs { std.sys.Fs } {
+    cleanup_receipt_matches(dir) && cleanup_path_exists(path_join(dir, "runtime.json")) &&
+        cleanup_path_exists(path_join(dir, "tokenizer.json"))
+}
+
+priv fn cleanup_start_installed(ls: LiveSettings) -> CleanupLoader needs { std.sys.Fs, hex_host.CleanupHost, std.sys.Stdio } {
+    let models = cleanup_models_dir(ls)
+    if models.is_empty() { return CleanupLoader { failed: true } }
+    let dir = path_join(models, "cleanup-v3")
+    if !cleanup_install_complete(dir) { return CleanupLoader { failed: true } }
+    cleanup_start_folder(dir, path_join(ls.blood_hex_home, "cache"))
+}
+
+/// Startup never uses the network. An explicit download always goes to this profile.
+priv fn cleanup_start_live(no_model: bool, ls: LiveSettings) -> CleanupLoader
+    needs { std.sys.Fs, std.sys.Env, hex_host.CleanupHost, std.sys.Stdio }
+{
+    if no_model || !cleanup_model_download_supported() { return CleanupLoader {} }
+    let models = cleanup_models_dir(ls)
+    if !models.is_empty() && cleanup_path_exists(path_join(models, "cleanup-v3")) {
+        return cleanup_start_installed(ls)
+    }
+    let shared = cleanup_start_default(false)
+    if shared.is_active() && !ls.blood_hex_home.is_empty() { shared.cache_dir = path_join(ls.blood_hex_home, "cache") }
+    shared
+}
+
+priv fn cleanup_show_failure(mut app: LiveRuntime, note: str) {
+    app.settings.download.failed_slot = MODEL_SLOT_CLEANUP + 1
+    app.settings.download.cleanup_warming = false
+    app.history.status_note = note.clone()
+    app.history.dirty = true
+}
+
+priv fn cleanup_after_download(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.CleanupHost, std.sys.Stdio } {
+    if app.cleanup is .Some || app.cleanup_loader.is_active() { return }
+    app.cleanup_loader = cleanup_start_installed(app.settings)
+    if !app.cleanup_loader.is_active() {
+        app.cleanup_loader.failed = false
+        cleanup_show_failure(mut app, "Cleanup installation is incomplete. Retry the download.")
+        return
+    }
+    app.cleanup_loader.installing = true
+    app.settings.download.cleanup_warming = true
+    app.history.status_note = "Preparing speech cleanup…"
+    app.history.dirty = true
+}
+
+/// A failed terminal poll returns None too. Distinguish it from a loader still in flight.
+priv fn poll_cleanup_startup(mut app: LiveRuntime)
+    needs { std.sys.Fs, hex_host.CleanupHost, hex_host.AsrHost, std.sys.Stdio }
+{
+    if !app.cleanup_loader.is_active() && !app.cleanup_loader.failed { return }
+    if cleanup_poll_loader(mut app.cleanup_loader) is .Some(rt) {
+        if app.cleanup is .Some(prev) { prev.close() }
+        app.cleanup = .Some(rt)
+        app.settings.cleanup_available = true
+        app.settings.download.cleanup_warming = false
+        if app.settings.download.failed_slot == MODEL_SLOT_CLEANUP + 1 { app.settings.download.failed_slot = 0 }
+        if app.cleanup_loader.installing {
+            app.history.status_note = if app.settings.cleanup_enabled {
+                "Speech cleanup is ready"
+            } else {
+                "Speech cleanup is ready. Turn on Clean up speech to use it."
+            }
+        }
+        app.history.dirty = true
+    } else if !app.cleanup_loader.is_active() {
+        app.cleanup_loader.failed = false
+        cleanup_show_failure(mut app, "Could not load speech cleanup. Retry to reinstall it.")
+    }
+}
+
+/// Keep a saved opt-out until the user changes the switch. Don't show an unsaved change.
+priv fn toggle_live_cleanup(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let next = !app.settings.cleanup_enabled
+    if save_live_setting_checked(mut app, "cleanup_enabled", bool_setting_val(next), mut db) is .Some { return false }
+    app.history.status_note = ""
+    apply_live_bool(mut app, "cleanup_enabled", next, false, mut db)
+}

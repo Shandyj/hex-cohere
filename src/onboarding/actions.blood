@@ -18,6 +18,7 @@ priv fn onboarding_env(app: LiveRuntime) -> OnboardingEnv needs { hex_host.AsrHo
         mic_denied: auth is .Denied || auth is .Restricted,
         front: app.history.window_active,
         model_installed: installed_path is .Some,
+        metal_packs: app.history.metal_packs,
         model_state,
         download: app.settings.download,
         no_model: app.history.onboarding.no_model,
@@ -51,8 +52,13 @@ priv fn init_live_onboarding(mut app: LiveRuntime, policy: LaunchWindowPolicy, m
 priv fn begin_live_onboarding(mut app: LiveRuntime, step: OnboardingStep, again: bool, mut db: bsqlite.Database) needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs } {
     app.history.onboarding.stage.seed = host_now_ns()
     app.history.onboarding.stage.best = onboarding_load_best(mut db)
+    app.history.metal_packs = metal_packs_supported()
     app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
-    app.history.onboarding.begin(step, onboarding_env(app), app.history.models.view_of(), app.settings.model_path, again)
+    let env = onboarding_env(app)
+    if env.metal_packs && !env.no_model && !again && app.settings.model_path.len() == 0 {
+        env.initial_pack = onboarding_initial_pack(load_text_setting(mut db, "model_path"))
+    }
+    app.history.onboarding.begin(step, env, app.history.models.view_of(), app.settings.model_path, again)
     app.history.dirty = true
 }
 
@@ -199,7 +205,7 @@ priv fn step_live_onboarding(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.
     let st = app.history.onboarding.step
     if app.history.onboarding.ax_reset {
         app.history.onboarding.ax_reset = false
-        host_reset_accessibility(host_bundle_id())
+        if host_bundle_id() != METAL_BUNDLE_ID { host_reset_accessibility(host_bundle_id()) }
         let _ = host_open_settings_pane(.Accessibility)
         app.settings.perms_checked_ns = 0
     }

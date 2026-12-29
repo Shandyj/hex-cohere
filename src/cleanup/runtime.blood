@@ -1,5 +1,5 @@
 /// Pure-Blood Cleanup v3 runtime coordinator: loads `runtime.json` + `tokenizer.json` (with atomic
-/// `$HOME/.blood-hex-cache/cleanup-v3.btok` binary cache) and runs the compiled CoreML
+/// per-profile `cleanup-v3.btok` binary cache) and runs the compiled CoreML
 /// `CleanupTaggerV3` model through `host_cleanup_*` over overlapping 512-token windows,
 /// stitching center-margin atom logits into a single global CRF decode.
 namespace hex
@@ -371,12 +371,11 @@ priv fn pending_cleanup_decode(mut pc: PendingCleanup, cfg: CleanupConfig) -> Re
 priv fn cleanup_start_async(
     rt: CleanupRuntime,
     raw: str,
-    model_family: ModelFamily,
+    asr: CleanupAsr,
     style: DictationStyle,
     gen: u64,
     is_stream: bool,
 ) -> CleanupStart needs { hex_host.AsrHost, hex_host.CleanupHost, std.sys.Stdio } {
-    let asr = model_cleanup_asr(model_family)
     let prep = match cleanup_prepare(rt, raw, asr, style is .Casual) {
         .Ok(.Some(p)) => p
         .Ok(.None) => return .Done { text: raw.clone() }
@@ -503,6 +502,9 @@ pub fn CleanupRuntime.clean(
 pub struct CleanupLoader {
     priv handle: u64 = 0
     priv folder: str = ""
+    priv cache_dir: str = ""
+    priv failed: bool = false
+    priv installing: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -523,30 +525,29 @@ priv fn cleanup_start_default(no_model: bool) -> CleanupLoader needs { std.sys.F
     if no_model || !cleanup_model_download_supported() { return CleanupLoader {} }
     let dir = default_cleanup_v3_dir()
     if dir.len() == 0 { return CleanupLoader {} }
-    let rt_path = std.text.concat(dir, "/runtime.json")
-    let has_rt: bool = try {
-        let _ = std.sys.Fs.stat(rt_path)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    if !has_rt { return CleanupLoader {} }
+    if !cleanup_path_exists(path_join(dir, "runtime.json")) { return CleanupLoader {} }
+    cleanup_start_folder(dir, cleanup_default_cache_dir())
+}
+
+priv fn cleanup_start_folder(dir: str, cache_dir: str) -> CleanupLoader needs { hex_host.CleanupHost, std.sys.Stdio } {
     let h = host_cleanup_open_async(dir)
     if h == 0 {
-        std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (${host_cleanup_last_error()})")
-        return CleanupLoader {}
+        std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (could not start loader)")
+        return CleanupLoader { failed: true }
     }
-    CleanupLoader { handle: h, folder: dir }
+    CleanupLoader { handle: h, folder: dir.clone(), cache_dir: cache_dir.clone() }
 }
 
 /// Polls an in-flight `CleanupLoader`. Once CoreML finishes warming, loads `runtime.json` and the
 /// cached `.btok` tokenizer, runs one end-to-end self-check, closes the loader, and returns `Some`.
-priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> needs { std.sys.Fs, std.sys.Env, hex_host.CleanupHost, hex_host.AsrHost, std.sys.Stdio } {
+priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> needs { std.sys.Fs, hex_host.CleanupHost, hex_host.AsrHost, std.sys.Stdio } {
     if l.handle == 0 { return .None }
     let (st, model_h) = host_cleanup_poll(l.handle)
     if st == 0 { return .None }
     let folder = l.folder.clone()
     l.close()
     if st != 1 || model_h == 0 {
-        std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (${host_cleanup_last_error()})")
+        std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (CoreML load failed)")
         return .None
     }
     let rt_json = try { std.sys.Fs.read_text(std.text.concat(folder, "/runtime.json"))? } catch {
@@ -569,7 +570,7 @@ priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> need
             return .None
         }
     }
-    let bpe = match cleanup_load_bpe_cached(folder, std.text.concat(folder, "/tokenizer.json"), cleanup_default_cache_dir()) {
+    let bpe = match cleanup_load_bpe_cached(folder, std.text.concat(folder, "/tokenizer.json"), l.cache_dir) {
         .Ok(b) => b
         .Err(e) => {
             host_cleanup_close(model_h)
@@ -583,6 +584,6 @@ priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> need
         std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (cleanup v3 warm-up failed: ${e})")
         return .None
     }
-    std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=ready dir=${folder}")
+    std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=ready")
     .Some(rt)
 }

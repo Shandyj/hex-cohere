@@ -148,6 +148,8 @@ priv struct SettingsSnap {
     hud_visible: bool = true
     live_words_available: bool = true
     live_words_note: LiveWordsNote = LiveWordsNote.None
+    metal_controls: bool = false
+    library_available: bool = false
     hex_import_available: bool = false
     app_name: str = "Blood Hex"
     labs: LabsSettings = LabsSettings {}
@@ -220,14 +222,14 @@ priv fn on_if(b: bool) -> f32 {
 
 /// Settled layout inputs (hit-testing): pickers fully open or closed.
 priv fn general_open_target(st: HistoryUiState) -> GeneralOpen {
-    let nm = model_picker_row_count(st.models.view_of())
+    let nm = model_picker_row_count(st.models.view_of(), st.metal_packs)
     let (show_lang, n_langs) = general_lang_open_info(st.models.view_of())
     GeneralOpen { model: on_if(st.picker is .Model), lang: on_if(show_lang && st.picker is .Language), mic: on_if(st.picker is .Mic), auto_submit: on_if(st.picker is .AutoSubmit), sfx: on_if(st.picker is .Sfx), n_models: nm, n_langs, show_lang, n_mics: st.mics.len() + 1, scroll: st.page_scroll }
 }
 
 /// Mid-animation layout inputs (drawing).
 priv fn general_open_anim(st: HistoryUiState, anim: CompanionAnim) -> GeneralOpen {
-    let nm = model_picker_row_count(st.models.view_of())
+    let nm = model_picker_row_count(st.models.view_of(), st.metal_packs)
     let (show_lang, n_langs) = general_lang_open_info(st.models.view_of())
     GeneralOpen { model: anim.model_open.x, lang: if show_lang { anim.lang_open.x } else { 0.0 }, mic: anim.mic_open.x, auto_submit: anim.auto_submit_open.x, sfx: anim.sfx_open.x, n_models: nm, n_langs, show_lang, n_mics: st.mics.len() + 1, scroll: st.page_scroll }
 }
@@ -422,7 +424,7 @@ priv fn pref_row_click(kind: PrefRow, row: ui.Rect, snap: SettingsSnap, x: f32, 
             }
             .None
         }
-        PrefRow.Cleanup => cleanup_pref_click(row, snap, x, y)
+        PrefRow.Cleanup => if cleanup_download_busy(snap) { .None } else { cleanup_pref_click(row, snap, x, y) }
         PrefRow.Login => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleLoginItem } else { .None }
         PrefRow.DockIcon => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleShowDockIcon } else { .None }
         PrefRow.AvoidBluetooth => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleAvoidBtHfp } else { .None }
@@ -576,7 +578,7 @@ priv fn draw_model_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     draw_row_icon_text(mut fb, mut tb, rm, 160.0, clip, "waveform", "Speech model", "", pal)
     let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
     let value = model_row_display_label_for(snap, model_label, st.models.view_of())
-    let dot = if snap.download.is_speech_active() && (st.models.len() == 0 || !(snap.model_state is .Ready)) {
+    let dot = if snap.download.is_speech_active() && (metal_pack_slot(snap.download.slot) || st.models.len() == 0 || !(snap.model_state is .Ready)) {
         pal.warning
     } else {
         match snap.model_state {
@@ -667,7 +669,7 @@ priv fn draw_auto_submit_list(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, l
     }
 }
 
-priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette, status_note: str) {
     let switch_text_w = lay.prefs.w - DS_ROW_PX * 3.0 - DS_SWITCH_W
     for i in 0..general_pref_count(snap) {
         let row = general_pref_row(lay, i)
@@ -678,6 +680,10 @@ priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: Gen
                 if !snap.cleanup_available && !cleanup_model_download_supported() {
                     draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "text.badge.checkmark", "Clean up speech", "Paired spoken quotes only", pal)
                     draw_switch(mut fb, sw, clip, anim.cleanup.x, anim.cleanup.v, sfx, pal)
+                } else if cleanup_download_busy(snap) {
+                    draw_row_icon_text(mut fb, mut tb, row, row.w - DS_ROW_PX * 2.0, clip, "text.badge.checkmark", "Clean up speech", "Wait for the current download to finish", pal)
+                } else if !snap.cleanup_available && !snap.download.cleanup_warming && snap.download.failed_slot == MODEL_SLOT_CLEANUP + 1 {
+                    draw_cleanup_failure(mut fb, mut tb, row, snap, status_note, ptr, clip, pal)
                 } else {
                     draw_cleanup_pref_row(mut fb, mut tb, row, snap, anim.cleanup, ptr, clip, pal)
                 }
@@ -770,7 +776,7 @@ priv fn draw_general_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     }
     draw_picker_list(mut fb, mut tb, lay.sfx_list, clip, s_labels, s_details, sfx_preset_picker_index(snap.sfx_preset), ptr, pal)
     if lay.sfx_list.h > 0.5 { draw_hairline(mut fb, lay.prefs.x + 1.0, lay.sfx_list.y, lay.prefs.w - 2.0, clip, pal.row_sep) }
-    draw_pref_rows(mut fb, mut tb, lay, snap, anim, ptr, clip, pal)
+    draw_pref_rows(mut fb, mut tb, lay, snap, anim, ptr, clip, pal, st.status_note)
 
     draw_extra_settings(mut fb, mut tb, lay.prefs, snap, anim, ptr, st.status_note, clip, pal)
 }

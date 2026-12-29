@@ -1,6 +1,10 @@
 <img src="docs/preview/icon.png" width="92" alt="Two garnet hexagons around a red glass center">
 
-# Blood Hex
+# Hex Metal for Mac
+
+This local branch adds the Swift Cohere Metal engine to Blood Hex. Start with the [fork guide](FORK.md) for the private build, history, defaults and release boundaries. The upstream instructions below describe a different application identity, shortcut and release channel.
+
+## Upstream Blood Hex
 
 Hold **Option** to dictate, watch the words appear, then release to paste into the focused app. Blood Hex is the next-generation rewrite of Hex in [Blood](https://github.com/anomalyco/blood), using native GPU rendering (Metal on macOS, D3D12 on Windows, WebGPU/Vulkan on Linux) and [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp) for local speech recognition.
 

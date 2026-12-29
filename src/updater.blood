@@ -1,16 +1,8 @@
-/// Pure auto-updater policy, protocol codec, UI state snapshot, menu bar copy, and
-/// Settings General → Updates row renderer backed by the pinned `release` package.
-/// Strictly gated to bundled `anomaly.hex` `Hex.app` builds targeting `hex/desktop` `beta`.
-/// Zero `hex_host` imports.
+/// Blood beta update UI and strict line protocol for the bundled Mac helper.
 namespace hex
 
-priv const UPDATER_BASE_URL: str = "https://anoma.ly/release"
-priv const UPDATER_APP: str = "hex"
-priv const UPDATER_ARTIFACT: str = "desktop"
-priv const UPDATER_CHANNEL: str = "beta"
-priv const UPDATER_BUNDLE_NAME: str = "Hex.app"
+// Kept for the upstream display name and demo only. Never an update target.
 priv const UPDATER_BUNDLE_ID: str = "anomaly.hex"
-priv const UPDATER_TEAM_ID: str = "5NZ4Q7NXJ4"
 
 priv const UPDATER_STARTUP_DELAY_NS: u64 = 20_000_000_000
 priv const UPDATER_CHECK_INTERVAL_NS: u64 = 21_600_000_000_000
@@ -31,6 +23,7 @@ priv enum UpdaterPhase {
 @derive(Copy, Eq, Show)
 priv enum UpdaterCmd {
     None
+    Probe
     Check
     Install
     Restart
@@ -59,59 +52,58 @@ priv fn updater_snap_clone(u: UpdaterSnap) -> UpdaterSnap {
 
 @derive(Eq, Show)
 priv enum UpdaterEvent {
+    Eligible
     UpToDate
-    Available { version: str }
+    Available { version: str, token: str }
     Staged { version: str }
     Applied { version: str }
-    SwitchChannel { channel: str }
-    Rollback { stage_dir: str }
     Error { message: str }
 }
 
-/// Returns `true` only for replaceable, non-translocated `anomaly.hex` `Hex.app` bundles
-/// carrying a valid Release v1 SemVer version string.
-priv fn updater_is_eligible(bundle_id: str, bundle_path: str, version: str, replaceable: bool) -> bool {
-    if !replaceable { return false }
-    if bundle_id != UPDATER_BUNDLE_ID { return false }
-    if !bundle_path.starts_with("/") || !bundle_path.ends_with("/${UPDATER_BUNDLE_NAME}") { return false }
-    if bundle_path.contains("/AppTranslocation/") { return false }
-    if bundle_path.starts_with("/System/") { return false }
-    release.is_version(version)
-}
-
-/// Builds the hardcoded Release v1 configuration for `hex/desktop` on `beta`.
-priv fn updater_config(version: str) -> release.Config {
-    release.Config {
-        base_url: UPDATER_BASE_URL,
-        app: UPDATER_APP,
-        artifact: UPDATER_ARTIFACT,
-        channel: UPDATER_CHANNEL,
-        version: version.clone(),
-        target: release.current_target(),
-        bundle_name: UPDATER_BUNDLE_NAME,
-        signing: release.SigningPolicy.Notarized {
-            bundle_id: UPDATER_BUNDLE_ID,
-            team_id: UPDATER_TEAM_ID,
-        },
-        allow_insecure_loopback: false,
+priv fn updater_version(s: str) -> bool {
+    if !release.is_version(s) { return false }
+    let parts = s.split("-beta.")
+    if parts.len() != 2 { return false }
+    for n in 0..parts.len() {
+        let fields = parts[n].split(".")
+        if (n == 0 && fields.len() != 3) || (n == 1 && fields.len() != 2) { return false }
+        for field in fields {
+            if field.is_empty() || field.len() > 9 { return false }
+            for i in 0..field.len() {
+                if !std.text.is_ascii_digit(field.byte(i)) { return false }
+            }
+        }
     }
+    true
 }
 
-/// Parses one newline-stripped event emitted by `--internal-update-{check,stage}`.
+priv fn is_metal_bundle(bundle_id: str, bundle_path: str, version: str) -> bool {
+    bundle_id == METAL_BUNDLE_ID
+        && bundle_path.starts_with("/") && bundle_path.ends_with("/Hex Metal.app")
+        && !bundle_path.contains("/AppTranslocation/") && !bundle_path.starts_with("/System/")
+        && !bundle_path.contains("/../") && !bundle_path.contains("/./")
+        && updater_version(version)
+}
+
+/// Fast prefilter only. The helper independently verifies the sealed metadata,
+/// notarisation, team and the calling process before enabling the Updates row.
+priv fn updater_is_eligible(bundle_id: str, bundle_path: str, version: str, replaceable: bool) -> bool {
+    replaceable && is_metal_bundle(bundle_id, bundle_path, version)
+}
+
 priv fn updater_parse_event(line: str) -> Option<UpdaterEvent> {
-    let t = line.trim()
-    if t.len() == 0 { return .None }
-    if t == "UP_TO_DATE" { return .Some(.UpToDate) }
-    let tab = t.find("\t") ?? return .None
-    let kind = t[0..tab]
-    let arg = t[tab + 1..t.len()].trim()
-    if arg.len() == 0 { return .None }
-    if kind == "AVAILABLE" && release.is_version(arg) { return .Some(.Available { version: arg.clone() }) }
-    if kind == "STAGED" && release.is_version(arg) { return .Some(.Staged { version: arg.clone() }) }
-    if kind == "APPLIED" && release.is_version(arg) { return .Some(.Applied { version: arg.clone() }) }
-    if kind == "SWITCH" && release.is_name(arg) { return .Some(.SwitchChannel { channel: arg.clone() }) }
-    if kind == "ROLLBACK" { return .Some(.Rollback { stage_dir: arg.clone() }) }
-    if kind == "ERROR" { return .Some(.Error { message: arg.clone() }) }
+    if line.len() > 256 || line.contains("\r") || line.contains("\n") { return .None }
+    if line == "ELIGIBLE" { return .Some(.Eligible) }
+    if line == "UP_TO_DATE" { return .Some(.UpToDate) }
+    let fields = line.split("\t")
+    if fields.len() == 3 && fields[0] == "AVAILABLE" && updater_version(fields[1]) && release.is_sha256(fields[2]) {
+        return .Some(.Available { version: fields[1].clone(), token: fields[2].clone() })
+    }
+    if fields.len() != 2 || fields[1].is_empty() { return .None }
+    if fields[0] == "ERROR" { return .Some(.Error { message: fields[1].clone() }) }
+    if !updater_version(fields[1]) { return .None }
+    if fields[0] == "STAGED" { return .Some(.Staged { version: fields[1].clone() }) }
+    if fields[0] == "APPLIED" { return .Some(.Applied { version: fields[1].clone() }) }
     .None
 }
 
@@ -163,7 +155,7 @@ priv fn updater_button_label(snap: UpdaterSnap) -> str {
 priv fn updater_note_text(snap: UpdaterSnap) -> str {
     if snap.pending_restart { return "Waiting for idle…" }
     match snap.phase {
-        UpdaterPhase.Idle => if snap.current_version.len() > 0 { "${snap.current_version} · Beta" } else { "Beta" }
+        UpdaterPhase.Idle => if snap.current_version.len() > 0 { "${snap.current_version} · Blood beta" } else { "Blood beta" }
         UpdaterPhase.Checking => "Checking…"
         UpdaterPhase.UpToDate => if snap.current_version.len() > 0 { "Up to date · ${snap.current_version}" } else { "Up to date" }
         UpdaterPhase.Available => "${snap.available_version} available"

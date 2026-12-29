@@ -2,6 +2,40 @@
 /// (`libs/hex_host/asr_bridge.blood`, `asr_engine.blood`, `asr_shim.c`).
 namespace hex
 
+test "asr bridge: retry preserves the final language and reused poll buffers never leak it" {
+    let p = hex_host.AsrPendingIo.new()
+    provide { std.mem.Arena } {
+        let meta: [u64] = std.slice.new<u64>(6, 0)
+        let tiny: [u8] = std.slice.new<u8>(1, 0u8)
+        let buf: [u8] = std.slice.new<u8>(8, 0u8)
+        // A size probe must neither publish nor lose the pending report.
+        p.stash_result(7, hex_host.ASR_RES_STREAM_FINAL, 10, 1_000, false, "old", 0x657579)
+        meta[5] = 999
+        let probe = p.drain_result(3_000, mut meta, mut tiny)
+        assert probe == -2 && meta[5] == 999
+        assert hex_host.AsrResult.from_poll(meta, tiny, probe) is .None
+        let n1 = p.drain_result(4_000, mut meta, mut buf)
+        let old = host_asr_event(hex_host.AsrResult.from_poll(meta, buf, n1))
+
+        p.stash_result(8, hex_host.ASR_RES_OFFLINE_FINAL, 20, 5_000, true, "new", 0x6E65)
+        let n2 = p.drain_result(9_000, mut meta, mut buf)
+        let fresh = host_asr_event(hex_host.AsrResult.from_poll(meta, buf, n2))
+        assert old is .Some(e) && e.job_id == 7 && e.kind == .StreamFinal && e.text == "old" && e.heard_language == "yue"
+        assert fresh is .Some(e) && e.job_id == 8 && e.kind == .OfflineFinal && e.text == "new" && e.heard_language == "en"
+
+        // A Swift draft and its same-ID replacement have no detection.
+        p.stash_result(9, hex_host.ASR_RES_DRAFT_FINAL, 30, 10_000, false, "draft")
+        let n3 = p.drain_result(11_000, mut meta, mut buf)
+        let draft = host_asr_event(hex_host.AsrResult.from_poll(meta, buf, n3))
+        assert draft is .Some(e) && e.kind == .DraftFinal && e.heard_language == ""
+        assert meta[5] == 0
+        p.stash_result(9, hex_host.ASR_RES_OFFLINE_FINAL, 40, 12_000, false, "final")
+        let n4 = p.drain_result(13_000, mut meta, mut buf)
+        let final = host_asr_event(hex_host.AsrResult.from_poll(meta, buf, n4))
+        assert final is .Some(e) && e.job_id == 9 && e.kind == .OfflineFinal && e.heard_language == ""
+    }
+}
+
 test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
     let p = hex_host.AsrPendingIo.new()
     assert !p.has_pending_result()
@@ -15,7 +49,7 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
         assert p.drain_result(10_000, mut meta, mut exact) == -1
 
         // Stash a timed result ("hello", 5 bytes) published at 1_000 ns.
-        p.stash_result(10, hex_host.ASR_RES_OFFLINE_FINAL, 55, 1_000, true, "hello")
+        p.stash_result(10, hex_host.ASR_RES_OFFLINE_FINAL, 55, 1_000, true, "hello", 0x6E65)
         assert p.has_pending_result()
         assert p.blocks_timings(10)
         assert !p.blocks_timings(11)
@@ -39,15 +73,19 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
         assert p.drain_result(18_000, mut meta, mut exact) == 5
         assert hex_host.slice_to_str(exact, 5) == "hello"
         assert meta[4] == 17
+        let legacy = hex_host.AsrResult.from_poll(meta, exact, 5)
+        assert legacy is .Some(r) && r.heard_language == "" && r.ready_to_poll_us == 17
         assert !p.has_pending_result()
         assert !p.blocks_timings(10)
         assert p.drain_result(20_000, mut meta, mut exact) == -1
 
         // Four-word meta callers keep working without writing a fifth word.
         let meta4: [u64] = std.slice.new<u64>(4, 0)
-        p.stash_result(11, hex_host.ASR_RES_STREAM_FINAL, 12, 1_000, false, "ok")
+        p.stash_result(11, hex_host.ASR_RES_STREAM_FINAL, 12, 1_000, false, "ok", 0x7266)
         assert p.drain_result(9_000, mut meta4, mut exact) == 2
         assert hex_host.slice_to_str(exact, 2) == "ok"
+        let oldest = hex_host.AsrResult.from_poll(meta4, exact, 2)
+        assert oldest is .Some(r) && r.heard_language == "" && r.ready_to_poll_us == 0
 
         // Timings sidecar: wrong-id miss, -need retry, consume-once, and prune.
         let tsv = "K\t4\nW\t80\t240\thi\n"

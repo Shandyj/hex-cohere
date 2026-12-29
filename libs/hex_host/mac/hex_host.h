@@ -2,6 +2,8 @@
 #define HEX_HOST_H
 
 #include <stdint.h>
+#include "metal_pack.h"
+#include "../vad_probe.h"
 
 // Magic kCGEventSourceUserData marker stamped on every synthetic event posted by Blood Hex
 // (Cmd+V paste, Return, Cmd+Z undo, paced typing, and 0x44 chord-breaker) so the CGEventTap
@@ -28,6 +30,8 @@ static inline uint64_t hex_utf8_safe_prefix(const char *s, uint64_t len, uint64_
 #define HEX_ASR_RES_OFFLINE_ERROR  5u
 #define HEX_ASR_RES_MODEL_READY    6u
 #define HEX_ASR_RES_MODEL_ERROR    7u
+#define HEX_ASR_RES_DRAFT_FINAL    8u
+#define HEX_ASR_RES_DRAFT_ERROR    9u
 
 #define HEX_ASR_STATE_LOADING 0u
 #define HEX_ASR_STATE_READY   1u
@@ -42,12 +46,15 @@ uint64_t hex_asr_get_caps(uint64_t handle, uint64_t *out_words, uint64_t cap);
 uint64_t hex_asr_set_language(uint64_t handle, const uint8_t *lang, uint64_t lang_len);
 uint64_t hex_asr_set_vocabulary(uint64_t handle, const uint8_t *tsv, uint64_t tsv_len);
 uint64_t hex_asr_free_model(uint64_t handle);
+uint64_t hex_asr_retire_pending(void);
 int64_t  hex_asr_run_offline(uint64_t handle, const float *pcm, uint64_t n_samples, uint8_t *out, uint64_t out_cap);
 uint64_t hex_asr_stream_begin(uint64_t handle);
 int64_t  hex_asr_stream_feed(uint64_t handle, const float *pcm, uint64_t n_samples, uint8_t *out, uint64_t out_cap);
 int64_t  hex_asr_stream_finalize(uint64_t handle, uint8_t *out, uint64_t out_cap);
 uint64_t hex_asr_stream_reset(uint64_t handle);
 uint64_t hex_asr_submit_offline(uint64_t handle, uint64_t job_id, const float *pcm, uint64_t n_samples);
+uint64_t hex_asr_submit_draft(uint64_t handle, uint64_t job_id, const float *pcm, uint64_t n_samples);
+uint64_t hex_asr_cohere_warm(void);
 uint64_t hex_asr_submit_offline_timed(uint64_t handle, uint64_t job_id, const float *pcm, uint64_t n_samples);
 uint64_t hex_asr_submit_stream_begin(uint64_t handle, uint64_t job_id);
 uint64_t hex_asr_submit_stream_feed(uint64_t handle, uint64_t job_id, const float *pcm, uint64_t n_samples);
@@ -55,7 +62,8 @@ uint64_t hex_asr_submit_stream_finalize(uint64_t handle, uint64_t job_id);
 uint64_t hex_asr_cancel_stream(uint64_t handle, uint64_t job_id);
 uint64_t hex_asr_cancel(uint64_t handle, uint64_t job_id);
 // Returns bytes copied >= 0, -1 if empty, or -2 if out_cap < meta_out[3] (result kept queued).
-// meta: job, kind, decode_us, byte count, optional publication-to-dequeue us.
+// meta: job, kind, decode_us, byte count. On success, optional [4] publication-to-dequeue us
+// and [5] detected ISO code (first byte in low octet, zero-padded, 0 if unreported).
 int64_t  hex_asr_poll_result(uint64_t handle, uint64_t *meta_out, uint64_t meta_cap, uint8_t *out, uint64_t out_cap);
 // Takes the tagged TSV (`K`/`S`/`W`) timing sidecar for a just-polled timed offline job.
 // Returns bytes copied (>0, consumes), 0 when absent, or -(required_bytes) when out_cap is too small.
@@ -333,6 +341,7 @@ uint64_t hex_mac_system_has_backdrop(void);
 uint64_t hex_mac_wayland_focused_output(uint8_t *out_name, uint64_t name_cap, uint64_t *out_idx, uint64_t idx_cap);
 uint64_t hex_mac_pick_open_file(const uint8_t *title, uint64_t title_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_pick_save_file(const uint8_t *title, uint64_t title_len, const uint8_t *default_name, uint64_t name_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
+uint64_t hex_mac_show_release_notes(const uint8_t *version, uint64_t version_len, const uint8_t *body, uint64_t body_len);
 uint64_t hex_mac_show_error_dialog(const uint8_t *title, uint64_t title_len, const uint8_t *body, uint64_t body_len);
 uint64_t hex_mac_file_drop_attach(const uint8_t *title, uint64_t title_len);
 void     hex_mac_file_drop_detach(void);

@@ -1,5 +1,5 @@
 /// Pinned GGUF and legacy GGML speech model catalog matching Hex 3 (22 downloadable models)
-/// plus the macOS Smart Cleanup archive. All repositories, revisions, byte sizes, and SHA-256
+/// plus the macOS Smart Cleanup archive and two Metal packs. Repositories, revisions, byte sizes and SHA-256
 /// digests are pinned verbatim; zero `hex_host` imports.
 namespace hex
 
@@ -47,7 +47,7 @@ priv struct DownloadableModel {
 }
 
 /// Returns the pinned downloadable model metadata for catalog `slot`
-/// (`0..MODEL_SPEECH_CATALOG_COUNT` for speech models, `MODEL_SLOT_CLEANUP` for Smart Cleanup).
+/// (0–21 stock, 22 Smart Cleanup, 23–24 Metal packs). Keep existing slots stable.
 priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
     match slot {
         0 => .Some(DownloadableModel {
@@ -419,7 +419,7 @@ priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
             hf_rev: "",
             direct_url: "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-macos.zip",
         })
-        _ => .None
+        _ => metal_model(slot)
     }
 }
 
@@ -427,6 +427,7 @@ priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
 priv fn catalog_model_by_filename(name_or_path: str) -> Option<DownloadableModel> {
     let leaf = path_basename(name_or_path)
     if leaf.len() == 0 { return .None }
+    if metal_model_by_leaf(leaf) is .Some(metal) { return .Some(metal) }
     for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
         if core_download_model(slot) is .Some(m) {
             if std.text.eq_ignore_ascii_case(m.filename, leaf) {

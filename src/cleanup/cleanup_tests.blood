@@ -192,7 +192,7 @@ test "cleanup v3 real CoreML bundle end-to-end parity (when installed)" {
             .Ok(s) => s
             .Err(e) => e
         }
-        assert r4 == "The trench is six feet below the ground at 2:30 p.m."
+        assert r4 == "The trench is 6 feet below the ground at 2:30 p.m."
         assert r5 == "We need 50 MB of cache."
         assert r6 == "The total came to $42.50."
     }

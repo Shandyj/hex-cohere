@@ -1,65 +1,49 @@
-/// Runtime auto-updater coordinator and `--internal-update-{check,stage}` subprocess entrypoint.
-/// Keeps `release` network, archive, `codesign`, and `renamex_np` work off the UI loop
-/// while holding `release.StagedBundle` in a short-lived helper until the user restarts or quits.
+/// Network, trust checks and installation run only in the signed sibling.
+/// The live loop owns user consent, idle gates and the restart decision.
 namespace hex
 
 priv const UPD_CHILD_NONE: u8 = 0
 priv const UPD_CHILD_CHECK: u8 = 1
 priv const UPD_CHILD_STAGE: u8 = 2
+priv const UPD_CHILD_PROBE: u8 = 3
 
 priv struct UpdaterRuntime {
     enabled: bool = false
     bundle_path: str = ""
     exe_path: str = ""
-    version: str = ""
-    scratch_dir: str = ""
-    rollout_bucket: u8 = 0
+    offer_token: str = ""
     next_check_ns: u64 = 0
     child_mode: u8 = UPD_CHILD_NONE
     manual_check: bool = false
     pending_cmd: UpdaterCmd = UpdaterCmd.None
     staged: bool = false
     applying: bool = false
-    apply_start_ns: u64 = 0
+    applied: bool = false
+    deadline_ns: u64 = 0
     relaunch_on_exit: bool = false
     out_buf: str = ""
 }
 
-priv fn updater_load_bucket(mut db: bsqlite.Database) -> u8 needs { std.sys.Fs, std.sys.Random } {
-    if load_text_setting(mut db, "updater_rollout_bucket") is .Some(raw) {
-        if parse_u64_opt(raw.trim()) is .Some(v) && v < 100 {
-            return v.to_u8()
-        }
-    }
-    let raw_b = std.sys.Random.bytes(1) ?? []
-    let bucket: u8 = if raw_b.len() > 0 { (raw_b[0].to_u64() % 100).to_u8() } else { 0u8 }
-    save_setting_quiet(mut db, "updater_rollout_bucket", "${bucket}")
-    bucket
-}
-
-priv fn init_updater(mut app: LiveRuntime, mut db: bsqlite.Database, db_path: str, now_ns: u64)
-    needs { hex_host.PasteHost, std.sys.Fs, std.sys.Random }
+priv fn init_updater(mut app: LiveRuntime, mut _db: bsqlite.Database, db_path: str, now_ns: u64)
+    needs { hex_host.PasteHost, std.sys.Fs }
 {
-    let bid = host_bundle_id()
-    let bpath = host_bundle_path()
-    let exe = host_bundle_executable_path()
-    let ver = host_app_version()
-    let rep = bpath.len() > 0 && host_bundle_replaceable(bpath)
-    let ok = exe.len() > 0 && updater_is_eligible(bid, bpath, ver, rep)
-    if !ok { return }
-    let bucket = updater_load_bucket(mut db)
+    if !std.os.macos() || !metal_profile_dir(path_dirname(db_path)) { return }
+    let bundle = host_bundle_path()
+    let version = host_app_version()
+    let bundle_id = host_bundle_id()
+    if host_bundle_executable_path() != path_join(bundle, "Contents/MacOS/blood-hex") { return }
+    let replaceable = host_bundle_replaceable(bundle)
+    app.settings.release_notes_available = release_notes_eligible(bundle_id, bundle, version, replaceable, db_path)
+    if !updater_is_eligible(bundle_id, bundle, version, replaceable) { return }
+    let helper = path_join(bundle, "Contents/MacOS/hex-update")
+    // No helper startup or updater state for unstapled personal builds.
+    if !hex_import_file_exists(path_join(bundle, "Contents/CodeResources")) || !hex_import_file_exists(helper) { return }
     app.updater.enabled = true
-    app.updater.bundle_path = bpath
-    app.updater.exe_path = exe
-    app.updater.version = ver.clone()
-    app.updater.scratch_dir = "${path_dirname(db_path)}/updates"
-    app.updater.rollout_bucket = bucket
+    app.updater.bundle_path = bundle
+    app.updater.exe_path = helper
     app.updater.next_check_ns = now_ns + UPDATER_STARTUP_DELAY_NS
-    app.settings.updater = UpdaterSnap {
-        enabled: true,
-        phase: UpdaterPhase.Idle,
-        current_version: ver,
-    }
+    app.updater.pending_cmd = .Probe
+    app.settings.updater = UpdaterSnap { current_version: version }
 }
 
 priv fn request_updater_action(mut app: LiveRuntime) {
@@ -79,6 +63,9 @@ priv struct UpdaterIdleGates {
     auto_submit: bool = false
     paste_restore: bool = false
     drop_busy: bool = false
+    model_busy: bool = false
+    router_busy: bool = false
+    user_busy: bool = false
     annot_phase: AnnotPhase = AnnotPhase.Idle
     capture_phase: CapturePhase = CapturePhase.Idle
 }
@@ -94,6 +81,9 @@ priv fn updater_idle_for_apply(gates: UpdaterIdleGates, meeting_state: MeetingMe
         && !gates.paste_restore
         && meeting_state is .Idle
         && !gates.drop_busy
+        && !gates.model_busy
+        && !gates.router_busy
+        && !gates.user_busy
         && gates.annot_phase is .Idle
         && gates.capture_phase is .Idle
 }
@@ -108,6 +98,9 @@ priv fn updater_is_idle_for_apply(app: LiveRuntime) -> bool {
             auto_submit: app.auto_submit.is_pending(),
             paste_restore: app.paste_gate.has_pending_restore(),
             drop_busy: drop_has_work(app.drop),
+            model_busy: app.downloads.active_job_id != 0 || app.models.is_warming() || app.cleanup_loader.is_active(),
+            router_busy: app.router.pending is .Some || app.paste_picker.pending_item is .Some,
+            user_busy: app.history.playing_id >= 0 || app.history.editing() || hk_any_chord_held(app.settings),
             annot_phase: app.annot.phase,
             capture_phase: app.capture.phase,
         },
@@ -115,19 +108,14 @@ priv fn updater_is_idle_for_apply(app: LiveRuntime) -> bool {
     )
 }
 
-priv fn updater_ensure_scratch(dir: str) -> bool needs { std.sys.Fs } {
-    if dir.len() == 0 { return false }
-    let exists = try {
-        let st = std.sys.Fs.stat(dir)?
-        st.kind is .Dir
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-    if exists { return true }
-    try {
-        std.sys.Fs.create_dir(dir)?
-        true
-    } catch { std.sys.IoError { .. } => false }
+/// A staged helper requires either a restart click or a completed graceful quit.
+/// A relaunch additionally requires a fresh idle check after confirmed success.
+priv fn updater_can_apply(rt: UpdaterRuntime, consent: bool, idle: bool) -> bool {
+    consent && idle && rt.child_mode == UPD_CHILD_STAGE && rt.staged && !rt.applying && !rt.applied
+}
+
+priv fn updater_can_restart(rt: UpdaterRuntime, requested: bool, idle: bool) -> bool {
+    requested && idle && rt.child_mode == UPD_CHILD_NONE && rt.applied && !rt.staged && !rt.applying
 }
 
 priv fn updater_abort_child(move child: Option<std.sys.IoChild>) needs { std.sys.Process } {
@@ -137,7 +125,12 @@ priv fn updater_abort_child(move child: Option<std.sys.IoChild>) needs { std.sys
 }
 
 priv fn updater_set_error(mut app: LiveRuntime, msg: str) needs { std.sys.Stdio } {
+    if app.updater.child_mode == UPD_CHILD_PROBE {
+        app.updater.enabled = false
+        return
+    }
     std.sys.Stdio.eprintln("[blood-hex] updater error: ${msg}")
+    app.updater.offer_token = ""
     app.updater.staged = false
     app.updater.applying = false
     app.settings.updater.pending_restart = false
@@ -153,49 +146,51 @@ priv fn updater_set_error(mut app: LiveRuntime, msg: str) needs { std.sys.Stdio 
     app.history.dirty = true
 }
 
-priv fn updater_handle_event(mut app: LiveRuntime, ev: UpdaterEvent) needs { std.sys.Stdio } {
+/// The only intermediate event is STAGED. Every terminal success must also
+/// have a zero exit code. APPLIED must match the staged version and consent.
+priv fn updater_event_allowed(rt: UpdaterRuntime, version: str, ev: UpdaterEvent, exited_ok: bool) -> bool {
     match ev {
+        .Eligible => exited_ok && rt.child_mode == UPD_CHILD_PROBE
+        .UpToDate => exited_ok && rt.child_mode == UPD_CHILD_CHECK
+        .Available { .. } => exited_ok && rt.child_mode == UPD_CHILD_CHECK
+        .Staged { version: v } => !exited_ok && rt.child_mode == UPD_CHILD_STAGE && !rt.staged && !rt.applying && v == version
+        .Applied { version: v } => exited_ok && rt.child_mode == UPD_CHILD_STAGE && rt.staged && rt.applying && v == version
+        .Error { .. } => true
+    }
+}
+
+priv fn updater_handle_event(mut app: LiveRuntime, ev: UpdaterEvent, exited_ok: bool) needs { std.sys.Stdio } {
+    if !updater_event_allowed(app.updater, app.settings.updater.available_version, ev, exited_ok) {
+        updater_set_error(mut app, "Unexpected update reply")
+        return
+    }
+    match ev {
+        UpdaterEvent.Eligible => {
+            app.settings.updater.enabled = true
+            app.settings.updater.phase = .Idle
+        }
         UpdaterEvent.UpToDate => {
             app.settings.updater.phase = .UpToDate
             app.settings.updater.available_version = ""
-            app.settings.updater.error_msg = ""
-            if app.updater.manual_check { app.history.status_note = "Hex is up to date" }
+            app.updater.offer_token = ""
+            if app.updater.manual_check { app.history.status_note = "Hex Metal is up to date" }
         }
-        UpdaterEvent.Available { version } => {
-            std.sys.Stdio.eprintln("[blood-hex] updater available version=${version}")
+        UpdaterEvent.Available { version, token } => {
             app.settings.updater.phase = .Available
             app.settings.updater.available_version = version.clone()
-            app.settings.updater.error_msg = ""
-            if app.updater.manual_check { app.history.status_note = "Update ${version} available" }
+            app.updater.offer_token = token.clone()
+            if app.updater.manual_check { app.history.status_note = "Update $version available" }
         }
         UpdaterEvent.Staged { version } => {
-            std.sys.Stdio.eprintln("[blood-hex] updater staged version=${version}")
             app.updater.staged = true
+            app.updater.deadline_ns = 0
             app.settings.updater.phase = .ReadyToRestart
-            app.settings.updater.available_version = version.clone()
-            app.settings.updater.error_msg = ""
-            app.history.status_note = "Update ${version} ready to install"
+            app.history.status_note = "Update $version ready to install"
         }
-        UpdaterEvent.Applied { version } => {
-            std.sys.Stdio.eprintln("[blood-hex] updater applied version=${version}")
+        UpdaterEvent.Applied { .. } => {
             app.updater.staged = false
             app.updater.applying = false
-            if app.settings.updater.pending_restart {
-                app.settings.updater.pending_restart = false
-                app.updater.relaunch_on_exit = true
-                app.quit_requested = true
-            }
-        }
-        UpdaterEvent.SwitchChannel { channel } => {
-            std.sys.Stdio.eprintln("[blood-hex] updater switch_channel=${channel}")
-            app.settings.updater.phase = .UpToDate
-            app.settings.updater.error_msg = ""
-            if app.updater.manual_check { app.history.status_note = "Channel moved to ${channel}" }
-        }
-        UpdaterEvent.Rollback { stage_dir } => {
-            std.sys.Stdio.eprintln("error: updater rollback failed; staged dir kept at ${stage_dir}")
-            updater_set_error(mut app, "Update failed; backup kept")
-            return
+            app.updater.applied = true
         }
         UpdaterEvent.Error { message } => {
             updater_set_error(mut app, message)
@@ -206,18 +201,15 @@ priv fn updater_handle_event(mut app: LiveRuntime, ev: UpdaterEvent) needs { std
     app.history.dirty = true
 }
 
-priv fn updater_drain_lines(mut app: LiveRuntime) -> bool needs { std.sys.Stdio } {
-    let saw_event = false
-    loop {
-        let nl = app.updater.out_buf.find("\n") ?? break
-        let line = app.updater.out_buf[0..nl].clone()
-        app.updater.out_buf = app.updater.out_buf[nl + 1..app.updater.out_buf.len()].clone()
-        if updater_parse_event(line) is .Some(ev) {
-            saw_event = true
-            updater_handle_event(mut app, ev)
+priv fn updater_finish_reply(mut app: LiveRuntime, ok: bool) needs { std.sys.Stdio } {
+    let out = app.updater.out_buf.clone()
+    if out.ends_with("\n") && out.len() <= 257 {
+        if updater_parse_event(out[0..out.len() - 1].clone()) is .Some(ev) && !(ev is .Staged) {
+            updater_handle_event(mut app, ev, ok)
+            return
         }
     }
-    saw_event
+    updater_set_error(mut app, "Update helper failed")
 }
 
 priv fn updater_spawn(
@@ -226,20 +218,17 @@ priv fn updater_spawn(
     mode: u8,
     move args: Vec<str>,
     now_ns: u64,
-) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Stdio } {
     updater_abort_child(move child)
-    app.updater.child_mode = UPD_CHILD_NONE
+    app.updater.child_mode = mode
     app.updater.staged = false
     app.updater.applying = false
     app.updater.out_buf = ""
-    app.updater.next_check_ns = now_ns + UPDATER_CHECK_INTERVAL_NS
-    if !updater_ensure_scratch(app.updater.scratch_dir) {
-        updater_set_error(mut app, "Could not prepare updates folder")
-        return .None
-    }
+    let timeout = if mode == UPD_CHILD_STAGE { 420_000_000_000u64 } else { 90_000_000_000u64 }
+    app.updater.deadline_ns = now_ns + timeout
+    if mode != UPD_CHILD_PROBE { app.updater.next_check_ns = now_ns + UPDATER_CHECK_INTERVAL_NS }
     let spawned = host_spawn_updater_helper(app.updater.exe_path, move args)
     if move spawned is .Some(ch) {
-        app.updater.child_mode = mode
         app.settings.updater.phase = if mode == UPD_CHILD_STAGE { .Downloading } else { .Checking }
         app.settings.updater.error_msg = ""
         app.menu.recents_dirty = true
@@ -247,6 +236,7 @@ priv fn updater_spawn(
         return .Some(ch)
     }
     updater_set_error(mut app, "Could not start update helper")
+    app.updater.child_mode = UPD_CHILD_NONE
     .None
 }
 
@@ -266,7 +256,7 @@ priv fn updater_send_apply(mut app: LiveRuntime, move child: Option<std.sys.IoCh
     ch.close_stdin()
     if ok {
         app.updater.applying = true
-        app.updater.apply_start_ns = now_ns
+        app.updater.deadline_ns = now_ns + UPDATER_APPLY_TIMEOUT_NS
         app.settings.updater.phase = .Applying
         app.history.status_note = "Installing update…"
         app.menu.recents_dirty = true
@@ -279,167 +269,136 @@ priv fn updater_send_apply(mut app: LiveRuntime, move child: Option<std.sys.IoCh
     .None
 }
 
+priv fn updater_poll(mut app: LiveRuntime, move child: Option<std.sys.IoChild>, now_ns: u64)
+    -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Stdio }
+{
+    let .Some(ch) = move child else { return .None }
+    let out_chunk = std.bytes.Bytes.new()
+    let _ = try {
+        ch.read_stdout_within(mut out_chunk, 0u64)?
+        0u64
+    } catch { std.sys.IoError { .. } => 0u64 }
+    if out_chunk.len() > 0 {
+        if (try out_chunk.to_str()).ok() is .Some(s) { app.updater.out_buf.push(s) }
+        else { app.updater.out_buf = "invalid" }
+    }
+    let err_chunk = std.bytes.Bytes.new()
+    let _ = try {
+        ch.read_stderr_within(mut err_chunk, 0u64)?
+        0u64
+    } catch { std.sys.IoError { .. } => 0u64 }
+    let exited = try { ch.try_wait()? } catch { std.sys.IoError { .. } => .None }
+    if exited is .Some {
+        let tail: Option<std.sys.Output> = try { .Some(ch.close()?) } catch { std.sys.IoError { .. } => .None }
+        let ok = false
+        if tail is .Some(o) {
+            if o.stdout.len() > 0 { app.updater.out_buf.push(o.stdout) }
+            if o.status is .Code { code } && code == 0u8 { ok = true }
+        }
+        updater_finish_reply(mut app, ok)
+        app.updater.child_mode = UPD_CHILD_NONE
+        app.updater.manual_check = false
+        return .None
+    }
+    if app.updater.out_buf.len() > 257 || (app.updater.deadline_ns != 0 && now_ns >= app.updater.deadline_ns) {
+        ch.abort()
+        updater_set_error(mut app, "Update helper timed out")
+        app.updater.child_mode = UPD_CHILD_NONE
+        return .None
+    }
+    if app.updater.out_buf.starts_with("STAGED\t") && app.updater.out_buf.ends_with("\n") {
+        let line = app.updater.out_buf[0..app.updater.out_buf.len() - 1].clone()
+        app.updater.out_buf = ""
+        if updater_parse_event(line) is .Some(ev) && updater_event_allowed(app.updater, app.settings.updater.available_version, ev, false) {
+            updater_handle_event(mut app, ev, false)
+        } else {
+            ch.abort()
+            updater_set_error(mut app, "Unexpected staged update")
+            app.updater.child_mode = UPD_CHILD_NONE
+            return .None
+        }
+    }
+    .Some(ch)
+}
+
 priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild>, now_ns: u64)
-    -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Stdio }
 {
     if !app.updater.enabled { return child_in }
-
-    // 1. Poll running helper stdout/stderr and exit state without blocking.
-    let child: Option<std.sys.IoChild> = if move child_in is .Some(ch) {
-        let out_chunk = std.bytes.Bytes.new()
-        let _ = try {
-            ch.read_stdout_within(mut out_chunk, 0u64)?
-            0u64
-        } catch { std.sys.IoError { .. } => 0u64 }
-        if out_chunk.len() > 0 {
-            if (try out_chunk.to_str()).ok() is .Some(s) { app.updater.out_buf.push(s) }
-        }
-        let err_chunk = std.bytes.Bytes.new()
-        let _ = try {
-            ch.read_stderr_within(mut err_chunk, 0u64)?
-            0u64
-        } catch { std.sys.IoError { .. } => 0u64 }
-        let _ = updater_drain_lines(mut app)
-
-        let timed_out = app.updater.applying
-            && now_ns >= app.updater.apply_start_ns + UPDATER_APPLY_TIMEOUT_NS
-        if timed_out {
-            ch.abort()
-            app.updater.child_mode = UPD_CHILD_NONE
-            updater_set_error(mut app, "Update install timed out")
-            .None
-        } else {
-            let exited = try { ch.try_wait()? } catch { std.sys.IoError { .. } => .None }
-            if exited is .Some {
-                let tail: Option<std.sys.Output> = try { .Some(ch.close()?) } catch { std.sys.IoError { .. } => .None }
-                if tail is .Some(o) && o.stdout.len() > 0 {
-                    app.updater.out_buf.push(o.stdout)
-                }
-                let saw = updater_drain_lines(mut app)
-                app.updater.child_mode = UPD_CHILD_NONE
-                if !saw && (app.settings.updater.phase is .Checking || app.settings.updater.phase is .Downloading || app.settings.updater.phase is .Applying || app.updater.staged) {
-                    updater_set_error(mut app, "Update check failed")
-                } else if app.updater.staged {
-                    app.updater.staged = false
-                }
-                app.updater.manual_check = false
-                .None
-            } else {
-                .Some(ch)
-            }
-        }
-    } else {
-        .None
-    }
-
-    // 2. Dispatch user command.
+    let child = updater_poll(mut app, move child_in, now_ns)
+    if !app.updater.enabled || app.quit_requested || !app.running { return child }
     let cmd = app.updater.pending_cmd
     app.updater.pending_cmd = .None
     child = match cmd {
         UpdaterCmd.None => move child
-        UpdaterCmd.Check => {
-            let args: Vec<str> = [
-                "--internal-update-check",
-                app.updater.version.clone(),
-                "${app.updater.rollout_bucket}",
-                app.updater.scratch_dir.clone(),
-            ]
-            updater_spawn(mut app, move child, UPD_CHILD_CHECK, move args, now_ns)
-        }
+        UpdaterCmd.Probe => updater_spawn(mut app, move child, UPD_CHILD_PROBE, ["--probe"], now_ns)
+        UpdaterCmd.Check => updater_spawn(mut app, move child, UPD_CHILD_CHECK, ["--check"], now_ns)
         UpdaterCmd.Install => {
-            let args: Vec<str> = [
-                "--internal-update-stage",
-                app.updater.version.clone(),
-                "${app.updater.rollout_bucket}",
-                app.updater.bundle_path.clone(),
-                app.updater.scratch_dir.clone(),
-            ]
+            let args: Vec<str> = ["--stage", app.updater.offer_token.clone()]
             updater_spawn(mut app, move child, UPD_CHILD_STAGE, move args, now_ns)
         }
         UpdaterCmd.Restart => {
             if app.updater.staged && !app.updater.applying {
                 app.settings.updater.pending_restart = true
-                if !updater_is_idle_for_apply(app) {
-                    app.history.status_note = "Will install and restart when idle"
-                    app.menu.recents_dirty = true
-                    app.history.dirty = true
-                }
+                app.history.status_note = "Will install and restart when idle"
+                app.menu.recents_dirty = true
+                app.history.dirty = true
             }
             move child
         }
     }
-
-    // 3. Apply a staged restart as soon as the idle guard clears.
-    if app.settings.updater.pending_restart && app.updater.staged && !app.updater.applying && updater_is_idle_for_apply(app) {
-        child = updater_send_apply(mut app, move child, now_ns)
+    if app.settings.updater.pending_restart {
+        let idle = updater_is_idle_for_apply(app)
+        if updater_can_restart(app.updater, app.settings.updater.pending_restart, idle) {
+            // Recording or capture may have started during the swap. Recheck
+            // idle here, independently of the gate that authorised APPLY.
+            app.updater.relaunch_on_exit = true
+            app.quit_requested = true
+        } else if updater_can_apply(app.updater, app.settings.updater.pending_restart, idle) {
+            child = updater_send_apply(mut app, move child, now_ns)
+        }
     }
-
-    // 4. Periodic silent check when idle and no helper is active.
-    let can_auto = app.updater.child_mode == UPD_CHILD_NONE
+    let can_auto = app.settings.updater.enabled && app.updater.child_mode == UPD_CHILD_NONE
         && now_ns >= app.updater.next_check_ns
         && updater_is_idle_for_apply(app)
         && (app.settings.updater.phase is .Idle || app.settings.updater.phase is .UpToDate || app.settings.updater.phase is .Error)
     if can_auto {
         app.updater.manual_check = false
-        let args: Vec<str> = [
-            "--internal-update-check",
-            app.updater.version.clone(),
-            "${app.updater.rollout_bucket}",
-            app.updater.scratch_dir.clone(),
-        ]
-        child = updater_spawn(mut app, move child, UPD_CHILD_CHECK, move args, now_ns)
+        child = updater_spawn(mut app, move child, UPD_CHILD_CHECK, ["--check"], now_ns)
     }
     child
 }
-/// Applies a staged update on graceful quit (when idle) and consumes the linear child handle.
+
+/// An ordinary user quit can finish a staged update when idle. EOF alone
+/// always discards it. Never relaunch after an unconfirmed exchange.
 priv fn finish_updater_on_exit(mut app: LiveRuntime, move child: Option<std.sys.IoChild>)
     needs { hex_host.PasteHost, std.sys.Process }
 {
     if move child is .Some(ch) {
-        if app.updater.staged && !app.updater.applying && app.quit_requested && updater_is_idle_for_apply(app) {
-            let sent = try {
-                ch.write_all(b"APPLY\n")?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            ch.close_stdin()
-            if sent {
-                let done = try { ch.wait_within(15_000_000_000u64)? } catch { std.sys.IoError { .. } => .None }
-                if done is .Some {
-                    let _reaped = try {
-                        let _ = ch.close_exit()?
+        if app.updater.staged || app.updater.applying {
+            if !app.updater.applying {
+                if updater_can_apply(app.updater, !app.running, updater_is_idle_for_apply(app)) {
+                    let _ = try {
+                        ch.write_all(b"APPLY\n")?
                         true
                     } catch { std.sys.IoError { .. } => false }
-                } else {
-                    ch.abort()
                 }
+                ch.close_stdin()
+            }
+            let done = try { ch.wait_within(UPDATER_APPLY_TIMEOUT_NS)? } catch { std.sys.IoError { .. } => .None }
+            if done is .Some {
+                let _ = try {
+                    let _ = ch.close_exit()?
+                    true
+                } catch { std.sys.IoError { .. } => false }
             } else {
                 ch.abort()
             }
         } else {
-            ch.close_stdin()
             ch.abort()
         }
     }
-    if app.updater.relaunch_on_exit && app.updater.bundle_path.len() > 0 {
+    if app.updater.relaunch_on_exit && app.updater.applied && app.updater.bundle_path.len() > 0 {
         let _ = host_relaunch_bundle(app.updater.bundle_path)
     }
 }
-
-priv fn write_upd_line(s: str) needs { std.sys.Stdio } {
-    let line = "${s}\n"
-    let _ok = try {
-        std.sys.Stdio.write_out(line)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-}
-
-priv fn sanitize_upd_msg(s: str) -> str {
-    let out = Vec.with_capacity<u8>(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        out.push(if b == '\t' || b == '\n' || b == '\r' { ' ' } else { b })
-    }
-    std.text.from_utf8(out) ?? "Update failed"
-}
-
-// `cmd_updater_internal` (using `std.os.Libc` and `release.Darwin`) lives in `src/host/parity_mac.blood`.

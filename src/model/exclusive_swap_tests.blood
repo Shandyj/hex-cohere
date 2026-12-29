@@ -1,0 +1,40 @@
+namespace hex
+
+test "Metal switches retain the committed path, wait for idle and restore once" {
+    let a = "/fixture/cohere-metal-full-q8q4-head-q8"
+    let b = "/fixture/cohere-metal-nano-q8q4"
+    let m = WarmModelPool.new(1, a, .Metal, "auto")
+    assert m.begin_stage(0, b, .Metal) == 0
+    m.exclusive = true
+    assert m.is_warming() && m.active_path == a
+    assert m.poll_stage(.Loading, "", false) is .Idle
+    assert m.active_handle == 1
+    m.active_handle = 0
+    m.staging_handle = 2
+    assert m.poll_stage(.Failed, "test", true) is .Failed
+    assert queue_model_restore(mut m)
+    assert m.is_warming() && m.staging_path == a && m.restoring
+    m.staging_handle = 3
+    assert m.poll_stage(.Ready, "", false) is .Idle
+    assert m.poll_stage(.Ready, "", true) is .Promoted
+    assert m.active_path == a && m.active_handle == 3 && !m.is_warming() && !m.restoring
+    assert m.begin_stage(0, b, .Metal) == 0
+    assert queue_model_restore(mut m)
+    assert !queue_model_restore(mut m)
+    assert !m.is_warming()
+    assert model_device("example.gguf", .Cpu) == .Cpu
+    if std.os.macos() { assert model_device(b, .Cpu) == .Metal }
+}
+
+test "Hex Metal keeps a private profile across moves and bounds the socket path" {
+    let home = "/example"
+    let dir = "/example/Library/Application Support/Hex Metal"
+    let app = "Hex Metal.app/Contents/MacOS/blood-hex"
+    assert default_home_dir_for_exe(home, "/Applications/${app}") == dir
+    assert default_home_dir_for_exe(home, "/moved/${app}") == dir
+    assert hex_bundle_display_name(METAL_BUNDLE_ID) == "Hex Metal"
+    assert HotkeyBinding.from_preset("custom:hold:ctrl+shift+H") is .Some
+    assert live_socket_path(dir, home) == "${dir}/ctl.sock"
+    let long_home = "/Volumes/External/Managed/Accounts/0123456789012345678901234567890123456789"
+    assert live_socket_path("${long_home}/${METAL_PROFILE}", long_home).len() <= 103
+}

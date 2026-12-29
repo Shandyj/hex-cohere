@@ -146,6 +146,7 @@ Package {
         macos: Link {
             c_sources: [
                 "asr_shim.c",
+                "vad_probe.c",
                 "mac/runtime_mac.m",
                 "mac/transcribe_parakeet_hooks.m",
                 "mac/blood_parakeet_dec.c",
@@ -176,6 +177,7 @@ Package {
                 "mac/cam_pip_mac.m",
                 "mac/file_drop_mac.m",
                 "mac/download_mac.m",
+                "mac/metal_pack.m",
                 "mac/jsc_mac.m"
             ]
             include_dirs: ["mac", "vendor/transcribe/include"]
@@ -210,6 +212,8 @@ Package {
         }
         linux: Link {
             c_sources: [
+                "mac/metal_pack_stub.c",
+                "vad_probe.c",
                 "linux/util_linux.c",
                 "linux/runtime_linux.c",
                 "linux/audio_linux.c",
@@ -227,7 +231,9 @@ Package {
         }
         windows: Link {
             c_sources: [
+                "mac/metal_pack_stub.c",
                 "asr_shim.c",
+                "vad_probe.c",
                 "windows/runtime_win.c",
                 "windows/runtime_shell_win.c",
                 "windows/paste_win.c",

@@ -1,0 +1,118 @@
+/// Synthetic speech only. No external assets or personal transformation files.
+namespace hex
+
+test "UK speech formats pounds and pence without changing weights or partial prices" {
+    assert uk_style("It costs 7 pounds, 1 pound or 35 pence.") == "It costs £7, £1 or 35p."
+    assert uk_style("12.50 Pounds plus 20 PENCE.") == "£12.50 plus 20p."
+    assert uk_style("£8 pounds and 9.5 pounds") == "£8 pounds and 9.5 pounds"
+    assert uk_style("5 pounds of rice or 1 Pound Of flour.") == "5 pounds of rice or 1 Pound Of flour."
+    assert uk_style("8.125 pounds, 1,000 pounds, 4 pounders") == "8.125 pounds, 1,000 pounds, 4 pounders"
+    assert uk_style("x4 pounds and 3.你好") == "x4 pounds and 3.你好"
+    assert uk_style("£3.50 + 15p") == "£3.50 + 15p"
+    assert itn_format_span(.Number, ["5", "pounds"], "of") is .None
+    assert itn_format_span(.Unit, ["five", "pounds"], "of") is .None
+    assert itn_format_span(.Number, ["five", "pounds"], "today") == .Some("£5")
+}
+
+test "UK dates require month context or a clause ending after on the" {
+    assert uk_style("The twenty-first of June.") == "The 21st of June."
+    assert uk_style("Third of july, THIRTEENTH OF APRIL.") == "3rd of july, 13th of APRIL."
+    assert uk_style("May the eleventh, August twelfth.") == "May 11th, August 12th."
+    assert uk_style("March twenty third or September thirtieth") == "March 23rd or September 30th"
+    assert uk_style("On the twenty second? On the thirty-first!") == "On the 22nd? On the 31st!"
+    assert uk_style("Due on the first") == "Due on the 1st"
+    assert uk_style("On the second floor, the first time.") == "On the second floor, the first time."
+    assert uk_style("We may first go on the third day.") == "We may first go on the third day."
+    assert uk_style("thirty second of May") == "thirty second of May"
+    assert itn_format_span(.Number, ["second"], "floor") is .None
+}
+
+test "UK spelling and short names preserve unrelated words, code identifiers and sentences" {
+    assert uk_style("Canceled traveling, traveled, canceling.") == "Cancelled travelling, travelled, cancelling."
+    assert uk_style("Traveling or Canceling") == "Travelling or Cancelling"
+    let phrase = "uncanceled traveling2 _traveling cafétraveling TRAVELED"
+    assert uk_style(phrase) == phrase
+    assert uk_style("\"Test\" and “Blue O’Test-2”") == "Test and Blue O’Test-2"
+    assert uk_style("“Red Green Blue” / \"Unit_Two\".") == "Red Green Blue / Unit_Two."
+    let quotes = "“This is a sentence.” “One Two Three Four” \"lowercase\""
+    assert uk_style(quotes) == quotes
+    let once = uk_style("“Test” canceled traveling on the fifth of June for 12 pounds.")
+    assert once == "Test cancelled travelling on the 5th of June for £12."
+    assert uk_style(once) == once
+}
+
+test "UK speech honours original language, detected English, stale jobs and mixed results" {
+    let model = "cohere-transcribe-2.0-nano-Q8_0.gguf"
+    let d = dictation_language(42, "auto", model)
+    assert d.detect && !d.english
+    dictation_language_observe(mut d, 41, "en")
+    assert !d.english
+    dictation_language_observe(mut d, 42, "en-GB")
+    assert d.english
+    dictation_language_observe(mut d, 42, "en_US")
+    assert d.english
+    dictation_language_observe(mut d, 42, "de")
+    assert !d.english
+    dictation_language_observe(mut d, 42, "en")
+    assert !d.english
+    let incomplete = dictation_language(2, "AUTO", model)
+    dictation_language_observe(mut incomplete, 2, "")
+    dictation_language_observe(mut incomplete, 2, "en")
+    assert !incomplete.english
+    let foreign = dictation_language(4, "fr", model)
+    dictation_language_observe(mut foreign, 4, "en")
+    assert !foreign.english
+    let explicit = dictation_language(3, " EN_us ", model)
+    dictation_language_observe(mut explicit, 3, "fr")
+    assert explicit.english
+    assert !cleanup_is_english("auto", "custom-en-multilingual.gguf")
+    assert !cleanup_is_english("auto", "ivrit-whisper-large-v3-turbo-Q8_0.gguf")
+    assert !cleanup_is_english("en", "ivrit-whisper-large-v3-turbo-Q8_0.gguf")
+    assert !cleanup_is_english("en", "parakeet-tdt-0.6b-v3-Q8_0.gguf")
+    assert !cleanup_is_english("fr", METAL_NANO_DIR)
+    assert cleanup_is_english("auto", METAL_FULL_DIR) == std.os.macos()
+    assert cleanup_is_english("auto", METAL_NANO_DIR) == std.os.macos()
+}
+
+test "schema 3 selects Swift and stock recognizers independently" {
+    if std.os.macos() {
+        for path in [METAL_FULL_DIR, METAL_NANO_DIR] {
+            assert model_cleanup_asr(model_family_from_name(path), is_cohere_metal_model(path)) == .Parakeet
+        }
+    }
+    for path in ["cohere-transcribe-2.0-Q8_0.gguf", "cohere-transcribe-2.0-nano-Q8_0.gguf", "ggml-base.en.bin", "unknown.gguf"] {
+        assert model_cleanup_asr(model_family_from_name(path), is_cohere_metal_model(path)) == .Qwen3
+    }
+    assert model_cleanup_asr(.Parakeet, false) == .Parakeet
+    assert model_cleanup_asr(.Qwen3, false) == .Qwen3
+    assert model_cleanup_asr(.SenseVoice, false) == .Qwen3
+}
+
+test "UK style follows the selected mode and precedes personal commands exactly once" {
+    let rt = LiveModesRuntime {}
+    let target = DictationModeTarget {}
+    let english = DictationModeGate { english_speech: true }
+    let raw = "Canceled for 4 pounds."
+    assert apply_live_dictation_mode_gated(rt, raw, target, english) == "Cancelled for £4."
+    // Default gate for callers with no identified English speech.
+    assert apply_live_dictation_mode_gated(rt, raw, target, DictationModeGate {}) == raw
+    rt.custom_modes = true
+    rt.modes.push(DictationMode { id: "test", name: "Test", is_global: true, cleanup_enabled: false, style: .Casual })
+    // Lowercase "may" is no longer a month after Casual style.
+    assert apply_live_dictation_mode_gated(rt, "May third.", target, english) == "may third"
+    assert apply_live_dictation_mode_gated(rt, raw, target, english) == "cancelled for £4"
+    rt.commands.push(PersonalTextCommand { id: "test", trigger: "cancelled for £4", replacement: "Traveling for 8 pounds." })
+    assert apply_live_dictation_mode_gated(rt, " Canceled for 4 pounds.", target, english) == " Traveling for 8 pounds."
+    rt.modes[0].style = .Verbatim
+    assert apply_live_dictation_mode_gated(rt, raw, target, english) == raw
+    assert apply_live_dictation_mode_gated(rt, raw, target, DictationModeGate { modes: false, commands: false, english_speech: true }) == "Cancelled for £4."
+}
+
+test "UK live script chains skip only legacy uk-style without mutating settings or typed scripts" {
+    let spec = "lowercase, uk-style, test-uk-style,uk-style,no-trailing-punctuation"
+    assert live_speech_transform_spec(spec) == "lowercase,test-uk-style,no-trailing-punctuation"
+    assert live_speech_transform_spec("uk-style") == ""
+    assert live_speech_transform_spec("lowercase") == "lowercase"
+    let original = parse_transform_chain(spec)
+    assert original.len() == 5 && original[1] == "uk-style" && original[3] == "uk-style"
+}

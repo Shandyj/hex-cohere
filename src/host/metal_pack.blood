@@ -1,0 +1,28 @@
+/// Capability probing never creates an ASR owner. The native result is cached per process.
+namespace hex
+
+priv fn metal_packs_supported() -> bool needs { hex_host.AsrHost } {
+    std.os.macos() && hex_host.AsrHost.pack_supported() != 0
+}
+
+priv fn host_metal_pack_verify(path: str, manifest: str) -> bool needs { hex_host.AsrHost } {
+    hex_host.AsrHost.pack_verify(path, manifest) != 0
+}
+
+priv fn host_metal_pack_start(jid: u64, slot: u64, dest: str, base: str, manifest: str, total: u64, ua: str) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.pack_start(jid, slot, dest, base, manifest, total, ua) != 0
+}
+
+priv fn metal_download_cancel() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.pack_cancel()
+}
+
+priv fn metal_download_poll() -> (u64, u64, u64, u64, u64, str) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let w: [u64] = std.slice.new<u64>(5u64, 0u64)
+        let err: [u8] = std.slice.new<u8>(256u64, 0u8)
+        let n = hex_host.StatusHost.pack_poll(mut w, mut err)
+        let msg = hex_host.slice_to_str_exact(err, n) ?? ""
+        (w[0], w[1], w[2], w[3], w[4], msg)
+    }
+}

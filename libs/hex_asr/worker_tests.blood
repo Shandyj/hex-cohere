@@ -73,6 +73,7 @@ priv struct FakeState {
     offline_error: Option<str>
     offline_abort: bool
     offline_timings: Option<Timings>
+    language_code: u64 = 0
     feed_changed: bool
     feed_error: Option<str>
     finish_error: Option<str>
@@ -213,7 +214,9 @@ priv layer FakeEngine(
                 OfflineOutcome.Err(msg.clone())
             } else {
                 let tm: Option<Timings> = if params.timed { f.offline_timings.clone() } else { .None }
-                OfflineOutcome.Ok(OfflineOutput { text: "off:${pcm.len()}", timings: move tm })
+                OfflineOutcome.Ok(OfflineOutput {
+                    text: "off:${pcm.len()}", timings: move tm, language_code: f.language_code,
+                })
             }
         }
         gates.with { g => g.transcribe_done.release(1) }
@@ -274,12 +277,12 @@ priv layer FakeEngine(
         }
     }
 
-    fn stream_finish(_handle: u64) -> Result<str, str> {
+    fn stream_finish(_handle: u64) -> Result<StreamFinalOutput, str> {
         std.sync.Shared.with_mutex(st) { mut f =>
             if f.finish_error is .Some(msg) {
                 .Err(msg.clone())
             } else {
-                .Ok("final:${f.feed_seq}")
+                .Ok(StreamFinalOutput { text: "final:${f.feed_seq}", language_code: f.language_code })
             }
         }
     }
@@ -321,7 +324,7 @@ priv layer StatelessEngine: AsrEngine {
     fn stream_feed(_handle: u64, _pcm: [f32]) -> Result<StreamFeedOutput, str> {
         .Ok(StreamFeedOutput { result_changed: false, text: .None })
     }
-    fn stream_finish(_handle: u64) -> Result<str, str> { .Ok("done") }
+    fn stream_finish(_handle: u64) -> Result<StreamFinalOutput, str> { .Ok(StreamFinalOutput { text: "done" }) }
     fn stream_reset(_handle: u64) {}
     fn stream_is_active(_handle: u64) -> bool { false }
     fn wake_ui() {}
@@ -591,6 +594,59 @@ test "worker: spawn failure frees sync-loaded model cleanly" {
     }
     let freed = std.sync.Shared.with_mutex(st) { mut f => f.freed.clone() }
     assert freed == [1u64]
+}
+
+test "worker: delayed polls keep language with each final across cancellation and same-id chunks" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "reports.gguf" }, false) else {
+            assert false
+            return
+        }
+        defer AsrWorker.close(move w)
+        // Leave the published stream final in the queue as a stale generation.
+        std.sync.Shared.with_mutex(st) { mut f => f.language_code = 0x7266 } // fr
+        assert w.submit_stream_begin(40)
+        assert w.submit_stream_feed(40, [0.1f32])
+        assert w.submit_stream_finalize(40)
+        assert wait_wakes(gates, 2)
+        w.cancel(40)
+
+        // Three chunks finish before the first poll, with different reports
+        // and then a missing one. A later error must carry no evidence.
+        std.sync.Shared.with_mutex(st) { mut f => f.language_code = 0x6E65 } // en
+        assert w.submit_offline_timed(41, [0.2f32, 0.3])
+        assert wait_wakes(gates, 3)
+        std.sync.Shared.with_mutex(st) { mut f => f.language_code = 0x657579 } // yue
+        assert w.submit_offline(41, [0.4f32])
+        assert wait_wakes(gates, 4)
+        std.sync.Shared.with_mutex(st) { mut f => f.language_code = 0 }
+        assert w.submit_offline(41, [0.5f32, 0.6, 0.7])
+        assert wait_wakes(gates, 5)
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.language_code = 0x6E65
+            f.offline_error = .Some("decode failed")
+        }
+        assert w.submit_offline(42, [0.8f32])
+        assert wait_wakes(gates, 6)
+
+        let partial = w.poll()
+        let stale = w.poll()
+        let first = w.poll()
+        let second = w.poll()
+        let third = w.poll()
+        let failed = w.poll()
+        assert partial is .Some(r) && r.kind == .StreamPartial && r.language_code == 0
+        assert stale is .Some(r) && r.job_id == 40 && r.kind == .StreamFinal && r.language_code == 0x7266
+        assert first is .Some(r) && r.job_id == 41 && r.text == "off:2" && r.language_code == 0x6E65
+        assert second is .Some(r) && r.job_id == 41 && r.text == "off:1" && r.language_code == 0x657579
+        assert third is .Some(r) && r.job_id == 41 && r.text == "off:3" && r.language_code == 0
+        assert failed is .Some(r) && r.job_id == 42 && r.kind == .OfflineError && r.language_code == 0
+        assert w.poll() is .None
+    }
 }
 
 test "worker: offline, offline_timed, sanitization, and aborted outcome" {

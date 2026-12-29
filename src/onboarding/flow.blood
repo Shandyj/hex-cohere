@@ -19,18 +19,27 @@ priv const STALE_BESIDE_NS: u64 = 6_000_000_000
 /// use; a first one offers the models it found if the recommended one isn't among them.
 pub fn OnboardingState.begin(mut s: OnboardingState, step: OnboardingStep, env: OnboardingEnv, models: [InstalledModel], active_path: str, again: bool) {
     let stage = OnbStage { art: s.stage.art, still: s.stage.still, seed: s.stage.seed, best: s.stage.best }
-    s = OnboardingState { active: true, no_model: env.no_model, stage, home_w: s.home_w, home_h: s.home_h }
+    s = OnboardingState { active: true, no_model: env.no_model, metal_packs: env.metal_packs, stage, home_w: s.home_w, home_h: s.home_h }
     s.sync_default_model(models, active_path)
+    if env.metal_packs && !again && !env.no_model && active_path.len() == 0 && env.initial_pack is .Some(slot) {
+        s.selected_slot = slot
+        s.selected_path = ""
+    }
     s.had_model = env.no_model || onboarding_chosen_installed_path(s, models) is .Some
-    if step is .Welcome && !again && !env.no_model && models.len() > 0 && !recommended_here(models) {
+    if !again && !env.no_model && env.metal_packs && !s.had_model && active_path.len() == 0 {
+        // A saved guide step does not identify an interrupted download. Let the user
+        // pick the same pack to resume before committing to a multi-GB transfer.
+        s.choosing = true
+    } else if step is .Welcome && !again && !env.no_model && !env.metal_packs && models.len() > 0 && !recommended_here(models) {
         s.offer_models()
     } else {
         s.picked = true
     }
     let now = OnboardingEnv { model_installed: s.had_model, ..env }
-    s.step = match step {
+    let start = if s.choosing { OnboardingStep.Welcome } else { step }
+    s.step = match start {
         .Welcome => if s.had_model { OnboardingStep.Demo } else { OnboardingStep.Welcome }
-        .Demo | .Ready => step
+        .Demo | .Ready => start
         _ => s.needs(now)
     }
     s.practised = s.step is .TryIt || s.step is .Ready
@@ -120,7 +129,7 @@ pub fn OnboardingState.apply(mut s: OnboardingState, act: OnboardingAction, env:
 priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env: OnboardingEnv, models: [InstalledModel]) -> OnboardingEffect {
     match act {
         .PickSlot { slot } => {
-            if slot >= MODEL_ONBOARDING_CATALOG_COUNT { return .None }
+            if slot >= MODEL_ONBOARDING_CATALOG_COUNT && !(s.metal_packs && metal_pack_slot(slot)) { return .None }
             s.selected_slot = slot
             s.pick("", env)
         }

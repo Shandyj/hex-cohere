@@ -1,0 +1,174 @@
+/// Synthetic catalogue and UI tests. No model, network, device or user store required.
+namespace hex
+
+priv fn fixture_metal_model(slot: u64, active: bool) -> InstalledModel {
+    let .Some(m) = metal_model(slot) else {
+        return InstalledModel { path: "", filename: "", display_name: "", size_mb: 0, active }
+    }
+    InstalledModel {
+        path: metal_pack_path("/profile", slot),
+        filename: m.filename.clone(),
+        display_name: m.display_name.clone(),
+        size_mb: model_size_mb(m.bytes),
+        active,
+    }
+}
+
+test "Metal catalogue pins complete exports, stock slots and explicit Cohere language hints" {
+    for slot in [MODEL_SLOT_METAL_FULL, MODEL_SLOT_METAL_NANO] {
+        let .Some(m) = core_download_model(slot) else {
+            assert false
+            return
+        }
+        let full = slot == MODEL_SLOT_METAL_FULL
+        assert metal_pack_slot(slot) && m.kind == DL_KIND_METAL_PACK
+        assert m.display_name.contains("Metal")
+        assert model_family_from_name(m.filename) == .Cohere
+        assert !model_name_streams(m.filename)
+        assert m.sha256.is_empty()
+        let files = metal_pack_files(slot)
+        let total: u64 = 0
+        let names: Vec<str> = []
+        for f in files {
+            assert f.bytes > 0 && f.sha256.len() == 64
+            assert !names.contains(f.name)
+            names.push(f.name.clone())
+            total += f.bytes
+            if !f.local_sha256.is_empty() {
+                assert !full && f.name == "index.json" && f.local_sha256.len() == 64
+                assert metal_manifest(slot, true).contains(f.local_sha256)
+                assert !metal_manifest(slot, false).contains(f.local_sha256)
+            }
+        }
+        assert total == m.bytes
+        assert names.contains("vocab.json") && names.contains("index.json") && names.contains("weights.bin")
+        assert names.contains("alignment.json") == !full
+        let base = core_model_download_url(m, "")
+        if full {
+            assert files.len() == 3 && total == 2_156_318_655u64
+            assert base == "https://huggingface.co/jshandy/cohere-transcribe-2.0-metal-q8q4-head-q8/resolve/217405df0ec51b953ad432b275ed40a5d78ddd6e"
+            assert metal_manifest(slot, true) == metal_manifest(slot, false)
+        } else {
+            assert files.len() == 4 && total == 485_747_865
+            assert base == "https://huggingface.co/Xylene33/cohere-transcribe-2.0-nano-metal-q8q4/resolve/606b4964f50c1a5682b8f0e3280401228a08e19d"
+            assert metal_manifest(slot, true) != metal_manifest(slot, false)
+        }
+        let path = metal_pack_path("/profile", slot)
+        assert model_display_name(path) == m.display_name
+        assert catalog_model_by_filename(path) is .Some
+        assert model_language_choices(path).len() == 14
+        assert model_shows_language_picker(path)
+        assert runtime_language_for_model(path, "auto") == "en"
+        assert runtime_language_for_model(path, " TR ") == "en"
+        assert runtime_language_for_model(path, " FR ") == "fr"
+        assert effective_picker_language(path, "zh") == "zh"
+        assert installed_model_picker_badge(fixture_metal_model(slot, true)) == "14 langs"
+    }
+    assert !metal_pack_slot(MODEL_SLOT_CLEANUP)
+    assert metal_pack_path("", MODEL_SLOT_METAL_FULL) == ""
+    assert metal_pack_path("/profile", MODEL_SLOT_CLEANUP) == ""
+    assert metal_model_by_leaf("cohere-metal-nano-q8q4.gguf") is .None
+    assert metal_model_by_leaf("cohere-metal-full-q8") is .None
+}
+
+test "Metal candidates prefer the active store, deduplicate, and stay inside redirected roots" {
+    let hex = path_join("/support", "hex/models")
+    let test_dir = path_join("/support", "hex-test/models")
+    let own = path_join("/profile", "models")
+    let dirs = metal_search_dirs(hex, "/profile", "")
+    assert dirs.len() == 3
+    assert path_eq(dirs[0].dir, own) && path_eq(dirs[1].dir, test_dir) && path_eq(dirs[2].dir, hex)
+    let active = metal_search_dirs(hex, "/profile", path_join(hex, METAL_NANO_DIR))
+    assert active.len() == 3 && path_eq(active[0].dir, hex)
+    let isolated = metal_search_dirs(path_join("/isolated", "models"), "", "/elsewhere/user.gguf")
+    assert isolated.len() == 1 && path_eq(isolated[0].dir, path_join("/isolated", "models"))
+    assert metal_search_dirs("", "", "").len() == 0
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let .Some(nano) = metal_model(MODEL_SLOT_METAL_NANO) else {
+            assert false
+            return
+        }
+        let dest = path_join(own, nano.filename)
+        std.sys.Fs.make_dir_all(dest)?
+        std.sys.write_text(path_join(dest, "index.json"), "{}")?
+        assert metal_pack_shape(dest, nano) is .Err
+        assert find_metal_pack(dirs.view_of(), nano.slot) is .None
+    }
+}
+
+test "Metal picker renders and hit-tests both downloads, cancel, retry, and installed swaps" {
+    let st = HistoryUiState.new()
+    st.picker = .Model
+    st.metal_packs = true
+    let snap = SettingsSnap {}
+    let empty: Vec<InstalledModel> = []
+    assert model_picker_row_count(empty.view_of(), false) == 22
+    assert model_picker_row_count(empty.view_of(), true) == 24
+    assert missing_core_speech_slot_at(empty.view_of(), 2, true) == .Some(MODEL_SLOT_PARAKEET)
+    assert missing_core_speech_slot_at(empty.view_of(), 23, true) == .Some(21)
+    assert missing_core_speech_slot_at(empty.view_of(), 24, true) is .None
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let r0 = picker_row_rect(lay.model_list, 0)
+    let r1 = picker_row_rect(lay.model_list, 1)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    snap.download.failed_slot = MODEL_SLOT_METAL_NANO + 1
+    draw_model_picker_list(mut fb, mut tb, lay.model_list, lay.model_list, st, snap, Pointer {}, Palette.dark())
+    let rendered = std.text.from_utf8(tb) ?? ""
+    assert rendered.contains("Cohere Metal Full 2.15B") && rendered.contains("Cohere Metal Nano")
+    assert rendered.contains("Download · 2.16 GB") && rendered.contains("Retry · 486 MB")
+    assert general_click(mut st, snap, r0.x + 50.0, r0.y + 10.0) == .ModelDownload { act: .Start { slot: MODEL_SLOT_METAL_FULL } }
+    assert general_click(mut st, snap, r1.x + 50.0, r1.y + 10.0) == .ModelDownload { act: .Start { slot: MODEL_SLOT_METAL_NANO } }
+    snap.download = ModelDownloadSnap { state: DL_STATE_DOWNLOADING, slot: MODEL_SLOT_METAL_NANO, bytes_done: 70, bytes_total: 100 }
+    assert snap.download.is_speech_active()
+    assert general_click(mut st, snap, r1.x + 50.0, r1.y + 10.0) == .ModelDownload { act: .Cancel }
+    assert general_click(mut st, snap, r0.x + 50.0, r0.y + 10.0) == .None
+    st.models = [fixture_metal_model(MODEL_SLOT_METAL_FULL, true)]
+    assert model_row_display_label_for(snap, METAL_FULL_DIR, st.models.view_of()) == "Downloading 70%"
+    snap.download = ModelDownloadSnap {}
+    assert model_picker_row_count(st.models.view_of(), true) == 24
+    assert missing_core_speech_slot_at(st.models.view_of(), 0, true) == .Some(MODEL_SLOT_METAL_NANO)
+    st.models.push(fixture_metal_model(MODEL_SLOT_METAL_NANO, false))
+    assert model_row_display_label_for(snap, METAL_FULL_DIR, st.models.view_of()) == "Cohere Metal Full 2.15B"
+    assert general_click(mut st, snap, r1.x + 50.0, r1.y + 10.0) == .SelectModel { path: metal_pack_path("/profile", MODEL_SLOT_METAL_NANO) }
+}
+
+test "first-run Metal choice defaults to Full only for a fresh supported profile" {
+    let none: Vec<InstalledModel> = []
+    let model = fixture_metal_model(MODEL_SLOT_METAL_NANO, true)
+    let models: Vec<InstalledModel> = [model.clone()]
+    let options = onboarding_model_options_for(models.view_of(), true)
+    assert options.len() == 4 && options[0].slot == .Some(MODEL_SLOT_METAL_FULL)
+    assert options[1].slot == .Some(MODEL_SLOT_METAL_NANO) && options[1].installed_path == model.path
+    let fresh = OnboardingEnv { metal_packs: true, initial_pack: onboarding_initial_pack(.None) }
+    let s = OnboardingState {}
+    s.begin(.Welcome, fresh, none, "", false)
+    assert s.choosing && s.selected_slot == MODEL_SLOT_METAL_FULL && !s.fetches(fresh)
+    assert s.apply(.Continue, fresh, none) == .None && s.fetches(fresh)
+    s.begin(.ModelWait, fresh, none, "", false)
+    assert s.page() == .Models && !s.fetches(fresh)
+    s.begin(.Welcome, fresh, models, "", false)
+    assert s.choosing && s.selected_slot == MODEL_SLOT_METAL_FULL
+    assert s.apply(.PickSlot { slot: MODEL_SLOT_METAL_NANO }, fresh, models) == .None
+    assert onboarding_chosen_installed_path(s, models) == .Some(model.path.clone())
+    s.begin(.Welcome, fresh, models, model.path, false)
+    assert !s.choosing && s.selected_slot == MODEL_SLOT_METAL_NANO && s.had_model
+    let saved = OnboardingEnv { initial_pack: onboarding_initial_pack(.Some(model.path.clone())), ..fresh }
+    s.begin(.Welcome, saved, none, "", false)
+    assert s.selected_slot == MODEL_SLOT_METAL_NANO
+    assert onboarding_initial_pack(.Some("/m/saved.gguf")) is .None
+    let installed_full: Vec<InstalledModel> = [fixture_metal_model(MODEL_SLOT_METAL_FULL, false)]
+    let missing = OnboardingEnv { metal_packs: true }
+    s.begin(.Welcome, missing, installed_full, "", false)
+    assert s.choosing && s.selected_slot == MODEL_SLOT_PARAKEET && !s.had_model
+    if core_download_model(MODEL_SLOT_COHERE) is .Some(core) {
+        let repair = OnboardingEnv { initial_pack: onboarding_initial_pack(.Some(core.filename.clone())), ..missing }
+        s.begin(.Welcome, repair, installed_full, "", false)
+        assert s.choosing && s.selected_slot == MODEL_SLOT_COHERE && !s.had_model
+    }
+    let stock = OnboardingEnv {}
+    s.begin(.Welcome, stock, none, "", false)
+    assert s.selected_slot == MODEL_SLOT_PARAKEET
+    assert s.apply(.PickSlot { slot: MODEL_SLOT_METAL_NANO }, stock, none) == .None
+    assert s.selected_slot == MODEL_SLOT_PARAKEET
+}

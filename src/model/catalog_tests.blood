@@ -310,7 +310,7 @@ test "model display names: no 3-token truncation, non-ASCII UTF-8 safety, and sa
 }
 
 test "model discovery: reads GGUF metadata, skips offline drafts, and disambiguates duplicate names" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, hex_host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-gguf-disc-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = path_join(tmp.path(), "models")

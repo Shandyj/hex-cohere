@@ -1,0 +1,366 @@
+/// Optional Silero release verifier for single-owner Cohere Metal dictation.
+/// A timing deadline cannot substitute for a new microphone sample. VAD
+/// tickets are independent of ASR ids and never authorize text by themselves.
+namespace hex
+
+priv const VAD_ROOM: u64 = 240 * 16
+priv const VAD_ONSET: u64 = 96 * 16
+priv const VAD_MAX_PAUSE_LAG: u64 = 1000 * 16
+priv const VAD_GRACE_NS: u64 = 24 * NS_PER_MS
+
+@derive(Copy, Eq, Show)
+priv enum ProbeState {
+    Idle
+    CheckingRoom
+    AwaitingAudio
+    CheckingTail
+    Verified
+}
+
+@derive(Copy)
+priv struct CohereProbe {
+    enabled: bool = false
+    phase: ProbeState = .Idle
+    ticket: u64 = 0
+    start_ns: u64 = 0
+    due_ns: u64 = 0
+    snapshot: u64 = 0
+    refreshed: bool = false
+    ambiguous: bool = false
+    room_ok: bool = false
+    code: u64 = 0
+}
+
+/// Never silently drop down to energy-only checks if verification was
+/// requested and the packaged detector failed its integrity or CPU check.
+priv fn cohere_probe_configure(mut cfg: DictationConfig, requested: bool) needs { hex_host.AsrHost } {
+    if cfg.silero_drafts == requested { return }
+    if cfg.silero_ready { host_probe_close() }
+    cfg.silero_drafts = requested
+    cfg.silero_ready = requested && host_probe_open("")
+}
+
+/// Model promotion, settings updates and cold reloads share this boundary.
+/// Reserve the next generation immediately. Keep the detector for the
+/// current take untouched until idle or the next fresh capture.
+priv fn sync_metal_policy(mut app: LiveRuntime) needs { hex_host.AsrHost } {
+    let l = app.settings.labs
+    let metal = is_cohere_metal_model(app.models.active_path)
+    if !metal || !l.metal_diagnostics {
+        app.history.labs_ui.metal_last_decision = ""
+        app.pauses.metal.diagnostics = false
+    }
+    let drafts = metal && (app.models.active_handle != 0 || app.models.unloaded_idle) &&
+        (l.metal_pause_drafts || l.metal_release_drafts)
+    app.machine.cfg.adaptive_cohere_drafts = drafts
+    let wanted = drafts && l.metal_silero && app.models.active_handle != 0
+    if app.pauses.metal.enabled && app.machine.is_active() {
+        app.pauses.metal.prewarm = l.metal_prewarm && app.models.active_handle != 0 &&
+            app.models.active_handle == app.pauses.metal.owner
+        app.machine.cfg.metal_policy_pending = wanted != app.machine.cfg.silero_drafts
+        return
+    }
+    app.machine.cfg.metal_policy_pending = false
+    cohere_probe_configure(mut app.machine.cfg, wanted)
+    let unavailable = wanted && !app.machine.cfg.silero_ready
+    if app.history.labs_ui.metal_probe_unavailable != unavailable {
+        app.history.labs_ui.metal_probe_unavailable = unavailable
+        app.history.dirty = true
+    }
+}
+
+priv fn probe_frames(n: u64) -> u64 { (n + 511) / 512 }
+
+/// Rust check_room rejects even a single half-threshold frame after 32x gain.
+priv fn probe_room_quiet(scores: [f32]) -> bool {
+    if scores.is_empty() { return false }
+    for p in scores {
+        if !std.f32.is_finite(p) || p < 0.0 || p.to_f64() >= 0.2 { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq, Show)
+priv enum ProbeWords {
+    Invalid
+    Quiet
+    Earlier
+    Ongoing
+}
+
+priv fn probe_words(scores: [f32]) -> ProbeWords {
+    if scores.is_empty() { return .Invalid }
+    let hot = false
+    let pair: u64 = 0
+    for i in 0..scores.len() {
+        let p = scores[i]
+        if !std.f32.is_finite(p) || p < 0.0 || p > 1.0 { return .Invalid }
+        let speech = p.to_f64() >= 0.4
+        if hot && speech { pair = i + 1 }
+        hot = speech
+    }
+    if pair == scores.len() { .Ongoing } else if pair > 0 { .Earlier } else { .Quiet }
+}
+
+/// Rust word_evidence gain. Skip gain on digital silence, but still require
+/// a real, valid detector result. All inputs have already passed finiteness.
+priv fn probe_word_gain(pcm: [f32]) -> f32 {
+    let peak: f32 = 0.0
+    let energy: f32 = 0.0
+    for x in pcm {
+        peak = hex_dsp.f32_max(peak, std.f32.abs(x))
+        energy += x * x
+    }
+    if peak < 0.0003 { return 1.0 }
+    let rms = std.f32.sqrt(energy / pcm.len().to_f32())
+    let a = 0.035f32 / rms
+    let b = 0.85f32 / peak
+    hex_dsp.f32_clamp(if a < b { a } else { b }, 1.0, 32.0)
+}
+
+priv fn probe_append(mut dst: Vec<f32>, pcm: [f32], gain: f32) {
+    for x in pcm { dst.push(hex_dsp.f32_clamp(x * gain, -1.0, 1.0)) }
+}
+
+/// One serial CPU batch with independent recurrent state for each run.
+/// Retain the actual suffix from a pause, even if it predates key-up.
+priv fn probe_tail_submit(c: CohereCapture, pcm: [f32]) -> u64 needs { hex_host.AsrHost } {
+    let room = pcm[(c.released - VAD_ROOM)..pcm.len()]
+    let tail = pcm[c.cut..pcm.len()]
+    let context = pcm[(c.released - VAD_ONSET)..pcm.len()]
+    let n = room.len() + context.len() + 2 * tail.len()
+    if n > 65536 { return 0 }
+    let batch: Vec<f32> = Vec.with_capacity(n)
+    probe_append(mut batch, room, 32.0)
+    for x in tail { batch.push(x) }
+    probe_append(mut batch, tail, probe_word_gain(tail))
+    probe_append(mut batch, context, probe_word_gain(context))
+    host_probe_submit(batch.view_of(), [room.len(), tail.len(), tail.len(), context.len()], [32u64, 160, 32, 32])
+}
+
+/// 0 pending, 1 accepted, otherwise a terminal reason. Evaluate continuing
+/// speech first, even if the combined room or plain segment test also failed.
+priv fn probe_tail_decision(room: [f32], segments: u64, tail: [f32], onset: [f32], room_ok: bool, ambiguous: bool) -> u64 {
+    let ending = probe_words(onset)
+    let words = probe_words(tail)
+    if ending is .Ongoing { return 119 }
+    if words is .Ongoing { return 118 }
+    if ending is .Invalid || words is .Invalid { return 125 }
+    if ending is .Earlier || words is .Earlier { return 117 }
+    if segments > 0 { return 116 }
+    if !room_ok { return 121 }
+    if !probe_room_quiet(room) { return 120 }
+    if ambiguous { return 123 }
+    1
+}
+
+priv fn probe_verdict(c: CohereCapture) -> u64 needs { hex_host.AsrHost } {
+    let q = c.probe
+    let pre = q.phase is .CheckingRoom
+    let fresh = if pre { 0u64 } else { q.snapshot - c.released }
+    let room_n = probe_frames(VAD_ROOM + fresh)
+    let tail_n = if pre { 0u64 } else { probe_frames(q.snapshot - c.cut) }
+    let onset_n = if pre { 0u64 } else { probe_frames(VAD_ONSET + fresh) }
+    let n = room_n + 2 * tail_n + onset_n
+    if n > 132 { return 125 }
+    provide { Arena } {
+        let scores: [f32] = std.slice.new<f32>(n, 0.0)
+        let segments: [u64] = std.slice.new<u64>(if pre { 1u64 } else { 4u64 }, 0)
+        let status = host_probe_poll(q.ticket, mut scores, mut segments)
+        if status == 1 { return 0 }
+        if status != 2 { return if pre { 112 } else { 125 } }
+        if pre { return if probe_room_quiet(scores) { 1 } else { 111 } }
+        let split = room_n + 2 * tail_n
+        return probe_tail_decision(scores[0..room_n], segments[1], scores[(room_n + tail_n)..split],
+            scores[split..n], q.room_ok, q.ambiguous)
+    }
+}
+
+priv fn probe_note(mut c: CohereCapture, code: u64) needs { hex_host.AsrHost } {
+    c.probe.code = code
+}
+
+priv fn probe_reject(mut app: LiveRuntime, code: u64) needs { hex_host.AsrHost } {
+    probe_note(mut app.pauses.metal, code)
+    let m = app.machine.cfg
+    // A last pair sustains capture to Blood's existing maximum. Earlier word
+    // evidence or an uncertain final check restores at least the base tail.
+    if (code >= 116 && code <= 121) || code == 123 {
+        let ms = if code == 118 || code == 119 { m.max_release_tail_ms } else { m.release_tail_ms }
+        let due = app.machine.released_ns + ms.to_u64() * NS_PER_MS
+        if app.machine.tail_due_ns < due { app.machine.tail_due_ns = due }
+    }
+    cohere_veto(mut app, false)
+}
+
+/// Called once on key-up. A positive preflight admits the *frozen* prefix
+/// later, without letting the worker see any of the post-release samples.
+priv fn probe_begin(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHost } {
+    let pcm = app.audio.captured_16k.view_of()
+    let end = pcm.len()
+    let pause = app.pauses.metal.cut != 0
+    if !pause && !app.pauses.metal.release_drafts { return }
+    let m = app.machine.cfg
+    if !app.machine.heard_signal || now_ns < app.machine.started_ns + m.min_hold_ms.to_u64() * NS_PER_MS {
+        probe_reject(mut app, 103)
+        return
+    }
+    if end < 8000 + VAD_ROOM || (!pause && end <= app.pauses.metal.pause_cut) {
+        probe_reject(mut app, 104)
+        return
+    }
+    if app.pauses.metal.voiced < 8000 {
+        probe_reject(mut app, 105)
+        return
+    }
+    let lookback = pcm[(end - VAD_ROOM)..end]
+    let .Some(room) = cohere_room(lookback, app.pauses.metal.full && !pause) else {
+        probe_reject(mut app, 107)
+        return
+    }
+    let needed = if room.draft_only { 2 * COHERE_FRESH } else { COHERE_FRESH }
+    if end + needed > COHERE_WINDOW || (pause && end + needed > COHERE_PAUSE_WINDOW) {
+        probe_reject(mut app, 106)
+        return
+    }
+    let due = now_ns + (needed / 16) * NS_PER_MS
+    if room.draft_only && app.machine.tail_due_ns < due {
+        probe_reject(mut app, 108)
+        return
+    }
+    let raised: Vec<f32> = Vec.with_capacity(VAD_ROOM)
+    probe_append(mut raised, lookback, 32.0)
+    let ticket = host_probe_submit(raised.view_of(), [VAD_ROOM], [32u64])
+    if ticket == 0 {
+        probe_reject(mut app, 112)
+        return
+    }
+    if !pause { app.pauses.metal.room = room }
+    app.pauses.metal.probe = CohereProbe {
+        enabled: true, phase: .CheckingRoom, ticket, start_ns: now_ns, due_ns: due,
+    }
+    app.machine.vad_wake_ns = now_ns + NS_PER_MS
+}
+
+priv fn probe_exact(c: CohereCapture, n: u64) -> bool {
+    !c.probe.enabled || (c.probe.phase is .Verified && c.probe.snapshot == n &&
+        c.checked == n && !c.probe.ambiguous && c.probe.ticket == 0)
+}
+
+/// Only active candidates get a bounded wait. The 24 ms budget covers a
+/// single late packet plus a CPU result. Additional PCM invalidates the
+/// verdict and permits at most one fresh batch, never an unbounded recheck.
+priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHost } {
+    let pcm = app.audio.captured_16k.view_of()
+    let n = pcm.len()
+    let q = app.pauses.metal.probe
+    if q.phase is .Idle { return }
+    if q.phase is .Verified {
+        if !probe_exact(app.pauses.metal, n) { probe_reject(mut app, 124) }
+        return
+    }
+    if n > COHERE_WINDOW || n < app.pauses.metal.released {
+        probe_reject(mut app, 106)
+        return
+    }
+    if app.pauses.metal.cut != 0 && app.pauses.metal.pause &&
+        !cohere_check_tail(mut app.pauses.metal, pcm) {
+        probe_reject(mut app, 128)
+        return
+    }
+    if q.phase is .CheckingRoom {
+        if now_ns >= q.start_ns + 40 * NS_PER_MS {
+            probe_reject(mut app, 109)
+            return
+        }
+        let decision = probe_verdict(app.pauses.metal)
+        if decision == 0 {
+            app.machine.vad_wake_ns = now_ns + NS_PER_MS
+            return
+        }
+        if decision != 1 {
+            probe_reject(mut app, decision)
+            return
+        }
+        app.pauses.metal.probe.ticket = 0
+        app.machine.vad_wake_ns = 0
+        if app.pauses.metal.cut == 0 {
+            if !app.pauses.metal.release_drafts {
+                probe_reject(mut app, 110)
+                return
+            }
+            let end = app.pauses.metal.released
+            let id = cohere_job(app.pauses, false)
+            if !host_asr_submit_draft(app.models.active_handle, id, pcm[0..end]) {
+                probe_reject(mut app, 110)
+                return
+            }
+            let room = app.pauses.metal.room
+            cohere_accepted(mut app.pauses.metal, room, end, true)
+        }
+        app.pauses.metal.probe.phase = .AwaitingAudio
+    }
+    let target = if app.machine.tail_due_ns > q.due_ns { app.machine.tail_due_ns } else { q.due_ns }
+    let timeout = target + VAD_GRACE_NS
+    // A missing or stalled microphone never earns speculative wait. The
+    // ordinary deadline wins without a fresh packet in the last 24 ms.
+    let released = app.pauses.metal.released
+    if n <= released || now_ns > app.audio.last_audio_ns + VAD_GRACE_NS {
+        app.machine.draft_due_ns = 0
+        app.machine.vad_wake_ns = 0
+        if now_ns >= app.machine.tail_due_ns { probe_reject(mut app, if n <= released { 113 } else { 127 }) }
+        return
+    }
+    app.machine.draft_due_ns = timeout
+    if now_ns < target {
+        app.machine.vad_wake_ns = target
+        return
+    }
+    app.machine.vad_wake_ns = 0
+    let needed = if app.pauses.metal.room.draft_only { 2 * COHERE_FRESH } else { COHERE_FRESH }
+    if n < released + needed {
+        if now_ns >= timeout { probe_reject(mut app, 113) }
+        return
+    }
+    if q.phase is .CheckingTail {
+        let verdict = probe_verdict(app.pauses.metal)
+        if verdict == 0 {
+            if now_ns >= timeout { probe_reject(mut app, 115) } else { app.machine.vad_wake_ns = now_ns + NS_PER_MS }
+            return
+        }
+        if verdict != 1 {
+            probe_reject(mut app, verdict)
+            return
+        }
+        app.pauses.metal.probe.ticket = 0
+        if q.snapshot == n && now_ns <= timeout {
+            app.pauses.metal.probe.phase = .Verified
+            app.pauses.metal.checked = n
+            app.machine.vad_wake_ns = 0
+            app.machine.draft_due_ns = 0
+            let accepted: u64 = if app.pauses.metal.pause { 101 } else { 102 }
+            probe_note(mut app.pauses.metal, accepted)
+            return
+        }
+        if q.refreshed || now_ns >= timeout {
+            probe_reject(mut app, 124)
+            return
+        }
+        app.pauses.metal.probe.refreshed = true
+    }
+    if now_ns >= timeout {
+        probe_reject(mut app, 115)
+        return
+    }
+    let recent = pcm[(released - VAD_ROOM)..n]
+    app.pauses.metal.probe.room_ok = cohere_room(recent, app.pauses.metal.room.draft_only) is .Some
+    let ticket = probe_tail_submit(app.pauses.metal, pcm)
+    if ticket == 0 {
+        probe_reject(mut app, 125)
+        return
+    }
+    app.pauses.metal.probe.phase = .CheckingTail
+    app.pauses.metal.probe.ticket = ticket
+    app.pauses.metal.probe.snapshot = n
+    app.machine.vad_wake_ns = now_ns + NS_PER_MS
+}

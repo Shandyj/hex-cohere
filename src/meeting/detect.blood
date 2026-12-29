@@ -72,7 +72,7 @@ priv fn canonicalize_call_provider(raw_bundle: str, raw_name: str) -> Option<(st
     let b = raw_bundle.trim()
     if b.len() == 0 { return .None }
     let low_b = std.text.lower(b)
-    if b.starts_with("com.kitlangton.blood-hex") || b == "anomaly.hex" || b == "anomaly.blood-hex" || b.starts_with("anomaly.blood-hex.") { return .None }
+    if b == METAL_BUNDLE_ID || b.starts_with("com.kitlangton.blood-hex") || b == "anomaly.hex" || b == "anomaly.blood-hex" || b.starts_with("anomaly.blood-hex.") { return .None }
     if low_b == "blood-hex.exe" || low_b == "blood-hex-dev.exe" || low_b == "hex.exe" || low_b == "blood-hex" || low_b == "blood-hex-dev" || low_b == "hex" { return .None }
     if low_b.ends_with(".exe") {
         if canonicalize_win_exe_provider(low_b) is .Some(hit) { return .Some(hit) }

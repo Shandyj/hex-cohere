@@ -1,5 +1,5 @@
 /// Binary entry point for Blood Hex.
-/// Provides `std.sys.Host`, `std.sys.Threads.Live`, OS/UI/release services, a stateless
+/// Provides `std.sys.Host`, `std.sys.Threads.Live`, OS and UI services, a stateless
 /// `hex_net.Wake` layer forwarding to `hex_host.WakeHost`, and `hex_net.Live`, then calls
 /// `hex.run_main()` so `src/` stays strictly `.Net`-free.
 namespace hex_cmd
@@ -16,8 +16,6 @@ pub fn main() -> u8 {
         std.sys.FsSys,
         std.sys.Host,
         std.sys.Threads.Live,
-        release.DarwinSys,
-        release.SystemDarwin,
         std.os.Libc,
         std.os.Argv,
         ui.WindowHost,

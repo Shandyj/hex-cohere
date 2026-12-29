@@ -1,0 +1,35 @@
+/// Keep transfer and activation errors next to the button, even when the bottom note
+/// is scrolled out of view. Never render unrelated transient status in the cleanup row.
+namespace hex
+
+priv fn cleanup_download_busy(snap: SettingsSnap) -> bool {
+    cleanup_model_download_supported() && !snap.cleanup_available && !snap.download.cleanup_warming &&
+        snap.download.is_active() && snap.download.slot != MODEL_SLOT_CLEANUP
+}
+
+priv fn cleanup_failure_detail(note: str) -> str {
+    if note.starts_with("Could not load speech cleanup") { return "Could not load cleanup. Retry to reinstall." }
+    if note.starts_with("Speech cleanup download is unavailable") { return "Cleanup download unavailable" }
+    if note.starts_with("Download failed (HTTP ") { return note.clone() }
+    if note.starts_with("Checksum") || note.starts_with("Size mismatch") { return "Verification failed. Retry the download." }
+    if note.contains("models folder") || note.contains("Disk write") || note.contains("partial download") {
+        return "Check storage space and folder access."
+    }
+    if note.contains("archive") || note.contains("install") || note.contains("cleanup model") {
+        return "Installation failed. Retry the download."
+    }
+    if note.contains("connection") || note.contains("network") || note.contains("timed out") {
+        return "Download failed. Check your connection."
+    }
+    "Could not set up cleanup. Please retry."
+}
+
+priv fn draw_cleanup_failure(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, snap: SettingsSnap,
+    note: str, ptr: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let btn = cleanup_button_rect(row, snap)
+    let tw = btn.x - DS_SPACE_2 - row.x - DS_ROW_PX
+    draw_row_icon_text(mut fb, mut tb, row, tw, clip, "exclamationmark.triangle", "Clean up speech", cleanup_failure_detail(note), pal)
+    draw_push_button(mut fb, mut tb, btn, clip, "", cleanup_button_label(snap), ButtonTone.Plain, ptr.on(btn), pal)
+}

@@ -644,7 +644,7 @@ priv fn cpost_normalize_developer_tokens(text: str) -> str {
     out
 }
 
-/// Deterministic post-cleanup pass (`clock.rs` + `post.rs` + `dev_itn.rs`).
+/// Deterministic post-cleanup pass, ending with spoken numbers after developer tokens.
 priv fn cleanup_post_finish(text: str) -> str {
     cleanup_post_finish_with_itn(text, true)
 }
@@ -654,5 +654,5 @@ priv fn cleanup_post_finish_with_itn(text: str, use_itn: bool) -> str {
     let clocked = if use_itn { cpost_clock_format_text(text) } else { text.clone() }
     let emails = cpost_normalize_mixed_dot_emails(clocked)
     let aligned = cpost_align_email_handles(emails)
-    cpost_normalize_developer_tokens(aligned)
+    normalize_number_lists(cpost_normalize_developer_tokens(aligned))
 }

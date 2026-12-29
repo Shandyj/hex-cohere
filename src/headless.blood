@@ -184,6 +184,10 @@ priv fn cmd_headless_daemon(
         .None => true
     }
     let use_gpu = cli_use_gpu && saved_gpu
+    if preload_model && is_cohere_metal_model(model_path) && validate_asr_model(model_path) is .Err {
+        eprintln("error: invalid Metal pack")
+        return 1u8
+    }
     let asr: u64 = if preload_model {
         // Use the async loader so Vulkan models run the worker-thread prewarm before serving.
         let ah = host_asr_load_async(model_path, use_gpu, 0)
@@ -214,6 +218,10 @@ priv fn cmd_headless_daemon(
         0
     }
     defer { host_asr_free(asr) }
+    if preload_model && asr == 0 && is_cohere_metal_model(model_path) {
+        eprintln("error: Cohere Metal preload failed")
+        return 1u8
+    }
 
     let rules = history_load_replacements(mut db)
     let cont = ContinuationState.new()
@@ -239,6 +247,9 @@ priv fn cmd_headless_daemon(
                     }
                     CtlCommand.State => {
                         let loaded = if asr != 0 { "true" } else { "false" }
+                        let tag = if asr != 0 && is_cohere_metal_model(model_path) {
+                            " backend=${asr_backend_tag(host_asr_get_caps(asr).backend)}"
+                        } else { "" }
                         let disp_str = match sh.display_at_pointer() {
                             .Some(dm) => {
                                 let f = std.simd.f32x4.to_array(dm.frame)
@@ -249,7 +260,7 @@ priv fn cmd_headless_daemon(
                             }
                             .None => "display=headless"
                         }
-                        "mode=${hud_mode_name(cur_mode)} scope=${cur_style.slug()} level=${cur_level} width=${sc.width_pt} model_loaded=${loaded} ${disp_str}\n"
+                        "mode=${hud_mode_name(cur_mode)} scope=${cur_style.slug()} level=${cur_level} width=${sc.width_pt} model_loaded=${loaded}${tag} ${disp_str}\n"
                     }
                     CtlCommand.SetMode { mode } => {
                         cur_mode = mode
@@ -284,7 +295,9 @@ priv fn cmd_headless_daemon(
                         if sh.screenshot(path) { "ok ${path}\n" } else { "err screenshot failed\n" }
                     }
                     CtlCommand.Transcribe { path } => {
-                        if asr == 0 { asr = host_asr_load(model_path, use_gpu, 0) }
+                        if asr == 0 && (!is_cohere_metal_model(model_path) || validate_asr_model(model_path) is .Ok) {
+                            asr = host_asr_load(model_path, use_gpu, 0)
+                        }
                         if asr == 0 {
                             "err model load: ${host_asr_last_error()}\n"
                         } else {

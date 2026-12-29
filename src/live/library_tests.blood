@@ -1,0 +1,11 @@
+namespace hex
+
+test "local sync requires explicit opt-in, configured sources and enabled history" {
+    assert !LabsSettings {}.local_history_sync
+    assert !library_allowed(false, true, .Forever)
+    assert !library_allowed(true, false, .Forever)
+    assert !library_allowed(true, true, HistoryRetention.from_slug("off"))
+    assert library_allowed(true, true, .Days7)
+    assert local_library_args("/example", false) == ["--profile", "/example", "--saved-sources", "--sync"]
+    assert local_library_args("/example", true) == ["--profile", "/example", "--saved-sources", "--sync", "--audio"]
+}

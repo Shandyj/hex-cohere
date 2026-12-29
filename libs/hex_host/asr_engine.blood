@@ -6,6 +6,14 @@ priv const ASR_SCRATCH_BYTES: u64 = 16_384
 priv const ASR_ERR_BYTES: u64 = 512
 priv const ASR_ROW_BYTES: u64 = 1024
 
+/// Selecting one of these exact bundle directories selects the Swift Metal backend.
+/// Regular Cohere GGUF files continue to go to transcribe.cpp.
+pub fn is_cohere_metal_bundle(path: str) -> bool {
+    if !std.os.macos() { return false }
+    let name = try { std.path.file_name_in(std.path.host_flavor(), path)? } catch { NotFound => return false }
+    name == "cohere-metal-full-q8q4-head-q8" || name == "cohere-metal-nano-q8q4"
+}
+
 /// Stateless, thread-safe synchronous bindings to `libs/hex_host/asr_shim.c`.
 pub shareable extern service AsrShim {
     fn anchor_lock() = "hex_asr_shim_anchor_lock"
@@ -23,6 +31,7 @@ pub shareable extern service AsrShim {
     fn buf_geometry(mut out: [i32]) = "hex_asr_shim_buf_geometry"
 
     fn load(path: [u8], use_gpu: u64, n_threads: u64, mut out_caps: [u64], mut out_err: [u8]) -> u64 = "hex_asr_shim_load"
+    fn load_cohere(path: [u8], use_gpu: u64, mut out_caps: [u64], mut out_err: [u8]) -> u64 = "hex_asr_shim_load_cohere"
     fn free(handle: u64) = "hex_asr_shim_free"
     fn set_abort(handle: u64, aborted: u64) = "hex_asr_shim_set_abort"
     fn copy_text(handle: u64, mut out: [u8]) -> u64 = "hex_asr_shim_copy_text"
@@ -30,7 +39,7 @@ pub shareable extern service AsrShim {
         handle: u64,
         pcm: [f32],
         lang: [u8],
-        timed: u32,
+        run_kind: u32,
         vocab_mode: u32,
         vb: [u8],
         term_offs: [i32],
@@ -145,7 +154,11 @@ pub layer AsrEngineLive: hex_asr.AsrEngine needs { AsrShim } {
             let caps_w: [u64] = std.slice.new<u64>(7, 0)
             let err_buf: [u8] = std.slice.new<u8>(ASR_ERR_BYTES, 0u8)
             let gpu: u64 = if use_gpu { 1 } else { 0 }
-            let h = AsrShim.load(path, gpu, n_threads, mut caps_w, mut err_buf)
+            let h = if is_cohere_metal_bundle(path) {
+                AsrShim.load_cohere(path, gpu, mut caps_w, mut err_buf)
+            } else {
+                AsrShim.load(path, gpu, n_threads, mut caps_w, mut err_buf)
+            }
             if h == 0 {
                 return .Err(slice_to_str(err_buf, caps_w[0]))
             }
@@ -173,14 +186,14 @@ pub layer AsrEngineLive: hex_asr.AsrEngine needs { AsrShim } {
 
     fn transcribe(handle: u64, pcm: [f32], params: hex_asr.RunParams) -> hex_asr.OfflineOutcome {
         provide { std.mem.Arena } {
-            let meta: [u64] = std.slice.new<u64>(1, 0)
+            let meta: [u64] = std.slice.new<u64>(2, 0)
             let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
-            let timed: u32 = if params.timed { 1u32 } else { 0u32 }
+            let run_kind: u32 = if params.draft { 2u32 } else if params.timed { 1u32 } else { 0u32 }
             let rc = AsrShim.transcribe(
                 handle,
                 pcm,
                 params.language,
-                timed,
+                run_kind,
                 vocab_mode_code(params.vocab_mode),
                 params.vocab.bytes.view_of(),
                 params.vocab.term_offsets.view_of(),
@@ -202,7 +215,7 @@ pub layer AsrEngineLive: hex_asr.AsrEngine needs { AsrShim } {
             } else {
                 .None
             }
-            .Ok(hex_asr.OfflineOutput { text: move text, timings: move timings })
+            .Ok(hex_asr.OfflineOutput { text: move text, timings: move timings, language_code: meta[1] })
         }
     }
 
@@ -257,15 +270,18 @@ pub layer AsrEngineLive: hex_asr.AsrEngine needs { AsrShim } {
         }
     }
 
-    fn stream_finish(handle: u64) -> Result<str, str> {
+    fn stream_finish(handle: u64) -> Result<hex_asr.StreamFinalOutput, str> {
         provide { std.mem.Arena } {
-            let meta: [u64] = std.slice.new<u64>(1, 0)
+            let meta: [u64] = std.slice.new<u64>(2, 0)
             let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
             let rc = AsrShim.stream_finish(handle, mut meta, mut buf)
             if rc < 0 {
                 return .Err(slice_to_str(buf, meta[0]))
             }
-            .Ok(read_shim_text(handle, buf, rc.to_u64()))
+            .Ok(hex_asr.StreamFinalOutput {
+                text: read_shim_text(handle, buf, rc.to_u64()),
+                language_code: meta[1],
+            })
         }
     }
 
@@ -309,7 +325,7 @@ priv fn asr_copy_text_utf8(txt: str, mut out: [u8]) -> i64 {
 priv enum PollStep {
     Empty
     TooSmall { job_id: u64, kind: u64, elapsed_us: u64, text_len: u64 }
-    Ready { job_id: u64, kind: u64, elapsed_us: u64, ready_to_poll_us: u64, text: str }
+    Ready { job_id: u64, kind: u64, elapsed_us: u64, ready_to_poll_us: u64, text: str, language_code: u64 }
 }
 
 priv enum TimingsStep {
@@ -328,13 +344,14 @@ priv fn write_poll_step(move step: PollStep, mut meta: [u64], mut out: [u8]) -> 
             meta[3] = text_len
             -2
         }
-        .Ready { job_id, kind, elapsed_us, ready_to_poll_us, text } => {
+        .Ready { job_id, kind, elapsed_us, ready_to_poll_us, text, language_code } => {
             let len = text.len()
             meta[0] = job_id
             meta[1] = kind
             meta[2] = elapsed_us
             meta[3] = len
             if meta.len() >= 5 { meta[4] = ready_to_poll_us }
+            if meta.len() >= 6 { meta[5] = language_code }
             if len > 0 { asr_copy_bytes(text, len, mut out) }
             len.to_i64()
         }
@@ -363,6 +380,7 @@ pub struct AsrPendingIo {
     priv res_published_ns: u64 = 0
     priv res_has_timings: bool = false
     priv res_text: str = ""
+    priv res_language_code: u64 = 0
     priv timings_job_id: u64 = 0
     priv timings_tsv: Option<str> = .None
 }
@@ -383,6 +401,7 @@ pub fn AsrPendingIo.stash_result(
     published_ns: u64,
     has_timings: bool,
     move text: str,
+    language_code: u64 = 0,
 ) {
     p.has_result = true
     p.res_job_id = job_id
@@ -391,6 +410,7 @@ pub fn AsrPendingIo.stash_result(
     p.res_published_ns = published_ns
     p.res_has_timings = has_timings
     p.res_text = move text
+    p.res_language_code = language_code
 }
 
 priv fn take_result_step(mut p: AsrPendingIo, now_ns: u64, out_cap: u64) -> PollStep {
@@ -418,11 +438,12 @@ priv fn take_result_step(mut p: AsrPendingIo, now_ns: u64, out_cap: u64) -> Poll
         elapsed_us: p.res_elapsed_us,
         ready_to_poll_us: rtp,
         text: move text,
+        language_code: std.mem.replace(mut p.res_language_code, 0),
     }
 }
 
 /// Copies the stashed result into `out`, or retains it and returns `-2` when
-/// `out` is too small (leaving `meta[4]` untouched until successful dequeue).
+/// `out` is too small (leaving optional metadata untouched until successful dequeue).
 pub fn AsrPendingIo.drain_result(mut p: AsrPendingIo, now_ns: u64, mut meta: [u64], mut out: [u8]) -> i64 {
     if meta.len() < 4 { return -1 }
     let step = take_result_step(mut p, now_ns, out.len())

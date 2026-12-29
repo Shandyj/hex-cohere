@@ -108,6 +108,7 @@ priv struct LiveRuntime {
     cleanup: Option<CleanupRuntime>
     cleanup_loader: CleanupLoader = CleanupLoader {}
     pending_cleanup: Option<PendingCleanup> = Option<PendingCleanup>.None
+    dictation_language: DictationLanguage = DictationLanguage {}
     audio: AudioPipeline
     chunks: ChunkDecodeQueue
     retranscribe: Option<HistoryDecode> = Option<HistoryDecode>.None
@@ -135,6 +136,7 @@ priv struct LiveRuntime {
     local_api: LiveLocalApiRuntime = LiveLocalApiRuntime {}
     drop: DropTranscribeState = DropTranscribeState {}
     downloads: ModelDownloadRuntime = ModelDownloadRuntime {}
+    release_notes_pending: bool = false
     updater: UpdaterRuntime = UpdaterRuntime {}
     scripting: ScriptingRuntime = ScriptingRuntime {}
     status: u64
@@ -155,7 +157,7 @@ priv fn router_deliver_pending(rt: RouterRuntime) -> bool {
 
 /// Runs the live menu-bar dictation application until `Quit`.
 priv fn run_live_app(launch: LiveLaunchOptions) -> u8
-    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, hex_net.Ctl, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random }
+    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, hex_net.Ctl, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
 {
     let db_path = launch.db_path
     let sock_path = launch.sock_path
@@ -164,6 +166,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     let cli_scope = launch.cli_scope
     let open_settings = launch.open_settings
     let ctl: u64 = match acquire_live_ctl_socket(sock_path) { .Ok(ch) => ch, .Err(code) => return code }
+    if ctl == 0 && metal_profile_dir(path_dirname(db_path)) { return 1u8 }
     defer { host_ctl_close(ctl) }
     let db = try {
         history_open(db_path)?
@@ -193,7 +196,6 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     let status = host_status_open()
     defer { host_status_close(status) }
 
-    let cleanup_loader = cleanup_start_default(no_model)
     let (model_path, ls, hs) = load_live_startup_settings(
         mut db,
         launch.model_path,
@@ -204,6 +206,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         resources,
         LiveStartupFlags { model_pinned: launch.model_pinned, no_model, shader_pending, cleanup_available: false, use_env_hex_dirs: true },
     )
+    let cleanup_loader = cleanup_start_live(no_model, ls)
     hs.layer_shell = init_layer_shell
     hs.layer_top = hud_wayland_is_top(init_anchor)
     hs.layer_output = init_wl_out
@@ -222,17 +225,28 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         std.sys.Stdio.eprintln("warning: global hotkey listener unavailable${hk_hint}")
     }
 
-    let asr: u64 = if no_model || model_path.len() == 0 {
+    let cfg = DictationConfig.default()
+    let verify = !no_model && ls.labs.metal_prewarm && ls.labs.metal_silero &&
+        (ls.labs.metal_pause_drafts || ls.labs.metal_release_drafts) &&
+        is_cohere_metal_model(model_path) && metal_packs_supported()
+    cohere_probe_configure(mut cfg, verify)
+    if cfg.silero_drafts && !cfg.silero_ready {
+        std.sys.Stdio.eprintln("warning: Silero unavailable, using ordinary offline decoding")
+    }
+    let cold_start = !no_model && is_cohere_metal_model(model_path) && !ls.labs.metal_prewarm
+    let asr: u64 = if cold_start {
+        0
+    } else if no_model || model_path.len() == 0 {
         if !no_model { std.sys.Stdio.eprintln("[blood-hex] no speech model installed") }
         0
     } else {
-        match validate_gguf_model_file(model_path) {
+        match validate_asr_model(model_path) {
             .Err(reason) => {
                 std.sys.Stdio.eprintln("error: refused invalid model ${model_path}: ${reason}")
                 0
             }
             .Ok(_) => {
-                let ah = host_asr_load_async(model_path, ls.compute_device.use_gpu(), 0)
+                let ah = host_asr_load_async(model_path, model_device(model_path, ls.compute_device).use_gpu(), 0)
                 if ah == 0 { std.sys.Stdio.eprintln("error: failed to start ASR loader for ${model_path}: ${host_asr_last_error()}") }
                 else { let _ = host_asr_set_language(ah, runtime_language_for_model(model_path, ls.model_lang)) }
                 ah
@@ -240,15 +254,15 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         }
     }
 
-    let cfg = DictationConfig.default()
     cfg.streaming_enabled = false
     cfg.toggle_stop_immediately = ls.labs.toggle_stop_immediately
     let machine = DictationMachine.new(cfg)
     machine.set_replacements(history_load_replacements(mut db))
     sync_asr_vocabulary(asr, machine.replacements.view_of(), false)
 
-    let model_swap = WarmModelPool.new(asr, ls.model_path, ls.compute_device, ls.model_lang)
-    if ls.model_path.len() > 0 {
+    let model_swap = WarmModelPool.new(asr, ls.model_path, model_device(ls.model_path, ls.compute_device), ls.model_lang)
+    model_swap.unloaded_idle = cold_start
+    if ls.model_path.len() > 0 && !is_cohere_metal_model(ls.model_path) {
         let meta = read_gguf_model_meta(ls.model_path)
         model_swap.active_family = model_family_from_meta(meta, ls.model_path)
         model_swap.active_streams = model_streams_from_meta(meta, ls.model_path)
@@ -265,6 +279,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     ls.login_init_done = true
     ls.dock_icon_available = dock_icon_supported(hud.caps)
     ls.app_name = hex_bundle_display_name(host_bundle_id())
+    ls.library_helper = configured_library_helper(ls.blood_hex_home, db_path)
     let app = LiveRuntime {
         machine: move machine,
         settings: move ls,
@@ -296,13 +311,18 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     app.history.model_lang = app.settings.model_lang.clone()
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)
+    sync_metal_policy(mut app)
+    defer { if app.machine.cfg.silero_ready { host_probe_close() } }
     init_updater(mut app, mut db, db_path, host_now_ns())
-    app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
+    app.scripting = init_live_scripting(launch.home_dir, db_path, config_override(db_path))
     let upd_child: Option<std.sys.IoChild> = .None
+    let sync_child: Option<std.sys.IoChild> = .None
+    let library = LocalLibrarySync {}
     defer {
         app.panel.close()
         host_jsc_unload()
         host_download_cancel()
+        metal_download_cancel()
         close_blood_meeting_capsule(mut app.meetings)
         host_meeting_capsule_close()
         close_live_local_api(mut app.local_api)
@@ -337,7 +357,10 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     let last_hk_active = false
     let _ = refresh_perms(mut app.settings, 1)
     let first_launch = is_first_launch(mut db)
-    let launch_policy = LaunchWindowPolicy { open_settings, first_launch, no_model, has_model: app.models.active_handle != 0, perms: app.settings.perms }
+    if app.settings.release_notes_available {
+        app.release_notes_pending = prepare_release_notes(mut db, first_launch, RELEASE_NOTES_BUILD)
+    }
+    let launch_policy = LaunchWindowPolicy { open_settings, first_launch, no_model, has_model: app.models.active_handle != 0 || cold_start, perms: app.settings.perms }
     let onb_open = init_live_onboarding(mut app, launch_policy, mut db)
     if onb_open || should_open_companion_on_launch(launch_policy) {
         open_companion_window(mut app, .General, mut db)
@@ -586,7 +609,6 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
         step_model_downloads(mut app)
         step_live_drop_transcribe(mut app, now_ns)
-        upd_child = step_updater(mut app, move upd_child, now_ns)
         // Pre-decode pause-sealed spans when offline, using a separate draft, or restarting a single draft stream.
         live_tick_pauses(mut app, asr, now_ns, mut events)
         if !events.is_empty() || !(app.machine.phase is .Idle) || app.machine.error_until_ns > 0 {
@@ -621,6 +643,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             if app.machine.phase is .Recording { capture_keydown_pre_snap(mut app.hud, app.pending_snap, app.paste_gate) }
         }
 
+        // A start event in this frame must veto a pending update restart.
+        upd_child = step_updater(mut app, move upd_child, now_ns)
         if app.quit_requested {
             if app.capture.phase is .Countdown {
                 let _ = cancel_live_capture(mut app)
@@ -638,7 +662,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         // off both animations and the deferred paste/return path.
         sync_live_status_visibility(mut app)
         let idle = !app.hud.visible && !gates.dictation_busy && !gates.pending_cleanup && !gates.pending_paste && !gates.auto_submit && !gates.paste_restore && !gates.router_deliver
+        sync_child = step_local_library(mut app, mut db, mut library, move sync_child, idle, now_ns)
         if idle {
+            if release_notes_ready(app) { present_release_notes(mut app, mut db) }
             labs_idle_tick(mut app, now_ns, mut db)
             scripting_poll_tick(mut app.scripting, now_ns)
             asr = app.models.active_handle
@@ -658,6 +684,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     host_play_stop()
     host_hotkey_stop(hk)
     if app.history_open { app.companion.close() }
+    if move sync_child is .Some(ch) { ch.abort() }
     finish_updater_on_exit(mut app, move upd_child)
     0u8
 }

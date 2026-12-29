@@ -230,16 +230,6 @@ static bool write_gguf_receipt(const char *dest, uint64_t expected_bytes, const 
     return true;
 }
 
-static bool cleanup_pin_matches(const char *models_dir, const char *expected_hex) {
-    NSString *root = [NSString stringWithFormat:@"%s/cleanup-v3", models_dir];
-    struct stat st;
-    if (stat([root stringByAppendingPathComponent:@"runtime.json"].fileSystemRepresentation, &st) != 0 ||
-        !S_ISREG(st.st_mode)) return false;
-    NSString *got = [NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:@".pin"]
-                                              encoding:NSUTF8StringEncoding error:nil];
-    return got != nil && [got isEqualToString:[NSString stringWithUTF8String:expected_hex]];
-}
-
 static bool audit_extracted_tree(const char *path, int depth, uint64_t *entries, uint64_t *bytes) {
     if (depth > 16) return false;
     struct stat st;
@@ -398,8 +388,9 @@ static bool fetch_into_partial(uint64_t gen, NSURL *url, NSString *partialPath, 
     return true;
 }
 
-static bool install_cleanup_zip(const char *modelsDir, const char *partial, const char *shaHex,
+static bool install_cleanup_zip(uint64_t gen, const char *modelsDir, const char *partial, const char *shaHex,
                                 char *errBuf, size_t errCap) {
+    if (dl_is_cancelled(gen)) return false;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *staging = [NSString stringWithFormat:@"%s/.HexCleanupTagger-3-macos.unpacking", modelsDir];
     [fm removeItemAtPath:staging error:nil];
@@ -441,13 +432,16 @@ static bool install_cleanup_zip(const char *modelsDir, const char *partial, cons
 
         NSString *target = [NSString stringWithFormat:@"%s/cleanup-v3", modelsDir];
         struct stat tst;
-        if (lstat(target.fileSystemRepresentation, &tst) == 0 && S_ISDIR(tst.st_mode)) {
+        if (dl_is_cancelled(gen)) goto done;
+        if (lstat(target.fileSystemRepresentation, &tst) == 0) {
+            if (!S_ISDIR(tst.st_mode)) {
+                snprintf(errBuf, errCap, "Cleanup install path is not a folder"); goto done;
+            }
             if (renamex_np(extracted.fileSystemRepresentation, target.fileSystemRepresentation, RENAME_SWAP) != 0) {
                 snprintf(errBuf, errCap, "Could not swap cleanup model folder"); goto done;
             }
         } else {
-            if (lstat(target.fileSystemRepresentation, &tst) == 0) unlink(target.fileSystemRepresentation);
-            if (rename(extracted.fileSystemRepresentation, target.fileSystemRepresentation) != 0) {
+            if (errno != ENOENT || renamex_np(extracted.fileSystemRepresentation, target.fileSystemRepresentation, RENAME_EXCL) != 0) {
                 snprintf(errBuf, errCap, "Could not install cleanup model folder"); goto done;
             }
         }
@@ -462,9 +456,7 @@ done:
     return ok;
 }
 
-static bool already_installed(uint64_t kind, uint64_t gen, const char *dirCs, const char *destCs,
-                              uint64_t expectedBytes, const char *shaCs) {
-    if (kind == HEX_DL_KIND_CLEANUP_ZIP) return cleanup_pin_matches(dirCs, shaCs);
+static bool gguf_already_installed(uint64_t gen, const char *destCs, uint64_t expectedBytes, const char *shaCs) {
     if (gguf_receipt_matches(destCs, expectedBytes, shaCs)) return true;
     struct stat dst;
     if (stat(destCs, &dst) == 0 && S_ISREG(dst.st_mode) && (uint64_t)dst.st_size == expectedBytes) {
@@ -508,7 +500,9 @@ static void run_download_job(uint64_t gen, uint64_t kind, NSString *urlStr, NSSt
         const char *dirCs = dirStr.fileSystemRepresentation, *shaCs = shaStr.UTF8String;
         NSString *destStr = [dirStr stringByAppendingPathComponent:nameStr];
         const char *destCs = destStr.fileSystemRepresentation;
-        if (already_installed(kind, gen, dirCs, destCs, expectedBytes, shaCs)) {
+        // Cleanup is requested only when absent or unusable. A matching .pin survives
+        // missing or damaged files. An explicit Retry must replace that installation.
+        if (kind == HEX_DL_KIND_GGUF && gguf_already_installed(gen, destCs, expectedBytes, shaCs)) {
             close(lockFd); dl_set_state(gen, HEX_DL_DONE, expectedBytes, expectedBytes, NULL, true); return;
         }
         if (dl_is_cancelled(gen)) { close(lockFd); dl_set_state(gen, HEX_DL_CANCELLED, 0, expectedBytes, NULL, true); return; }
@@ -556,8 +550,14 @@ static void run_download_job(uint64_t gen, uint64_t kind, NSString *urlStr, NSSt
                 snprintf(err, sizeof(err), "Could not move model into place");
             }
         } else {
-            installed = install_cleanup_zip(dirCs, partialCs, shaCs, err, sizeof(err));
-            unlink(partialCs);
+            installed = install_cleanup_zip(gen, dirCs, partialCs, shaCs, err, sizeof(err));
+            if (!installed && dl_is_cancelled(gen)) {
+                close(lockFd);
+                dl_set_state(gen, HEX_DL_CANCELLED, 0, expectedBytes, NULL, true);
+                return;
+            }
+            // A complete partial is re-verified on retry. Keep it on local install errors.
+            if (installed) unlink(partialCs);
         }
         close(lockFd);
         dl_set_state(gen, installed ? HEX_DL_DONE : HEX_DL_FAILED,

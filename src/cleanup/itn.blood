@@ -127,7 +127,26 @@ priv fn itn_time(words: [str]) -> Option<str> {
     .None
 }
 
+/// A tagged span can straddle list separators, even under closing quotes.
+/// Keep the pieces for the list pass instead of concatenating them as digits.
+priv fn itn_crosses_list(tokens: [str]) -> bool {
+    if tokens.len() < 2 { return false }
+    for i in 0..(tokens.len() - 1) {
+        let w = tokens[i]
+        let end = w.len()
+        while end > 0 {
+            let prev = std.text.char_start_before(w, end)
+            let cp = std.text.scalar_at(w, prev)
+            if cp == 0x2cu32 || cp == 0x3bu32 { return true }
+            if !itn_is_close_punct_cp(cp) || itn_is_end_punct_cp(cp) { break }
+            end = prev
+        }
+    }
+    false
+}
+
 priv fn itn_number(tokens: [str]) -> Option<str> {
+    if itn_crosses_list(tokens) { return .None }
     let raw_norms = itn_norms(tokens)
     if raw_norms.len() == 0 { return .None }
     if raw_norms.len() == 1 && itn_is_written(raw_norms[0]) { return .Some(tokens[0].clone()) }
@@ -197,6 +216,7 @@ priv fn itn_number(tokens: [str]) -> Option<str> {
 }
 
 priv fn itn_unit(tokens: [str]) -> Option<str> {
+    if itn_crosses_list(tokens) { return .None }
     let ns_vec = itn_num_norms(tokens)
     let ns = ns_vec.view_of()
     let count = ns.len()
@@ -392,6 +412,17 @@ priv fn itn_format_core(kind: ItnKind, tokens: [str]) -> Option<str> {
         ItnKind.Email => itn_email(tokens), ItnKind.Url => itn_url(tokens)
         ItnKind.Code => itn_code(tokens)
     }
+}
+
+/// Keep an explicit weight out of both the currency and abbreviation
+/// grammars. A later word-only pass can still write the quantity as digits.
+priv fn itn_format_span(kind: ItnKind, words: [str], following: str) -> Option<str> {
+    if words.len() > 0 && (kind is .Number || kind is .Unit) && following.len() > 0 {
+        let last = itn_norm(words[words.len() - 1])
+        if (last == "pound" || last == "pounds") && itn_norm(following) == "of" { return .None }
+        if kind is .Number && itn_ordinal(last) is .Some && itn_norm(following) == "floor" { return .None }
+    }
+    itn_format_with_punctuation(kind, words)
 }
 
 /// Formats a BIO span according to `kind` while preserving surrounding punctuation wrappers

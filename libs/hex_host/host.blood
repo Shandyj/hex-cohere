@@ -9,6 +9,8 @@ pub const ASR_RES_STREAM_ERROR: u64 = 4
 pub const ASR_RES_OFFLINE_ERROR: u64 = 5
 pub const ASR_RES_MODEL_READY: u64 = 6
 pub const ASR_RES_MODEL_ERROR: u64 = 7
+pub const ASR_RES_DRAFT_FINAL: u64 = 8
+pub const ASR_RES_DRAFT_ERROR: u64 = 9
 
 pub const ASR_STATE_LOADING: u64 = 0
 pub const ASR_STATE_READY: u64 = 1
@@ -35,6 +37,7 @@ pub extern service AsrHost {
     fn get_caps(handle: u64, mut out_words: [u64]) -> u64 = "hex_asr_get_caps"
     fn set_language(handle: u64, lang: [u8]) -> u64 = "hex_asr_set_language"
     fn set_vocabulary(handle: u64, tsv: [u8]) -> u64 = "hex_asr_set_vocabulary"
+    fn retire_pending() -> u64 = "hex_asr_retire_pending"
     fn free_model(handle: u64) -> u64 = "hex_asr_free_model"
     fn run_offline(handle: u64, pcm: [f32], mut out: [u8]) -> i64 = "hex_asr_run_offline"
     fn stream_begin(handle: u64) -> u64 = "hex_asr_stream_begin"
@@ -42,6 +45,15 @@ pub extern service AsrHost {
     fn stream_finalize(handle: u64, mut out: [u8]) -> i64 = "hex_asr_stream_finalize"
     fn stream_reset(handle: u64) -> u64 = "hex_asr_stream_reset"
     fn submit_offline(handle: u64, job_id: u64, pcm: [f32]) -> u64 = "hex_asr_submit_offline"
+    fn submit_draft(handle: u64, job_id: u64, pcm: [f32]) -> u64 = "hex_asr_submit_draft"
+    fn cohere_warm() -> u64 = "hex_asr_cohere_warm"
+    fn pack_supported() -> u64 = "hex_mac_pack_supported"
+    fn pack_verify(path: [u8], manifest: [u8]) -> u64 = "hex_mac_pack_verify"
+    fn probe_open(path: [u8]) -> u64 = "hex_asr_probe_open"
+    fn probe_close() = "hex_asr_probe_close"
+    fn probe_submit(pcm: [f32], sizes: [u64], minimum: [u64], milli: u64) -> u64 = "hex_asr_probe_submit"
+    fn probe_poll(ticket: u64, mut scores: [f32], mut segments: [u64]) -> u64 = "hex_asr_probe_poll"
+    fn probe_cancel(ticket: u64) = "hex_asr_probe_cancel"
     fn submit_offline_timed(handle: u64, job_id: u64, pcm: [f32]) -> u64 = "hex_asr_submit_offline_timed"
     fn submit_stream_begin(handle: u64, job_id: u64) -> u64 = "hex_asr_submit_stream_begin"
     fn submit_stream_feed(handle: u64, job_id: u64, pcm: [f32]) -> u64 = "hex_asr_submit_stream_feed"
@@ -256,6 +268,7 @@ pub extern service StatusHost {
     fn write_file_atomic(path: [u8], data: [u8], max_bytes: u64, follow_parent: u64) -> u64 = "hex_mac_write_file_atomic"
     fn pick_open_file(title: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_pick_open_file"
     fn pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_pick_save_file"
+    fn show_release_notes(version: [u8], body: [u8]) -> u64 = "hex_mac_show_release_notes"
     fn show_error_dialog(title: [u8], body: [u8]) -> u64 = "hex_mac_show_error_dialog"
     fn file_drop_attach(title: [u8]) -> u64 = "hex_mac_file_drop_attach"
     fn file_drop_detach() = "hex_mac_file_drop_detach"
@@ -268,6 +281,9 @@ pub extern service StatusHost {
     fn download_start(job_id: u64, slot: u64, kind: u64, url: [u8], models_dir: [u8], filename: [u8], expected_bytes: u64, sha256_hex: [u8], user_agent: [u8]) -> u64 = "hex_mac_download_start"
     fn download_cancel() = "hex_mac_download_cancel"
     fn download_poll(mut out_words: [u64], mut err_out: [u8]) -> u64 = "hex_mac_download_poll"
+    fn pack_start(job: u64, slot: u64, dest: [u8], base: [u8], manifest: [u8], total: u64, agent: [u8]) -> u64 = "hex_mac_pack_start"
+    fn pack_cancel() = "hex_mac_pack_cancel"
+    fn pack_poll(mut words: [u64], mut err: [u8]) -> u64 = "hex_mac_pack_poll"
     fn jsc_load_bundle(bundle_json: [u8], entry_name: [u8], config_dir: [u8], trust_path: [u8], timeout_ms: u64, mut status_out: [u8], mut out_len: [u64]) -> u64 = "hex_mac_jsc_load_bundle"
     fn jsc_unload() = "hex_mac_jsc_unload"
     fn jsc_set_error(err: [u8]) = "hex_mac_jsc_set_error"
@@ -328,6 +344,37 @@ pub struct AsrResult {
     pub elapsed_us: u64
     pub ready_to_poll_us: u64
     pub text: str
+    pub heard_language: str = ""
+}
+
+/// Decode only at the public text boundary. The worker and retry queue keep
+/// the shim's short ISO code in one word, without allocating a second string.
+priv fn asr_language_from_word(code: u64) -> str {
+    if code == 0 { return "" }
+    let bytes: [u8; 8] = [0u8; 8]
+    let n: u64 = 0
+    let rest = code
+    while rest != 0 {
+        let b = (rest & 0xFFu64).to_u8()
+        if b == 0 { return "" }
+        bytes[n] = b
+        n += 1
+        rest = rest >> 8
+    }
+    slice_to_str_exact(bytes, n) ?? ""
+}
+
+/// Decode a successful poll, including results from four- and five-word hosts.
+pub fn AsrResult.from_poll(meta: [u64], buf: [u8], n: i64) -> Option<AsrResult> {
+    if n < 0 || meta.len() < 4 || n.to_u64() > buf.len() { return .None }
+    .Some(AsrResult {
+        job_id: meta[0],
+        kind: meta[1],
+        elapsed_us: meta[2],
+        ready_to_poll_us: if meta.len() >= 5 { meta[4] } else { 0 },
+        text: slice_to_str(buf, n.to_u64()),
+        heard_language: if meta.len() >= 6 { asr_language_from_word(meta[5]) } else { "" },
+    })
 }
 
 /// Synchronously loads a GGUF ASR model (`use_gpu = true` selects ggml-metal). Returns 0 on failure.
@@ -369,7 +416,7 @@ pub fn asr_run_offline(handle: u64, pcm: [f32]) -> Result<str, str> needs { hex_
 pub fn asr_poll(handle: u64) -> Option<AsrResult> needs { hex_host.AsrHost } {
     if handle == 0 { return .None }
     provide { Arena } {
-        let meta: [u64] = std.slice.new<u64>(5, 0)
+        let meta: [u64] = std.slice.new<u64>(6, 0)
         let buf: [u8] = std.slice.new<u8>(16_384, 0u8)
         let n = hex_host.AsrHost.poll_result(handle, mut meta, mut buf)
         if n == -2 {
@@ -378,30 +425,11 @@ pub fn asr_poll(handle: u64) -> Option<AsrResult> needs { hex_host.AsrHost } {
                 let need = meta[3] + 1024
                 let big: [u8] = std.slice.new<u8>(need, 0u8)
                 let n2 = hex_host.AsrHost.poll_result(handle, mut meta, mut big)
-                if n2 >= 0 {
-                    return .Some(AsrResult {
-                        job_id: meta[0],
-                        kind: meta[1],
-                        elapsed_us: meta[2],
-                        ready_to_poll_us: meta[4],
-                        text: slice_to_str(big, n2.to_u64()),
-                    })
-                }
-                if n2 != -2 { return .None }
+                if n2 != -2 { return AsrResult.from_poll(meta, big, n2) }
             }
             return .None
         }
-        if n < 0 {
-            .None
-        } else {
-            .Some(AsrResult {
-                job_id: meta[0],
-                kind: meta[1],
-                elapsed_us: meta[2],
-                ready_to_poll_us: meta[4],
-                text: slice_to_str(buf, n.to_u64()),
-            })
-        }
+        AsrResult.from_poll(meta, buf, n)
     }
 }
 

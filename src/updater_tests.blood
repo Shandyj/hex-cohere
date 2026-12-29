@@ -1,56 +1,99 @@
-/// Pure-Blood unit tests for updater eligibility gating, Release v1 config & signing policy,
-/// helper line codec, menu bar labeling, and General → Updates row visibility/routing.
+/// Blood beta eligibility, protocol transitions, update controls and idle gates.
 namespace hex
 
-test "updater_is_eligible strictly gates to replaceable non-translocated anomaly.hex Hex.app" {
-    assert updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "4.0.0-beta.1", true)
-    assert updater_is_eligible("anomaly.hex", "/Users/tester/Applications/Hex.app", "4.0.0", true)
-    assert !updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "4.0.0-beta.1", false)
-    assert !updater_is_eligible("com.kitlangton.blood-hex", "/Applications/Hex.app", "4.0.0-beta.1", true)
-    assert !updater_is_eligible("com.kitlangton.blood-hex.dev", "/Applications/Hex.app", "4.0.0-beta.1", true)
-    assert !updater_is_eligible("", "/Applications/Hex.app", "4.0.0-beta.1", true)
-    assert !updater_is_eligible("anomaly.hex", "/Applications/Blood Hex.app", "4.0.0-beta.1", true)
-    assert !updater_is_eligible("anomaly.hex", "/private/var/folders/x/AppTranslocation/ABC/d/Hex.app", "4.0.0-beta.1", true)
-    assert !updater_is_eligible("anomaly.hex", "/System/Applications/Hex.app", "4.0.0-beta.1", true)
-    assert !updater_is_eligible("anomaly.hex", "Hex.app", "4.0.0-beta.1", true)
-    assert !updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "0.0.0-dev+local", true)
-    assert !updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "not-a-version", true)
+test "updater_is_eligible excludes the official, Rust, renamed and unreplaceable apps" {
+    let path = "/Applications/Hex Metal.app"
+    let ver = "4.0.0-beta.16.3"
+    assert updater_is_eligible(METAL_BUNDLE_ID, path, ver, true)
+    assert updater_is_eligible(METAL_BUNDLE_ID, "/Volumes/Local/Applications/Hex Metal.app", ver, true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, path, ver, false)
+    assert !updater_is_eligible("anomaly.hex", path, ver, true)
+    assert !updater_is_eligible("anomaly.hex.test", path, ver, true)
+    assert !updater_is_eligible("com.kitlangton.blood-hex.dev", path, ver, true)
+    assert !updater_is_eligible("", path, ver, true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, "/Applications/Hex.app", ver, true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, "/private/var/folders/x/AppTranslocation/ABC/d/Hex Metal.app", ver, true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, "/System/Applications/Hex Metal.app", ver, true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, "Hex Metal.app", ver, true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, path, "4.0.0-beta.16", true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, path, "4.0.0-beta.16.dev", true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, path, "4.0.0-beta.16.1+local", true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, path, "4.0.0", true)
+    assert !updater_is_eligible(METAL_BUNDLE_ID, path, "4.0.0-beta.016.1", true)
+    assert parse_cli_args(["--internal-update-check"]) is .Err
+    assert parse_cli_args(["--internal-update-stage"]) is .Err
 }
 
-test "updater_config pins hex/desktop beta URL and exact notarized signing requirement" {
-    let cfg = updater_config("4.0.0-beta.1")
-    assert cfg.base_url == "https://anoma.ly/release"
-    assert cfg.app == "hex" && cfg.artifact == "desktop" && cfg.channel == "beta"
-    assert cfg.bundle_name == "Hex.app" && !cfg.allow_insecure_loopback
-    let url = try { release.manifest_url(cfg)? } catch { e => e.message() }
-    assert url == "https://anoma.ly/release/hex/desktop/beta.json"
-    assert cfg.signing.requirement() == "anchor apple generic and identifier \"anomaly.hex\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"5NZ4Q7NXJ4\" and notarized"
-}
-
-test "updater_parse_event validates protocol lines and rejects malformed records" {
+test "updater_parse_event binds the offer and rejects legacy records" {
+    let ver = "4.0.0-beta.16.3"
+    let token = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert updater_parse_event("ELIGIBLE") == .Some(.Eligible)
     assert updater_parse_event("UP_TO_DATE") == .Some(.UpToDate)
-    assert updater_parse_event("AVAILABLE\t4.0.0-beta.2") == .Some(.Available { version: "4.0.0-beta.2" })
-    assert updater_parse_event("STAGED\t4.0.0-beta.2") == .Some(.Staged { version: "4.0.0-beta.2" })
-    assert updater_parse_event("APPLIED\t4.0.0-beta.2") == .Some(.Applied { version: "4.0.0-beta.2" })
-    assert updater_parse_event("SWITCH\tstable") == .Some(.SwitchChannel { channel: "stable" })
+    assert updater_parse_event("AVAILABLE\t$ver\t$token") == .Some(.Available { version: ver.clone(), token: token.clone() })
+    assert updater_parse_event("STAGED\t$ver") == .Some(.Staged { version: ver.clone() })
+    assert updater_parse_event("APPLIED\t$ver") == .Some(.Applied { version: ver.clone() })
     assert updater_parse_event("ERROR\tdownload failed") == .Some(.Error { message: "download failed" })
-    assert updater_parse_event("ROLLBACK\t/Applications/.hex-update-x") == .Some(.Rollback { stage_dir: "/Applications/.hex-update-x" })
+    assert updater_parse_event("AVAILABLE\t$ver") is .None
+    assert updater_parse_event("AVAILABLE\t$ver\tbad") is .None
+    assert updater_parse_event("AVAILABLE\tbad-ver\t$token") is .None
+    assert updater_parse_event("APPLIED\t$ver\nELIGIBLE") is .None
+    assert updater_parse_event("STAGED\t$ver\tother") is .None
+    assert updater_parse_event("SWITCH\tstable") is .None
+    assert updater_parse_event("ROLLBACK\t/tmp/stage") is .None
+    assert updater_parse_event(" UP_TO_DATE") is .None
     assert updater_parse_event("") is .None
-    assert updater_parse_event("AVAILABLE\tbad-ver") is .None
-    assert updater_parse_event("AVAILABLE\t") is .None
-    assert updater_parse_event("UNKNOWN\t1.0.0") is .None
-    assert updater_parse_event("SWITCH\tBad_Channel") is .None
+}
+
+test "updater ignores out-of-order replies, failed exits and changed versions" {
+    let ver = "4.0.0-beta.16.3"
+    let rt = UpdaterRuntime { child_mode: UPD_CHILD_PROBE }
+    assert updater_event_allowed(rt, "", .Eligible, true)
+    assert !updater_event_allowed(rt, "", .Eligible, false)
+    assert !updater_event_allowed(rt, "", .UpToDate, true)
+    rt.child_mode = UPD_CHILD_CHECK
+    assert updater_event_allowed(rt, "", .UpToDate, true)
+    assert !updater_event_allowed(rt, ver, .Staged { version: ver.clone() }, false)
+    rt.child_mode = UPD_CHILD_STAGE
+    assert updater_event_allowed(rt, ver, .Staged { version: ver.clone() }, false)
+    assert !updater_event_allowed(rt, ver, .Staged { version: ver.clone() }, true)
+    assert !updater_event_allowed(rt, ver, .Applied { version: ver.clone() }, true)
+    rt.staged = true
+    assert !updater_event_allowed(rt, ver, .Applied { version: ver.clone() }, true)
+    rt.applying = true
+    assert !updater_event_allowed(rt, ver, .Applied { version: ver.clone() }, false)
+    assert !updater_event_allowed(rt, ver, .Applied { version: "4.0.0-beta.16.4" }, true)
+    assert updater_event_allowed(rt, ver, .Applied { version: ver.clone() }, true)
+}
+
+test "updater requires consent and rechecks idle after the helper exits" {
+    let rt = UpdaterRuntime { child_mode: UPD_CHILD_STAGE, staged: true }
+    assert !updater_can_apply(rt, false, true)
+    assert !updater_can_apply(rt, true, false)
+    assert updater_can_apply(rt, true, true)
+    assert !updater_can_restart(rt, true, true)
+    rt.applying = true
+    assert !updater_can_apply(rt, true, true)
+    assert !updater_can_restart(rt, true, true)
+    rt.staged = false
+    rt.applying = false
+    rt.child_mode = UPD_CHILD_NONE
+    assert !updater_can_restart(rt, true, true)
+    rt.applied = true
+    assert !updater_can_restart(rt, true, false)
+    assert !updater_can_restart(rt, false, true)
+    assert updater_can_restart(rt, true, true)
+    assert !updater_can_apply(rt, true, true)
 }
 
 test "updater menu item, Settings Updates row, and status menu TSV stay hidden when disabled" {
     assert updater_menu_item(UpdaterSnap {}) == ("", false)
     assert updater_next_cmd(UpdaterSnap {}) == .None
-    let u = UpdaterSnap { enabled: true, phase: .Idle, current_version: "4.0.0-beta.1" }
+    let u = UpdaterSnap { enabled: true, phase: .Idle, current_version: "4.0.0-beta.16.1" }
     assert updater_menu_item(u) == ("Check for Updates…", true)
     assert updater_next_cmd(u) == .Check
     u.phase = .Available
-    u.available_version = "4.0.0-beta.2"
-    assert updater_menu_item(u) == ("Update to 4.0.0-beta.2…", true)
+    u.available_version = "4.0.0-beta.16.2"
+    assert updater_menu_item(u) == ("Update to 4.0.0-beta.16.2…", true)
     assert updater_next_cmd(u) == .Install
     u.phase = .ReadyToRestart
     assert updater_menu_item(u) == ("Restart to Update…", true)
@@ -63,7 +106,7 @@ test "updater menu item, Settings Updates row, and status menu TSV stay hidden w
     st.height = 1200.0
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
     assert general_pref_count(snap) == 5
-    snap.updater = UpdaterSnap { enabled: true, phase: .Available, current_version: "4.0.0-beta.1", available_version: "4.0.0-beta.2" }
+    snap.updater = UpdaterSnap { enabled: true, phase: .Available, current_version: "4.0.0-beta.16.1", available_version: "4.0.0-beta.16.2" }
     assert general_pref_count(snap) == 6
     assert general_pref_kind_for(snap, 5) == PrefRow.Updates
     let lay = general_layout(st.width, snap, general_open_target(st))
@@ -77,6 +120,10 @@ test "updater menu item, Settings Updates row, and status menu TSV stay hidden w
         recents: [], model_names: [], active_model_idx: .None, mic_names: [], active_mic_idx: .None,
     }
     assert !build_status_menu_spec(msnap).contains("I\t24\t")
+    assert !build_status_menu_spec(msnap).contains("What’s New…")
+    msnap.release_notes_available = true
+    assert build_status_menu_spec(msnap).contains("I\t30\t0\t1\t\t\tWhat’s New…\n")
+    assert decode_menu_bar_tag(MENU_TAG_WHATS_NEW) == .WhatsNew
     msnap.update_item_label = "Check for Updates…"
     msnap.update_item_enabled = true
     assert build_status_menu_spec(msnap).contains("I\t24\t0\t1\t\t\tCheck for Updates…\n")
@@ -103,6 +150,9 @@ test "updater_idle_for_apply blocks on every active runtime state and allows idl
     assert !updater_idle_for_apply(UpdaterIdleGates { auto_submit: true }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { paste_restore: true }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { drop_busy: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { model_busy: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { router_busy: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { user_busy: true }, .Idle)
 
     // Every non-idle MeetingMenuState variant.
     assert !updater_idle_for_apply(idle, .Starting { stopping: false })

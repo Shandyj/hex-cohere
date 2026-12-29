@@ -24,6 +24,7 @@ priv struct LabsLayout {
     col_x: f32
     col_w: f32
     c1: ui.Rect
+    metal: ui.Rect
     c2: ui.Rect
     c3: ui.Rect
     bottom: f32
@@ -102,6 +103,12 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, flags: LabsP
     let c1 = ui.Rect.new(col_x, y, col_w, n1.to_f32() * lv_row_h)
     y = c1.y + c1.h + lv_sec_gap
 
+    let metal = ui.Rect.zero()
+    if snap.metal_controls {
+        metal = ui.Rect.new(col_x, y, col_w, 6.0 * lv_row_h)
+        y = metal.y + metal.h + lv_sec_gap
+    }
+
     let n2: u64 = 3 // spoken_formatting, spoken_symbols, stop_phrase
     let r_stop_phrase: i64 = -1
     if snap.stop_phrase_enabled {
@@ -134,10 +141,11 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, flags: LabsP
     let c2 = ui.Rect.new(col_x, y, col_w, n2.to_f32() * lv_row_h)
     y = c2.y + c2.h + lv_sec_gap
 
-    let c3 = ui.Rect.new(col_x, y, col_w, lv_c3_row_count().to_f32() * lv_row_h)
+    let count = lv_c3_row_count() + (if snap.library_available { 1 } else { 0 })
+    let c3 = ui.Rect.new(col_x, y, col_w, count.to_f32() * lv_row_h)
     let bottom = (c3.y + scroll_y) + c3.h + DS_SPACE_4
     LabsLayout {
-        col_x, col_w, c1, c2, c3, bottom,
+        col_x, col_w, c1, metal, c2, c3, bottom,
         r_unload_min, r_hide_menu_bar, r_hud_height, r_hud_gap, r_share_shortcut, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
         r_filler, r_tech, r_period, r_sig, r_clip,
     }
@@ -181,6 +189,11 @@ priv fn lv_stop_btn_rect(row: ui.Rect, phrase: str) -> ui.Rect {
     let lbl = if phrase.trim().len() > 0 { phrase.clone() } else { DEFAULT_STOP_PHRASE.clone() }
     let bw = hex_dsp.f32_clamp(push_button_w("", lbl), 84.0, 220.0)
     ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_BUTTON_H) * 0.5, bw, DS_BUTTON_H)
+}
+
+priv fn lv_metal_preset_rect(row: ui.Rect) -> ui.Rect {
+    let w = push_button_w("", "Use Q")
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - w, row.y + (row.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
 }
 
 @budget(max_heap_allocs: 0)
@@ -311,6 +324,17 @@ priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, 
         return .Some(.ToggleShareDictationShortcut)
     }
 
+    if snap.metal_controls {
+        if metal_preset_name(snap.labs) != "q" && rect_contains(lv_metal_preset_rect(group_row_rect(lay.metal, 0, lv_row_h)), x, y) {
+            return .Some(.ApplyMetalQ)
+        }
+        if lv_row_hit_toggle(group_row_rect(lay.metal, 1, lv_row_h), x, y) { return .Some(.ToggleMetalPauseDrafts) }
+        if lv_row_hit_toggle(group_row_rect(lay.metal, 2, lv_row_h), x, y) { return .Some(.ToggleMetalReleaseDrafts) }
+        if lv_row_hit_toggle(group_row_rect(lay.metal, 3, lv_row_h), x, y) { return .Some(.ToggleMetalSilero) }
+        if lv_row_hit_toggle(group_row_rect(lay.metal, 4, lv_row_h), x, y) { return .Some(.ToggleMetalPrewarm) }
+        if lv_row_hit_toggle(group_row_rect(lay.metal, 5, lv_row_h), x, y) { return .Some(.ToggleMetalDiagnostics) }
+    }
+
     // Section 2: Speech & Text
     if lv_row_hit_toggle(group_row_rect(lay.c2, 0, lv_row_h), x, y) { return .Some(.ToggleSpokenFormatting) }
     if lv_row_hit_toggle(group_row_rect(lay.c2, 1, lv_row_h), x, y) { return .Some(.ToggleSpokenSymbols) }
@@ -329,6 +353,9 @@ priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, 
     if lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_clip, lv_row_h), x, y) { return .Some(.ToggleClipboardPhrase) }
 
     // Section 3: History, Meetings & Captures
+    if snap.library_available && lv_row_hit_toggle(group_row_rect(lay.c3, lv_c3_row_count(), lv_row_h), x, y) {
+        return .Some(.ToggleLocalHistorySync)
+    }
     if lv_row_hit_toggle(group_row_rect(lay.c3, 0, lv_row_h), x, y) { return .Some(.ToggleHistoryStatsStrip) }
     if lv_row_hit_toggle(group_row_rect(lay.c3, 1, lv_row_h), x, y) { return .Some(.ToggleMeetingExcludeDictation) }
     if host_overlays_supported() {
@@ -461,6 +488,44 @@ priv fn lv_draw_hud_gap_row(
     draw_push_button(mut fb, mut tb, gr.plus, clip, "", "+", ButtonTone.Plain, ptr.on(gr.plus), pal)
 }
 
+priv fn lv_draw_metal(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, clip: ui.Rect,
+    l: LabsSettings, state: LabsUiState, ptr: Pointer, pal: Palette,
+) {
+    if card.y + card.h < clip.y || card.y - lv_sec_gap > clip.y + clip.h { return }
+    draw_section_label(mut fb, mut tb, card, clip, "Cohere Metal · Full and Nano", pal)
+    draw_group(mut fb, card, clip, pal)
+    draw_group_separators(mut fb, card, 6, lv_row_h, clip, pal)
+    let row = group_row_rect(card, 0, lv_row_h)
+    let btn = lv_metal_preset_rect(row)
+    let tw = hex_dsp.f32_max(btn.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+    let selected = metal_preset_name(l) == "q"
+    let title = if selected { "Q preset selected" } else { "Custom settings" }
+    draw_row_icon_text(mut fb, mut tb, row, tw, clip, "slider.horizontal.3", title, "Q enables both drafts, Silero and prewarming", pal)
+    if selected {
+        push_symbol(mut fb, mut tb, row_switch_rect(row), clip, "checkmark", 13.0, ICON_WEIGHT_MEDIUM, pal.accent)
+    } else {
+        draw_push_button(mut fb, mut tb, btn, clip, "", "Use Q", ButtonTone.Plain, ptr.on(btn), pal)
+    }
+    lv_draw_toggle(mut fb, mut tb, card, 1, clip, "pause.circle", "Adaptive pause drafts", "Start a draft during a quiet pause while you hold the key", l.metal_pause_drafts, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, card, 2, clip, "keyboard", "Key-up drafts", "Start a draft on release if no pause draft is usable", l.metal_release_drafts, ptr, pal)
+    let detail = if !l.metal_pause_drafts && !l.metal_release_drafts {
+        "Used only when a draft is enabled"
+    } else if l.metal_silero && state.metal_probe_unavailable {
+        "Detector unavailable. Dictation will use the full recording."
+    } else {
+        "Check for final words on the CPU before reusing a draft"
+    }
+    lv_draw_toggle(mut fb, mut tb, card, 3, clip, "waveform", "Silero verification", detail, l.metal_silero, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, card, 4, clip, "memorychip", "Prewarm the model", "Load at launch and keep the model warm during capture", l.metal_prewarm, ptr, pal)
+    let diagnostics = if l.metal_diagnostics && !state.metal_last_decision.is_empty() {
+        state.metal_last_decision.clone()
+    } else {
+        "Log local timings and draft decisions without audio or text"
+    }
+    lv_draw_toggle(mut fb, mut tb, card, 5, clip, "timer", "Performance diagnostics", diagnostics, l.metal_diagnostics, ptr, pal)
+}
+
 priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
     draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Labs, pal)
     let rr = labs_reset_rect(st.width)
@@ -507,6 +572,8 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_share_shortcut.to_u64(), clip, "keyboard", "Share dictation shortcut with other apps", "Lets apps like Discord see your dictation shortcuts too.", l.share_dictation_shortcut, ptr, pal)
     }
 
+    if snap.metal_controls { lv_draw_metal(mut fb, mut tb, lay.metal, clip, l, st.labs_ui, ptr, pal) }
+
     // Section 2: Speech & Text
     let n2 = (lay.c2.h / lv_row_h).to_u64()
     draw_section_label(mut fb, mut tb, lay.c2, clip, "Speech & Text", pal)
@@ -544,7 +611,12 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     let c3_title = if host_overlays_supported() { "History, Meetings & Captures" } else { "History & Meetings" }
     draw_section_label(mut fb, mut tb, lay.c3, clip, c3_title, pal)
     draw_group(mut fb, lay.c3, clip, pal)
-    draw_group_separators(mut fb, lay.c3, lv_c3_row_count(), lv_row_h, clip, pal)
+    let extra = if snap.library_available { 1u64 } else { 0u64 }
+    draw_group_separators(mut fb, lay.c3, lv_c3_row_count() + extra, lv_row_h, clip, pal)
+    if snap.library_available {
+        lv_draw_toggle(mut fb, mut tb, lay.c3, lv_c3_row_count(), clip, "arrow.triangle.2.circlepath", "Sync local Hex history",
+            "Import from configured apps. Keep recordings controls audio.", l.local_history_sync, ptr, pal)
+    }
     lv_draw_toggle(mut fb, mut tb, lay.c3, 0, clip, "chart.bar", "History stats strip", "Show transcript count, word total, and WPM in History", l.history_stats_strip, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c3, 1, clip, "person.2.slash", "Exclude dictation from meetings", "Skip sending mic audio to an active meeting while dictating", l.meeting_exclude_dictation, ptr, pal)
     if host_overlays_supported() {

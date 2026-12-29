@@ -473,6 +473,7 @@ priv fn sync_live_status_menu(
         can_restore_capture: st.recent_captures.len() > 0,
         recent_captures: clone_recent_captures(st.recent_captures.view_of()),
         shortcuts_paused: paused,
+        release_notes_available: ls.release_notes_available,
         update_item_label: upd_lbl,
         update_item_enabled: upd_en,
         app_name: ls.app_name.clone(),
@@ -496,6 +497,7 @@ priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsql
         match act {
             MenuBarAction.None => break
             MenuBarAction.Quit => { let _ = request_live_quit(mut app, events.view_of()) }
+            MenuBarAction.WhatsNew => present_release_notes(mut app, mut db)
             MenuBarAction.UpdateAction => request_updater_action(mut app)
             MenuBarAction.ToggleDictate => {
                 let active = app.machine.is_active()

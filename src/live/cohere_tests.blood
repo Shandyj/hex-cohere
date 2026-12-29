@@ -1,0 +1,167 @@
+namespace hex
+
+test "Cohere Metal opt-in is exact and macOS only" {
+    assert is_cohere_metal_model("/fixtures/cohere-metal-full-q8q4-head-q8") == std.os.macos()
+    assert is_cohere_metal_model("cohere-metal-nano-q8q4") == std.os.macos()
+    assert !is_cohere_metal_model("cohere-metal-nano-q8q4.gguf")
+    assert !is_cohere_metal_model("cohere-metal-full-q8")
+    assert !is_cohere_metal_model("/cohere-metal-nano-q8q4/weights.bin")
+    assert asr_backend_tag(3) == "cohere-metal" && asr_backend_tag(1) == "metal"
+}
+
+test "Cohere warm cadence coalesces busy ticks and stops at release" {
+    let c = CohereCapture {}
+    assert !cohere_warm_due(mut c, 10, false)
+    c.enabled = true
+    assert cohere_warm_due(mut c, 10, false)
+    assert !cohere_warm_due(mut c, COHERE_WARM_NS, false)
+    assert !cohere_warm_due(mut c, 10 + COHERE_WARM_NS, true)
+    assert cohere_warm_due(mut c, 20 + COHERE_WARM_NS, false)
+    c.released = 1000
+    assert !cohere_warm_due(mut c, 4 * COHERE_WARM_NS, false)
+}
+
+test "Cohere pause admits real room tone and rejects a faint onset even in a partial packet" {
+    let pcm: Vec<f32> = []
+    pp_noise(mut pcm, 100, -64.0, 1)
+    pp_speech(mut pcm, 1400, 2)
+    pp_noise(mut pcm, 300, -59.0, 3)
+    let c = CohereCapture { enabled: true, full: true }
+    let planner = LivePausePlanner.new()
+    let out: Vec<AudioChunkSpan> = []
+    cohere_plan(mut c, mut planner, pcm.view_of(), mut out)
+    assert out.is_empty()
+    let .Some(room) = cohere_candidate(c, pcm.view_of(), false) else {
+        assert false
+        return
+    }
+    assert !room.draft_only
+    c.room = room
+    c.cut = pcm.len()
+    c.checked = c.cut
+    c.pause = true
+    pp_noise(mut pcm, 200, -59.0, 4)
+    c.released = pcm.len()
+    pp_noise(mut pcm, 80, -59.0, 5)
+    assert cohere_check_tail(mut c, pcm.view_of())
+    assert !cohere_fresh(c, pcm.len() - 1, 0)
+    assert !cohere_fresh(c, pcm.len(), 320)
+    assert cohere_fresh(c, pcm.len(), 0)
+    assert !audio_has_speech(pcm.view_of()[c.cut..pcm.len()])
+    pp_noise(mut pcm, 4, -46.0, 6)
+    assert !cohere_check_tail(mut c, pcm.view_of())
+    pcm.push(std.f32.NAN)
+    assert cohere_room(pcm.view_of()[c.cut..pcm.len()], true) is .None
+}
+
+test "only Full overlaps a noisier room, waits 160 ms, rejects a rising floor and resumed speech" {
+    let pcm: Vec<f32> = []
+    pp_speech(mut pcm, 1400, 11)
+    pp_noise(mut pcm, 300, -47.0, 12)
+    let c = CohereCapture { enabled: true, voiced: 16_000 }
+    assert cohere_candidate(c, pcm.view_of(), true) is .None
+    c.full = true
+    assert cohere_candidate(c, pcm.view_of(), false) is .None
+    let .Some(room) = cohere_candidate(c, pcm.view_of(), true) else {
+        assert false
+        return
+    }
+    assert room.draft_only
+    c.room = room
+    c.cut = pcm.len()
+    c.checked = c.cut
+    c.released = c.cut
+    pp_noise(mut pcm, 80, -47.0, 13)
+    assert cohere_check_tail(mut c, pcm.view_of())
+    assert !cohere_fresh(c, pcm.len(), 0)
+    pp_noise(mut pcm, 80, -47.0, 14)
+    assert cohere_check_tail(mut c, pcm.view_of())
+    assert cohere_fresh(c, pcm.len(), 0)
+    assert !audio_has_speech(pcm.view_of()[c.cut..pcm.len()])
+    pp_speech(mut pcm, 200, 15)
+    assert !cohere_check_tail(mut c, pcm.view_of())
+    let rising: Vec<f32> = []
+    pp_noise(mut rising, 180, -85.0, 16)
+    pp_noise(mut rising, 60, -52.0, 17)
+    assert cohere_room(rising.view_of(), true) is .None
+}
+
+test "Cohere 35 s boundary, earliest quiet cut, full pause and no reordered or overlapping spans" {
+    let pcm: Vec<f32> = []
+    pp_noise(mut pcm, 35_000, -20.0, 41)
+    for i in (32 * 16_000)..(32 * 16_000 + 1600) { pcm[i] = 0.0 }
+    let c = CohereCapture { enabled: true }
+    let p = LivePausePlanner.new()
+    let out: Vec<AudioChunkSpan> = []
+    cohere_plan(mut c, mut p, pcm.view_of(), mut out)
+    assert out.is_empty()
+    pcm.push(0.0)
+    cohere_plan(mut c, mut p, pcm.view_of(), mut out)
+    assert out.len() == 1 && out[0].start == 0 && out[0].end == 32 * 16_000
+    pp_noise(mut pcm, 39_000, -20.0, 42)
+    cohere_plan(mut c, mut p, pcm.view_of(), mut out)
+    if p.take_tail() is .Some(tail) { out.push(tail) }
+    let through: u64 = 0
+    for span in out {
+        assert span.start == through && span.end > through && span.end - through <= COHERE_WINDOW
+        through = span.end
+    }
+    assert out.len() == 3 && through == pcm.len()
+    let full = CohereCapture { enabled: true, full: true }
+    let plan = LivePausePlanner.new()
+    let pieces: Vec<AudioChunkSpan> = []
+    let speech: Vec<f32> = []
+    pp_speech(mut speech, 17_200, 51)
+    pp_noise(mut speech, 1100, -64.0, 52)
+    cohere_plan(mut full, mut plan, speech.view_of(), mut pieces)
+    assert pieces.len() == 1 && pieces[0].end == 17_750 * 16
+}
+
+test "Cohere draft remains private until verified, stale arrivals and dropped audio cannot finish" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        let gen = app.machine.gen
+        app.machine.is_tap_mode = false
+        app.pauses.gen = gen
+        app.pauses.recording = true
+        app.pauses.metal = CohereCapture { enabled: true, cut: 8000, checked: 8000, language: app.settings.model_lang.clone() }
+        let evs: Vec<Event> = []
+        let result = HostAsrEvent { job_id: gen, kind: .DraftFinal, text: "synthetic", elapsed_us: 1200, ready_to_poll_us: 0 }
+        cohere_result(mut app, result, 500, mut evs)
+        assert evs.is_empty() && app.pauses.metal.text == "synthetic"
+        app.audio.last_dropped = 1
+        cohere_observe(mut app, 600, false)
+        assert app.pauses.metal.cut == 0 && app.pauses.metal.blocked
+        cohere_result(mut app, result, 700, mut evs)
+        assert evs.is_empty() && app.pauses.metal.text.is_empty()
+        app.audio.last_dropped = 0
+        app.pauses.metal = CohereCapture { enabled: true, cut: 11840, checked: 11840, released: 11840, language: app.settings.model_lang.clone() }
+        app.machine.phase = .Finalizing
+        app.machine.waiting_offline = true
+        pp_speech(mut app.audio.captured_16k, 500, 1)
+        for _ in 0..(240 * 16 + COHERE_FRESH) { app.audio.captured_16k.push(0.0) }
+        assert cohere_use_draft(mut app, gen, 800, mut evs)
+        assert evs.is_empty() && app.pauses.metal.verified
+        cohere_result(mut app, result, 900, mut evs)
+        assert evs.len() == 1 && evs[0] is Event.OfflineFinished { text, ok: true, .. } && text == "synthetic"
+        cohere_result(mut app, result, 1000, mut evs)
+        assert evs.len() == 1
+        evs.clear()
+        app.pauses.gen = gen
+        app.pauses.metal = CohereCapture { enabled: true, cut: 11840, checked: 11840, released: 11840, language: app.settings.model_lang.clone() }
+        app.chunks.gen = gen
+        app.chunks.next_idx = 1
+        cohere_result(mut app, result, 1100, mut evs)
+        assert !cohere_use_draft(mut app, gen, 1200, mut evs)
+        assert evs.is_empty() && app.chunks.next_idx == 1 && app.chunks.parts.is_empty()
+        app.chunks.reset()
+        app.pauses.metal = CohereCapture { enabled: true, cut: 11840, checked: 11840, released: 11840, language: app.settings.model_lang.clone() }
+        assert cohere_use_draft(mut app, gen, 1300, mut evs)
+        let failed = HostAsrEvent { job_id: gen, kind: .DraftError, text: "", elapsed_us: 100, ready_to_poll_us: 0 }
+        cohere_result(mut app, failed, 1400, mut evs)
+        // The ordinary offline retry has no model handle in this fixture.
+        assert evs.len() == 1 && evs[0] is Event.ErrorOccurred
+    }
+}

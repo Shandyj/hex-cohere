@@ -1,0 +1,145 @@
+/// Pure probability vectors and simulated worker receipts. No model or mic.
+namespace hex
+
+test "Silero room needs real scores below the half threshold, including the last partial frame" {
+    assert probe_frames(3840) == 8 && probe_frames(5120) == 10 && probe_frames(5121) == 11
+    assert probe_room_quiet([0.0f32, 0.1999f32])
+    assert !probe_room_quiet([])
+    assert !probe_room_quiet([0.0f32, 0.2f32])
+    assert !probe_room_quiet([0.0f32, std.f32.NAN])
+    assert !probe_room_quiet([-0.01f32])
+    assert probe_word_gain([0.0f32]) == 1.0
+    assert probe_word_gain([0.001f32, -0.001f32]) == 32.0
+    assert probe_word_gain([0.5f32, -0.5f32]) == 1.0
+}
+
+test "Silero matches Rust final-pair, earlier word, isolated peak and invalid result decisions" {
+    assert probe_words([0.8f32, 0.6f32, 0.07f32]) is .Earlier
+    assert probe_words([0.0f32, 0.45f32, 0.41f32]) is .Ongoing
+    assert probe_words([0.8f32, 0.6f32, 0.0f32, 0.8f32, 0.9f32]) is .Ongoing
+    assert probe_words([0.95f32]) is .Quiet
+    assert probe_words([0.8f32, 0.0f32, 0.6f32]) is .Quiet
+    assert probe_words([0.4f32, 0.4f32]) is .Ongoing
+    assert probe_words([]) is .Invalid
+    assert probe_words([std.f32.NAN]) is .Invalid
+    let quiet = [0.0f32, 0.01f32]
+    let word = [0.6f32, 0.5f32]
+    assert probe_tail_decision(quiet, 0, quiet, quiet, true, false) == 1
+    assert probe_tail_decision(quiet, 1, quiet, quiet, true, false) == 116
+    assert probe_tail_decision(quiet, 0, [0.8f32, 0.4f32, 0.1f32], quiet, true, false) == 117
+    assert probe_tail_decision(quiet, 0, word, quiet, true, false) == 118
+    assert probe_tail_decision(quiet, 1, quiet, word, false, true) == 119
+    assert probe_tail_decision([0.21f32], 0, quiet, quiet, true, false) == 120
+    assert probe_tail_decision(quiet, 0, quiet, quiet, false, false) == 121
+    assert probe_tail_decision(quiet, 0, quiet, quiet, true, true) == 123
+    assert probe_tail_decision(quiet, 0, [], quiet, true, false) == 125
+}
+
+priv fn probe_test_release(mut app: LiveRuntime) {
+    let t = app.audio.last_audio_ns
+    let _ = app.machine.step(.StopRequested { t_ns: t })
+    app.pauses.metal.released = app.audio.captured_16k.len()
+    app.pauses.metal.probe = CohereProbe {
+        enabled: true, phase: .AwaitingAudio, start_ns: t, due_ns: t + 80 * NS_PER_MS,
+    }
+}
+
+test "Silero only releases the exact verified prefix once for a pause or its key-up retry" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        for retry in [false, true] {
+            adaptive_take(mut app, retry)
+            app.pauses.metal.probe.enabled = true
+            adaptive_accept(mut app, false)
+            let events: Vec<Event> = []
+            if retry {
+                adaptive_packet(mut app, 100, -20.0)
+                assert !app.pauses.metal.blocked && app.pauses.metal.cut == 0
+                for _ in 0..3 { adaptive_packet(mut app, 100, -65.0) }
+                adaptive_accept(mut app, true)
+                cohere_result(mut app, adaptive_receipt(1, "partial"), app.audio.last_audio_ns, mut events)
+                assert app.pauses.metal.text.is_empty()
+            }
+            probe_test_release(mut app)
+            let now = app.audio.last_audio_ns + 80 * NS_PER_MS
+            let id = cohere_job(app.pauses, !retry)
+            cohere_result(mut app, adaptive_receipt(id, "complete final word"), now, mut events)
+            pp_noise(mut app.audio.captured_16k, 80, -65.0, 87)
+            let end = app.audio.captured_16k.len()
+            assert !probe_exact(app.pauses.metal, end)
+            app.pauses.metal.probe.phase = .Verified
+            app.pauses.metal.probe.snapshot = end
+            app.pauses.metal.checked = end
+            assert probe_exact(app.pauses.metal, end)
+            assert !probe_exact(app.pauses.metal, end + 1)
+            let _ = app.machine.step(.Tick { t_ns: now })
+            assert cohere_use_draft(mut app, 2, now, mut events)
+            assert !cohere_use_draft(mut app, 2, now, mut events)
+            assert events.len() == 1 && events[0] is Event.OfflineFinished { text, .. } && text == "complete final word"
+        }
+    }
+}
+
+test "Silero missing audio and unavailable VAD return immediately to the natural deadline" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        // Empty selects the packaged detector. Use a missing explicit path.
+        assert !host_probe_open("/nonexistent/absent-detector.gguf")
+        assert !host_probe_open("relative.gguf")
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        adaptive_take(mut app, false)
+        app.pauses.metal.probe.enabled = true
+        let t = COHERE_TEST_NS
+        let _ = app.machine.step(.StopRequested { t_ns: t })
+        cohere_transition(mut app, .StopRequested { t_ns: t }, t)
+        assert app.pauses.metal.blocked && app.pauses.metal.probe.code == 112
+        assert app.machine.next_deadline_ns() == .Some(t + 50 * NS_PER_MS)
+        adaptive_take(mut app, true)
+        adaptive_accept(mut app, true)
+        probe_test_release(mut app)
+        probe_progress(mut app, t + 50 * NS_PER_MS)
+        assert app.pauses.metal.blocked && app.pauses.metal.probe.code == 113
+        assert app.machine.draft_due_ns == 0 && app.machine.vad_wake_ns == 0
+        assert app.machine.next_deadline_ns() == .Some(t + 50 * NS_PER_MS)
+    }
+}
+
+test "Silero word growth, ambiguous late audio and cancelled verdicts never release stale text" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        for code in [117u64, 118u64, 119u64, 123u64] {
+            adaptive_take(mut app, true)
+            adaptive_accept(mut app, true)
+            probe_test_release(mut app)
+            let k = app.pauses.metal.released
+            pp_speech(mut app.audio.captured_16k, 80, 123)
+            probe_reject(mut app, code)
+            assert app.pauses.metal.cut == 0 && app.audio.captured_16k.len() == k + 1280
+            let expected: u64 = if code == 118 || code == 119 { 420 } else { 160 }
+            assert app.machine.tail_due_ns == COHERE_TEST_NS + expected * NS_PER_MS
+            let events: Vec<Event> = []
+            cohere_result(mut app, adaptive_receipt(2, "cut"), COHERE_TEST_NS, mut events)
+            assert events.is_empty() && app.pauses.metal.text.is_empty()
+        }
+        for repress in [false, true] {
+            adaptive_take(mut app, false)
+            probe_test_release(mut app)
+            app.pauses.metal.probe.phase = .CheckingRoom
+            app.pauses.metal.probe.ticket = 91
+            let t = COHERE_TEST_NS + NS_PER_MS
+            app.machine.vad_wake_ns = t
+            let ev: Event = if repress {
+                .StartRequested { is_tap_mode: false, app_bundle: "", t_ns: t }
+            } else { .CancelRequested { t_ns: t } }
+            let _ = app.machine.step(ev)
+            cohere_transition(mut app, ev, t)
+            assert app.pauses.metal.probe.ticket == 0 && app.pauses.metal.blocked
+            assert app.machine.vad_wake_ns == 0
+        }
+    }
+}

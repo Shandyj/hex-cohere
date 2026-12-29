@@ -8,7 +8,26 @@
 ///   blood-hex --version | --help
 namespace hex
 
-priv const HEX_VERSION: str = "0.1.0-blood"
+priv const HEX_VERSION: str = "4.0.0-beta.18.3"
+priv const METAL_BUNDLE_ID: str = "com.shandyj.hex-metal.blood"
+priv const METAL_PROFILE: str = "Library/Application Support/Hex Metal"
+
+priv fn metal_profile_dir(path: str) -> bool {
+    path.ends_with("/${METAL_PROFILE}")
+}
+
+priv fn config_override(db_path: str) -> str needs { std.sys.Env } {
+    let dir = path_dirname(db_path)
+    env_or("HEX_CONFIG_DIR", if metal_profile_dir(dir) { path_join(dir, "config") } else { "" })
+}
+
+priv fn live_socket_path(dir: str, home: str) -> str {
+    let normal = path_join(dir, "ctl.sock")
+    if metal_profile_dir(dir) && normal.len() > 103 && home.starts_with("/") {
+        return path_join(home, ".hex-metal.sock")
+    }
+    normal
+}
 
 priv fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
     match std.sys.Env.var(key) {
@@ -58,6 +77,9 @@ priv fn is_windows_release_exe_path(exe_path: str) -> bool {
 }
 
 priv fn default_home_dir_for_exe_channel(home: str, exe_path: str, channel: str) -> str {
+    if exe_path.ends_with("/Hex Metal.app/Contents/MacOS/blood-hex") {
+        return std.path.join_in(.Posix, home, METAL_PROFILE)
+    }
     let ch = std.text.lower(channel.trim())
     let is_release = if ch == "release" {
         true
@@ -86,6 +108,7 @@ priv fn default_home_dir_for_exe(home: str, exe_path: str) -> str {
 
 /// User-facing app name for the running bundle (`"Hex"` for `anomaly.hex`, else `"Blood Hex"`).
 priv fn hex_bundle_display_name(bundle_id: str) -> str {
+    if bundle_id == METAL_BUNDLE_ID { return "Hex Metal" }
     if bundle_id == UPDATER_BUNDLE_ID { "Hex" } else { "Blood Hex" }
 }
 
@@ -98,7 +121,7 @@ priv fn exe_path() -> str needs { std.os.Libc } {
 }
 
 /// Resolves and creates the default DB directory lazily (never runs for `--help` / `--version`).
-priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc, hex_host.StatusHost, hex_host.PasteHost } {
     if explicit is .Some(p) {
         return .Ok(p.clone())
     }
@@ -110,12 +133,20 @@ priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.s
         if home.len() == 0 {
             return .Err("home directory (HOME/USERPROFILE) and BLOOD_HEX_HOME are unset; pass --db PATH explicitly")
         }
-        default_home_dir_for_exe_channel(home, exe_path(), env_or("BLOOD_HEX_CHANNEL", ""))
+        // A Finder copy may have a numeric suffix. Keep its history with the same bundle ID.
+        if std.os.macos() && host_bundle_id() == METAL_BUNDLE_ID {
+            std.path.join_in(.Posix, home, METAL_PROFILE)
+        } else {
+            default_home_dir_for_exe_channel(home, exe_path(), env_or("BLOOD_HEX_CHANNEL", ""))
+        }
     }
     try {
         std.sys.Fs.make_dir_all(dir)?
     } catch {
         std.sys.IoError { .. } => return .Err("failed to create state directory: ${dir}")
+    }
+    if metal_profile_dir(dir) && !host_chmod_private(dir, true) {
+        return .Err("could not secure Hex Metal application data")
     }
     .Ok(path_join(dir, "history.sqlite"))
 }
@@ -174,8 +205,6 @@ priv struct CliOptions {
     router_args: Vec<str> = []
     run_vocab_cli: u8 = 0
     vocab_args: Vec<str> = []
-    run_updater_cli: u8 = 0
-    updater_args: Vec<str> = []
 }
 
 priv fn need_arg(args: Vec<str>, mut i: u64, flag: str) -> Result<str, str> {
@@ -428,13 +457,7 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
                 o.hist_query = args[i].clone()
             }
         } else if a == "--internal-update-check" || a == "--internal-update-stage" {
-            o.run_updater_cli = if a == "--internal-update-stage" { 2u8 } else { 1u8 }
-            let k = i + 1
-            while k < args.len() {
-                o.updater_args.push(args[k].clone())
-                k += 1
-            }
-            return .Ok(o)
+            return .Err("Legacy update helper disabled")
         } else if a.starts_with("-psn_") {
             // macOS LaunchServices legacy process serial number argument — ignore safely.
             ()
@@ -448,8 +471,8 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
 
 pub fn run_main() -> u8
     needs {
-        std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random,
-        std.os.Libc, release.Darwin, ui.WindowHost, ui.WaylandHost, CompanionResizeSym,
+        std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process,
+        std.os.Libc, ui.WindowHost, ui.WaylandHost, CompanionResizeSym,
         hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost,
         hex_net.Ctl, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery,
     }
@@ -468,13 +491,6 @@ pub fn run_main() -> u8
     if opts.show_version {
         println("blood-hex ${host_app_version()}")
         return 0u8
-    }
-    if opts.run_updater_cli > 0 {
-        if std.os.target_os() == 1u8 {
-            return cmd_updater_internal(opts.run_updater_cli == 2u8, opts.updater_args.view_of())
-        }
-        write_upd_line("ERROR\tIn-app updater is only supported on macOS")
-        return 1u8
     }
 
     let model_pinned = opts.model_path is .Some || env_or("BLOOD_HEX_MODEL", "").len() > 0
@@ -535,7 +551,7 @@ pub fn run_main() -> u8
         let mroot = opts.mcp_meetings_dir ?? default_meetings_root_for_db(db_path)
         cmd_meeting_mcp_stdio(mroot)
     } else if opts.run_commands_cli {
-        cmd_commands_cli(opts.commands_args.view_of(), db_path, std.sys.home_dir() ?? "", env_or("HEX_CONFIG_DIR", ""))
+        cmd_commands_cli(opts.commands_args.view_of(), db_path, std.sys.home_dir() ?? "", config_override(db_path))
     } else if opts.run_meetings_cli {
         cmd_meetings_cli(opts.meetings_args.view_of(), db_path, model_path, MeetingCliFlags { use_gpu: opts.use_gpu, no_model: opts.no_model })
     } else if opts.setting_key is .Some(sk) {
@@ -554,7 +570,7 @@ pub fn run_main() -> u8
     } else {
         let default_sock: Option<str> = match opts.sock_path {
             .Some(s) => .Some(s)
-            .None => .Some(path_join(path_dirname(db_path), "ctl.sock"))
+            .None => .Some(live_socket_path(path_dirname(db_path), std.sys.home_dir() ?? ""))
         }
         run_live_app(LiveLaunchOptions {
             model_pinned,

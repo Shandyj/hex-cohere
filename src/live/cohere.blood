@@ -1,0 +1,458 @@
+/// Single-engine Cohere Metal capture. Permanent spans and disposable drafts
+/// share the existing FIFO. Only an offline final may reach the text pipeline.
+namespace hex
+
+priv const COHERE_WINDOW: u64 = 35 * 16_000
+priv const COHERE_PAUSE_WINDOW: u64 = 10 * 16_000
+priv const COHERE_FRESH: u64 = 80 * 16
+priv const COHERE_WARM_NS: u64 = 200 * NS_PER_MS
+
+@derive(Copy)
+priv struct CohereRoom {
+    // Frozen before the draft. Never let a new syllable set its own floor.
+    floor_db: f32 = -90.0
+    draft_only: bool = false
+}
+
+priv struct CohereCapture {
+    enabled: bool = false
+    adaptive: bool = false
+    pause_drafts: bool = true
+    release_drafts: bool = true
+    prewarm: bool = true
+    diagnostics: bool = false
+    pause_submitted: bool = false
+    release_submitted: bool = false
+    probe: CohereProbe = CohereProbe {}
+    // One pause attempt. A veto leaves the key-up id unused.
+    pause_cut: u64 = 0
+    last_nonquiet: u64 = 0
+    valid_through: u64 = 0
+    verified_end: u64 = 0
+    owner: u64 = 0
+    full: bool = false
+    next_warm_ns: u64 = 0
+    frames: hex_dsp.SpeechFrames = hex_dsp.SpeechFrames.new()
+    scanned: u64 = 0
+    voiced: u64 = 0
+    quiet: u64 = 0
+    dropped: u64 = 0
+    route: u64 = 0
+    audio_handle: u64 = 0
+    last_ns: u64 = 0
+    blocked: bool = false
+    cut: u64 = 0
+    pause: bool = false
+    room: CohereRoom = CohereRoom {}
+    checked: u64 = 0
+    released: u64 = 0
+    language: str = ""
+    text: str = ""
+    elapsed_ms: i64 = 0
+    verified: bool = false
+}
+
+/// Match Engine.split: first quietest complete 100 ms interval in the final
+/// five seconds. Preserve a full 35 s clip until another sample actually arrives.
+priv fn cohere_cut(pcm: [f32]) -> u64 {
+    let pos = COHERE_WINDOW - 5 * 16_000
+    let best = pos
+    let min_energy = 1.0e30f32
+    while pos + 1600 < COHERE_WINDOW {
+        let energy: f32 = 0.0
+        for i in pos..(pos + 1600) {
+            energy += pcm[i] * pcm[i]
+        }
+        if energy < min_energy {
+            min_energy = energy
+            best = pos
+        }
+        pos += 1600
+    }
+    best
+}
+
+priv fn cohere_seal(mut c: CohereCapture, mut planner: LivePausePlanner, end: u64, mut out: Vec<AudioChunkSpan>) {
+    out.push(AudioChunkSpan { start: planner.emitted_until, end })
+    planner.emitted_until = end
+    c.voiced = 0
+    c.quiet = 0
+}
+
+/// Keep short dictations intact. Full can hide a large prefix at a natural
+/// break. Nano keeps the entire context until the first 35 s boundary.
+priv fn cohere_plan(mut c: CohereCapture, mut planner: LivePausePlanner, pcm: [f32], mut out: Vec<AudioChunkSpan>) {
+    planner.total_samples = pcm.len()
+    while c.scanned + 320 <= pcm.len() {
+        let end = c.scanned + 320
+        let f = c.frames.classify(pcm[c.scanned..end])
+        c.scanned = end
+        if f.speech { c.voiced += 320 }
+        if !f.quiet { c.last_nonquiet = end }
+        c.quiet = if f.quiet { c.quiet + 320 } else { 0 }
+        let start = planner.emitted_until
+        let piece = end - start
+        if piece > COHERE_WINDOW {
+            cohere_seal(mut c, mut planner, start + cohere_cut(pcm[start..end]), mut out)
+        } else if c.full && start == 0 && c.released == 0 && piece >= 16 * 16_000 && c.voiced >= 8_000 {
+            let threshold: u64 = if piece >= 24 * 16_000 { 600 * 16 } else { 1100 * 16 }
+            if c.quiet >= threshold {
+                let cut = end - c.quiet / 2
+                cohere_seal(mut c, mut planner, cut, mut out)
+            }
+        }
+    }
+    let start = planner.emitted_until
+    if pcm.len() > start + COHERE_WINDOW {
+        cohere_seal(mut c, mut planner, start + cohere_cut(pcm[start..pcm.len()]), mut out)
+    }
+}
+
+/// Rust check_room's DC-removed 20 ms frame levels and dynamic range.
+/// The wider Full-only band allows overlap but never shortens the normal tail.
+priv fn cohere_room(pcm: [f32], allow_deferred: bool) -> Option<CohereRoom> {
+    if pcm.len() < 320 { return .None }
+    for x in pcm {
+        if !std.f32.is_finite(x) { return .None }
+    }
+    let lo: f32 = 0.0
+    let hi: f32 = -90.0
+    let end: u64 = 320
+    loop {
+        let db = hex_dsp.f32_max(-90.0, hex_dsp.level_db(pcm[(end - 320)..end]))
+        if db < lo { lo = db }
+        if db > hi { hi = db }
+        if end == pcm.len() { break }
+        end += 320
+        if end > pcm.len() { end = pcm.len() }
+    }
+    if hi <= -50.0 && hi - lo <= 18.0 { return .Some(CohereRoom { floor_db: lo }) }
+    if allow_deferred && hi <= -41.0 && hi - lo <= 28.0 {
+        return .Some(CohereRoom { floor_db: lo, draft_only: true })
+    }
+    .None
+}
+
+priv fn cohere_candidate(c: CohereCapture, pcm: [f32], release: bool) -> Option<CohereRoom> {
+    if (release && !c.release_drafts) || (!release && !c.pause_drafts) { return .None }
+    let lookback: u64 = if release { 240 * 16 } else { 300 * 16 }
+    let limit = if release { COHERE_WINDOW - COHERE_FRESH } else { COHERE_PAUSE_WINDOW }
+    if !c.enabled || c.blocked || c.cut != 0 || pcm.len() > limit ||
+        c.voiced < 8000 || pcm.len() < 8000 + lookback { return .None }
+    if c.adaptive {
+        if release {
+            if pcm.len() <= c.pause_cut { return .None }
+        } else if c.pause_cut != 0 || c.released != 0 || c.quiet < lookback ||
+            pcm.len() + COHERE_FRESH > COHERE_PAUSE_WINDOW { return .None }
+    }
+    let room = cohere_room(pcm[(pcm.len() - lookback)..pcm.len()], release && c.full)
+    if c.adaptive && room is .Some(r) && r.draft_only && pcm.len() + 2 * COHERE_FRESH > COHERE_WINDOW {
+        return .None
+    }
+    room
+}
+
+/// The machine's speech counter can reset before key-up. Also check every
+/// unseen 20 ms frame against the original floor and reject a 5 ms onset.
+/// Include preceding samples when a final packet ends on a partial frame.
+priv fn cohere_check_tail(mut c: CohereCapture, pcm: [f32]) -> bool {
+    let limit = if c.pause { COHERE_PAUSE_WINDOW } else { COHERE_WINDOW }
+    if c.cut < 320 || c.checked < c.cut || c.checked > pcm.len() || pcm.len() > limit { return false }
+    // A release may bypass the energy proxy only for the exact suffix
+    // accepted by the independent detector. Pauses retain both guards.
+    if c.probe.enabled && !c.pause { return probe_exact(c, pcm.len()) }
+    if c.adaptive && c.pause && c.last_nonquiet > c.cut { return false }
+    let ceiling: f32 = if c.room.draft_only { -41.0 } else { -50.0 }
+    let end = c.checked
+    while end < pcm.len() {
+        let prev = end
+        end += 80
+        if end > pcm.len() { end = pcm.len() }
+        for i in prev..end {
+            if !std.f32.is_finite(pcm[i]) { return false }
+        }
+        let level = hex_dsp.level_db(pcm[(end - 320)..end])
+        if level > ceiling || level > c.room.floor_db + 6.0 ||
+            hex_dsp.level_db(pcm[(end - 80)..end]) > c.room.floor_db + 9.0 { return false }
+    }
+    c.checked = pcm.len()
+    true
+}
+
+priv fn cohere_fresh(c: CohereCapture, samples: u64, tail_speech: u64) -> bool {
+    let needed = if c.room.draft_only { 2 * COHERE_FRESH } else { COHERE_FRESH }
+    !c.blocked && c.cut > 0 && c.released >= c.cut && c.checked == samples &&
+        samples >= c.released + needed && tail_speech == 0
+}
+
+priv fn cohere_warm_due(mut c: CohereCapture, now_ns: u64, busy: bool) -> bool {
+    if !c.enabled || !c.prewarm || c.released > 0 || busy || now_ns < c.next_warm_ns { return false }
+    c.next_warm_ns = now_ns + COHERE_WARM_NS
+    true
+}
+
+priv fn cohere_start(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHost } {
+    if !is_cohere_metal_model(app.models.active_path) { return }
+    // live_reset_capture retired the previous take. A fast re-press may
+    // have preceded the first idle tick after a preference change.
+    sync_metal_policy(mut app)
+    let l = app.settings.labs
+    let cfg = app.machine.cfg
+    app.pauses.metal = CohereCapture {
+        enabled: true,
+        adaptive: cfg.adaptive_cohere_drafts,
+        pause_drafts: l.metal_pause_drafts,
+        release_drafts: l.metal_release_drafts,
+        prewarm: l.metal_prewarm && app.models.active_handle != 0,
+        diagnostics: l.metal_diagnostics,
+        probe: CohereProbe { enabled: cfg.silero_drafts },
+        // Still plan permanent spans and enforce the encoder window when
+        // both sources are off, or when requested verification is missing.
+        blocked: !cfg.adaptive_cohere_drafts || app.models.active_handle == 0 ||
+            (l.metal_silero && !cfg.silero_ready),
+        owner: app.models.active_handle,
+        full: path_basename(app.models.active_path) == METAL_FULL_DIR,
+        dropped: app.audio.last_dropped,
+        route: app.audio.last_route_gen,
+        audio_handle: app.audio.handle,
+        last_ns: now_ns,
+        language: app.settings.model_lang.clone(),
+    }
+    if cohere_warm_due(mut app.pauses.metal, now_ns, false) { host_cohere_warm() }
+}
+
+/// Only the non-streaming Cohere worker uses the stream watermark for drafts.
+/// Its offline watermark remains independent, including for a same-id retry.
+priv fn cohere_job(lp: LivePauseCapture, pause: bool) -> u64 {
+    if lp.metal.adaptive && pause && lp.gen > 1 { lp.gen - 1 } else { lp.gen }
+}
+
+priv fn cohere_accepted(mut c: CohereCapture, room: CohereRoom, end: u64, release: bool) {
+    c.cut = end
+    c.checked = end
+    c.room = room
+    c.pause = !release
+    if release {
+        c.release_submitted = true
+    } else {
+        c.pause_submitted = true
+        c.pause_cut = end
+    }
+}
+
+priv fn cohere_discard(mut lp: LivePauseCapture, asr: u64) needs { hex_host.AsrHost } {
+    if lp.metal.probe.enabled {
+        host_probe_cancel(lp.metal.probe.ticket)
+        lp.metal.probe.ticket = 0
+        lp.metal.probe.phase = .Idle
+        lp.metal.probe.snapshot = 0
+    }
+    let owner = if lp.metal.adaptive { lp.metal.owner } else { asr }
+    if lp.metal.cut > 0 && lp.metal.text.is_empty() { host_asr_cancel_stream(owner, cohere_job(lp, lp.metal.pause)) }
+    lp.metal.blocked = true
+    lp.metal.cut = 0
+    lp.metal.text = ""
+    lp.metal.verified = false
+    lp.metal.verified_end = 0
+    lp.metal.elapsed_ms = 0
+}
+
+/// A changed acoustic scene invalidates only a pause while the key is still
+/// held. A release veto, a re-press or an input discontinuity ends speculation.
+priv fn cohere_veto(mut app: LiveRuntime, before_release: bool) needs { hex_host.AsrHost } {
+    let retry = app.pauses.metal.adaptive && app.pauses.metal.pause && before_release &&
+        app.pauses.metal.release_drafts
+    cohere_discard(mut app.pauses, app.models.active_handle)
+    if retry { app.pauses.metal.blocked = false }
+    app.machine.draft_due_ns = 0
+    app.machine.vad_wake_ns = 0
+}
+
+/// A quiet window after a discontinuity cannot rehabilitate the old take.
+priv fn cohere_valid_input(mut c: CohereCapture, pcm: [f32]) -> bool {
+    if !c.adaptive { return true }
+    if c.valid_through > pcm.len() || c.checked > pcm.len() || c.checked < c.cut { return false }
+    for i in c.valid_through..pcm.len() {
+        if !std.f32.is_finite(pcm[i]) { return false }
+    }
+    c.valid_through = pcm.len()
+    true
+}
+
+priv fn cohere_continuous(app: LiveRuntime, now_ns: u64) -> bool {
+    app.audio.last_dropped == app.pauses.metal.dropped &&
+        app.audio.last_route_gen == app.pauses.metal.route &&
+        app.audio.handle == app.pauses.metal.audio_handle &&
+        now_ns <= app.pauses.metal.last_ns + 120 * NS_PER_MS
+}
+
+priv fn cohere_observe(mut app: LiveRuntime, now_ns: u64, release: bool) needs { hex_host.AsrHost } {
+    if !app.pauses.metal.enabled || !app.pauses.recording || app.pauses.gen != app.machine.gen { return }
+    let asr = app.models.active_handle
+    let pcm = app.audio.captured_16k.view_of()
+    if release { app.pauses.metal.released = pcm.len() }
+    let busy = app.chunks.next_idx > app.chunks.parts.len() || app.pauses.metal.cut > 0 && app.pauses.metal.text.is_empty()
+    if app.machine.phase is .Recording && cohere_warm_due(mut app.pauses.metal, now_ns, busy) { host_cohere_warm() }
+    if app.pauses.metal.blocked { return }
+    let invalid = !cohere_continuous(app, now_ns) || app.settings.model_lang != app.pauses.metal.language ||
+        app.chunks.next_idx > 0 ||
+        (release && now_ns > app.audio.last_audio_ns + 40 * NS_PER_MS) ||
+        app.machine.tail_speech_samples > 0 || app.machine.is_tap_mode
+    if app.audio.last_audio_ns > app.pauses.metal.last_ns { app.pauses.metal.last_ns = app.audio.last_audio_ns }
+    if invalid || (app.pauses.metal.adaptive && asr != app.pauses.metal.owner) ||
+        !cohere_valid_input(mut app.pauses.metal, pcm) {
+        if app.pauses.metal.probe.enabled { probe_note(mut app.pauses.metal, 114) }
+        cohere_veto(mut app, false)
+        return
+    }
+    if !release && app.pauses.metal.probe.enabled && app.pauses.metal.released > 0 {
+        probe_progress(mut app, now_ns)
+        return
+    }
+    // The final key-up packet can cross the pause horizon. Reserve room for
+    // fresh evidence, or replace the expired pause with a whole-clip decode.
+    let expired = release && app.pauses.metal.adaptive && app.pauses.metal.pause &&
+        (pcm.len() + COHERE_FRESH > COHERE_PAUSE_WINDOW ||
+         (app.pauses.metal.probe.enabled && pcm.len() > app.pauses.metal.cut + VAD_MAX_PAUSE_LAG))
+    if app.pauses.metal.cut > 0 && (expired || !cohere_check_tail(mut app.pauses.metal, pcm)) {
+        cohere_veto(mut app, release || app.pauses.metal.released == 0)
+        if !release || app.pauses.metal.blocked { return }
+    }
+    // A retained pause still needs all release checks with key-up drafts off.
+    // Only a new submission is forbidden, including a retry after a veto.
+    if release && app.pauses.metal.cut == 0 && !app.pauses.metal.release_drafts { return }
+    if release && app.pauses.metal.probe.enabled {
+        probe_begin(mut app, now_ns)
+        return
+    }
+    if (release || app.machine.phase is .Recording) && app.machine.heard_signal &&
+        now_ns >= app.machine.started_ns + app.machine.cfg.min_hold_ms.to_u64() * NS_PER_MS {
+        if cohere_candidate(app.pauses.metal, pcm, release) is .Some(room) {
+            // A broader Full-only gate may overlap the ordinary tail, but
+            // must never add a long verification wait to a short release.
+            if app.pauses.metal.adaptive && room.draft_only &&
+                app.machine.tail_due_ns < now_ns + 160 * NS_PER_MS { return }
+            let draft_id = cohere_job(app.pauses, !release)
+            if host_asr_submit_draft(asr, draft_id, pcm) {
+                cohere_accepted(mut app.pauses.metal, room, pcm.len(), release)
+            } else if app.pauses.metal.adaptive && !release {
+                app.pauses.metal.pause_cut = pcm.len()
+            }
+        }
+    }
+    if release && app.pauses.metal.cut > 0 {
+        // A shortened 50 ms tail cannot verify an 80 ms draft. Retain the
+        // normal speech-aware extension and still require actual new samples.
+        let min_ms: u64 = if app.pauses.metal.room.draft_only { 160 } else { 80 }
+        let floor = now_ns + min_ms * NS_PER_MS
+        if app.pauses.metal.adaptive {
+            app.machine.draft_due_ns = floor
+        } else if app.machine.tail_due_ns < floor {
+            app.machine.tail_due_ns = floor
+        }
+    }
+}
+
+priv fn cohere_transition(mut app: LiveRuntime, event: Event, now_ns: u64) needs { hex_host.AsrHost } {
+    if !app.pauses.metal.enabled { return }
+    if app.pauses.metal.probe.enabled && app.pauses.metal.released > 0 &&
+        event is Event.AudioLevel { quiet: false, .. } {
+        app.pauses.metal.probe.ambiguous = true
+    }
+    if event is Event.AudioLevel { speech: true, .. } && app.pauses.metal.released > 0 {
+        if app.pauses.metal.probe.enabled && !app.pauses.metal.blocked { probe_note(mut app.pauses.metal, 126) }
+        cohere_veto(mut app, false)
+    }
+    if event is Event.StopRequested && app.machine.phase is .ReleaseTail && app.pauses.metal.released == 0 {
+        cohere_observe(mut app, now_ns, true)
+    } else if event is Event.StartRequested && app.pauses.metal.released > 0 && app.machine.phase is .Recording {
+        if app.pauses.metal.probe.enabled { probe_note(mut app.pauses.metal, 130) }
+        cohere_discard(mut app.pauses, app.models.active_handle)
+        app.pauses.metal.released = 0
+    } else if app.machine.phase is .Idle && (app.pauses.metal.cut > 0 || app.pauses.metal.probe.ticket != 0) {
+        if app.pauses.metal.probe.enabled { probe_note(mut app.pauses.metal, 131) }
+        cohere_discard(mut app.pauses, app.models.active_handle)
+    }
+}
+
+/// Keep stock logging policy separate from the opt-in Swift Metal timings.
+priv fn live_performance_logging(app: LiveRuntime) -> bool {
+    !is_cohere_metal_model(app.models.active_path) || app.settings.labs.metal_diagnostics
+}
+
+/// Measure release to the actual draft handoff or ordinary decode decision.
+/// Never log a provisional verdict as reuse. Keep only the last summary in
+/// memory and exclude audio, text, identifiers, paths and wall-clock times.
+priv fn cohere_report_decision(mut app: LiveRuntime, now_ns: u64, reused: bool) needs { std.sys.Stdio } {
+    if !app.pauses.metal.diagnostics || !app.settings.labs.metal_diagnostics { return }
+    app.pauses.metal.diagnostics = false
+    let release = app.machine.released_ns
+    if release == 0 || now_ns < release { return }
+    let ms = (now_ns - release) / NS_PER_MS
+    let route = if !reused { "Offline decode" } else if app.pauses.metal.pause { "Pause draft" } else { "Key-up draft" }
+    let code = app.pauses.metal.probe.code
+    let verifier = if !app.pauses.metal.probe.enabled { "off" }
+        else if !app.machine.cfg.silero_ready { "unavailable" }
+        else if code == 0 { "unused" }
+        else { "${code}" }
+    app.history.labs_ui.metal_last_decision = "${route} · decision ${ms} ms after release"
+    app.history.dirty = true
+    std.sys.Stdio.eprintln("[blood-hex] metal decision_ms=${ms} pause_submitted=${app.pauses.metal.pause_submitted} release_submitted=${app.pauses.metal.release_submitted} reused=${reused} silero=${verifier}")
+}
+
+priv fn cohere_use_draft(mut app: LiveRuntime, gen: u64, now_ns: u64, mut events: Vec<Event>) -> bool
+    needs { hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, std.sys.Stdio }
+{
+    if app.pauses.gen != gen || app.machine.gen != gen { return false }
+    if app.pauses.metal.cut == 0 {
+        if app.pauses.metal.probe.ticket != 0 { cohere_discard(mut app.pauses, app.models.active_handle) }
+        cohere_report_decision(mut app, now_ns, false)
+        return false
+    }
+    let pcm = app.audio.captured_16k.view_of()
+    if app.chunks.next_idx > 0 || app.settings.model_lang != app.pauses.metal.language ||
+        (app.pauses.metal.adaptive && app.models.active_handle != app.pauses.metal.owner) ||
+        (app.pauses.metal.verified && app.pauses.metal.verified_end != pcm.len()) ||
+        (!app.pauses.metal.verified && !cohere_continuous(app, now_ns)) ||
+        !probe_exact(app.pauses.metal, pcm.len()) ||
+        !cohere_check_tail(mut app.pauses.metal, pcm) ||
+        !cohere_fresh(app.pauses.metal, pcm.len(), app.machine.tail_speech_samples) ||
+        audio_has_speech(pcm[app.pauses.metal.cut..pcm.len()]) {
+        if app.pauses.metal.probe.enabled { probe_note(mut app.pauses.metal, 122) }
+        cohere_discard(mut app.pauses, app.models.active_handle)
+        cohere_report_decision(mut app, now_ns, false)
+        return false
+    }
+    app.pauses.recording = false
+    app.pauses.metal.verified = true
+    app.pauses.metal.verified_end = pcm.len()
+    if !app.pauses.metal.text.is_empty() {
+        cohere_report_decision(mut app, now_ns, true)
+        let raw = std.mem.replace(mut app.pauses.metal.text, "")
+        let elapsed = app.pauses.metal.elapsed_ms
+        app.pauses.reset()
+        live_offline_final(mut app, raw, gen, elapsed, now_ns, mut events)
+    }
+    true
+}
+
+priv fn cohere_result(mut app: LiveRuntime, ae: HostAsrEvent, now_ns: u64, mut events: Vec<Event>)
+    needs { hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, std.sys.Stdio }
+{
+    let gen = app.pauses.gen
+    if gen != app.machine.gen || !app.machine.is_active() || app.pauses.metal.cut == 0 ||
+        ae.job_id != cohere_job(app.pauses, app.pauses.metal.pause) { return }
+    let waiting = app.pauses.metal.verified && app.machine.phase is .Finalizing && app.machine.waiting_offline
+    if ae.kind is .DraftError || !live_text_has_word(ae.text) || app.settings.model_lang != app.pauses.metal.language {
+        if app.pauses.metal.probe.enabled { probe_note(mut app.pauses.metal, 129) }
+        let retry = app.machine.phase is .Recording && app.settings.model_lang == app.pauses.metal.language
+        cohere_veto(mut app, retry)
+        if waiting { live_run_offline(mut app, gen, now_ns, mut events) }
+        return
+    }
+    app.pauses.metal.text = ae.text.clone()
+    app.pauses.metal.elapsed_ms = (ae.elapsed_us / 1000).to_i64()
+    if waiting && !cohere_use_draft(mut app, gen, now_ns, mut events) {
+        live_run_offline(mut app, gen, now_ns, mut events)
+    }
+}

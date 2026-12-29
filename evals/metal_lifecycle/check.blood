@@ -1,0 +1,103 @@
+/// Compiled in a disposable checkout in place of the normal CLI. No windows or devices.
+namespace hex
+
+priv fn switch_wait(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool
+    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio }
+{
+    let start = host_now_ns()
+    while app.models.is_warming() {
+        if host_now_ns() - start > 90_000_000_000 { return false }
+        if app.models.exclusive && app.models.staging_handle != 0 &&
+            (app.models.active_handle != 0 || app.models.draft_handle != 0 || host_asr_retire_pending()) { return false }
+        poll_model_swap(mut app, mut db)
+        host_sleep_ms(5)
+    }
+    app.models.active_handle != 0 && host_asr_ready_state(app.models.active_handle) is .Ready
+}
+
+priv fn check_model_lifecycle() -> u8 needs { hex_host.AsrHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let root = env_or("CHECK_SUPPORT", "")
+    let work = env_or("CHECK_PROFILE", "")
+    if root.is_empty() || work.is_empty() { return 2u8 }
+    let db_file = path_join(work, "history.sqlite")
+    let db = try { history_open(db_file)? } catch { _ => return 3u8 }
+    defer { bsqlite.Database.close(move db) }
+    let flags = LiveStartupFlags { model_pinned: false, no_model: false, shader_pending: false, cleanup_available: false, use_env_hex_dirs: true }
+    let full = path_join(root, "hex-test/models/cohere-metal-full-q8q4-head-q8")
+    let nano = path_join(root, "hex-test/models/cohere-metal-nano-q8q4")
+    let stock = path_join(root, "hex/models/parakeet-unified-en-0.6b-Q8_0.gguf")
+    let (initial, ls, hs) = load_live_startup_settings(mut db, stock, "", db_file, .None, .None, "", flags)
+    let again = env_or("CHECK_AGAIN", "") == "1"
+    if initial != (if again { nano } else { full }) { return 4u8 }
+    let app = LiveRuntime {
+        machine: DictationMachine.new(DictationConfig.default()), settings: move ls,
+        models: WarmModelPool.new(0, "", .Auto, "auto"), cleanup: .None,
+        audio: AudioPipeline.new(), chunks: ChunkDecodeQueue.new(), pauses: LivePauseCapture.new(),
+        media: MediaGuard.new(), paste_gate: PasteGate.new(), auto_submit: AutoSubmitGate.new(),
+        panel: ui.Window.headless(.Dark), hud: move hs, companion: ui.Window.headless(.Dark),
+        history: HistoryUiState.new(), history_open: false, status: 0, menu: LiveStatusState.new(),
+    }
+    defer {
+        if app.machine.cfg.silero_ready { host_probe_close() }
+        host_asr_free(app.models.staging_handle)
+        host_asr_free(app.models.active_handle)
+        host_asr_free(app.models.draft_handle)
+        while host_asr_retire_pending() { host_sleep_ms(5) }
+    }
+    app.settings.live_preview = true
+    let paths: Vec<str> = if again { [nano.clone(), full.clone()] } else {
+        [full.clone(), nano.clone(), full.clone(), stock.clone(), nano.clone()]
+    }
+    for p in paths {
+        let previous = app.models.active_handle
+        if !stage_model_swap(p, mut app.models, mut app.settings, mut app.history) { return 5u8 }
+        app.drop.asr_job_id = 71
+        poll_model_swap(mut app, mut db)
+        if app.models.active_handle != previous || app.models.staging_handle != 0 { return 6u8 }
+        app.drop.asr_job_id = 0
+        if !switch_wait(mut app, mut db) || app.models.active_path != p { return 7u8 }
+        if (load_text_setting(mut db, "model_path") ?? "") != p { return 8u8 }
+        let metal = is_cohere_metal_model(p)
+        if metal != app.machine.cfg.silero_ready { return 9u8 }
+        if metal && (app.models.draft_handle != 0 || app.models.stream_handle() != 0) { return 10u8 }
+        provide { Arena } {
+            let pcm: [f32] = std.slice.new<f32>(32000, 0.0)
+            if host_asr_offline(app.models.active_handle, pcm) is .Err { return 11u8 }
+        }
+        println("switch ok: ${path_basename(p)}")
+    }
+    // Simulate a verified pack disappearing between selection and its queued load.
+    let before = app.models.active_path.clone()
+    let missing = if before == full { nano.clone() } else { full.clone() }
+    if !stage_model_swap(missing, mut app.models, mut app.settings, mut app.history) { return 12u8 }
+    app.models.staging_path = path_join(work, path_basename(missing))
+    if !switch_wait(mut app, mut db) || app.models.active_path != before { return 13u8 }
+    if (load_text_setting(mut db, "model_path") ?? "") != before { return 14u8 }
+    if !app.machine.cfg.silero_ready || app.models.draft_handle != 0 { return 15u8 }
+    println("rollback ok")
+    app.settings.labs.metal_pause_drafts = false
+    app.settings.labs.metal_release_drafts = false
+    sync_metal_policy(mut app)
+    if app.machine.cfg.adaptive_cohere_drafts || app.machine.cfg.silero_ready { return 16u8 }
+    app.settings.labs.metal_release_drafts = true
+    sync_metal_policy(mut app)
+    if !app.machine.cfg.adaptive_cohere_drafts || !app.machine.cfg.silero_ready { return 17u8 }
+    app.settings.labs.metal_silero = false
+    sync_metal_policy(mut app)
+    if !app.machine.cfg.adaptive_cohere_drafts || app.machine.cfg.silero_ready { return 18u8 }
+    if !apply_metal_q(mut app, mut db) || !app.machine.cfg.silero_ready { return 19u8 }
+    let old = app.models.active_handle
+    app.models.active_handle = 0
+    app.models.unloaded_idle = true
+    host_asr_free(old)
+    sync_metal_policy(mut app)
+    if app.machine.cfg.silero_ready || !labs_ensure_model_loaded(mut app, host_now_ns()) { return 20u8 }
+    let start = host_now_ns()
+    while host_asr_ready_state(app.models.active_handle) is .Loading {
+        if host_now_ns() - start > 90_000_000_000 { return 21u8 }
+        host_sleep_ms(5)
+    }
+    if !(host_asr_ready_state(app.models.active_handle) is .Ready) || !app.machine.cfg.silero_ready { return 22u8 }
+    println("verified ordinary, release-only, detector off, Q, immediate idle reload")
+    0u8
+}

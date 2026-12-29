@@ -144,14 +144,16 @@ pub enum AsrBackend {
     Cpu
     Metal
     Vulkan
+    CohereMetal
 }
 
-/// Encodes `AsrBackend` into the `hex_asr_get_caps` / `hex_asr_shim_load` word (`0`, `1`, `2`).
+/// Encodes the backend into the shared host capability word.
 pub fn AsrBackend.to_u64(b: AsrBackend) -> u64 {
     match b {
         .Cpu => 0
         .Metal => 1
         .Vulkan => 2
+        .CohereMetal => 3
     }
 }
 
@@ -161,6 +163,8 @@ pub fn AsrBackend.from_u64(raw: u64) -> AsrBackend {
         .Metal
     } else if raw == 2 {
         .Vulkan
+    } else if raw == 3 {
+        .CohereMetal
     } else {
         .Cpu
     }
@@ -192,6 +196,8 @@ pub struct RunParams {
     pub language: str
     /// Requests `TRANSCRIBE_TIMESTAMPS_AUTO` on offline runs.
     pub timed: bool
+    /// Disposable offline inference. May be aborted without cancelling a real final.
+    pub draft: bool = false
     /// Pre-resolved vocabulary attachment mode.
     pub vocab_mode: VocabApplyMode
     /// Flat NUL-delimited vocabulary; empty when `vocab_mode is .Skip`.
@@ -203,6 +209,8 @@ pub struct RunParams {
 pub struct OfflineOutput {
     pub text: str
     pub timings: Option<Timings> = .None
+    /// Model-reported ISO code, first byte in the low octet. Zero if unreported.
+    pub language_code: u64 = 0
 }
 
 /// Outcome of one synchronous offline `AsrEngine.transcribe` call.
@@ -221,6 +229,14 @@ pub struct StreamFeedOutput {
     pub result_changed: bool
     /// Full stream text when `transcribe_stream_get_text` returned non-null.
     pub text: Option<str>
+}
+
+/// Owned snapshot of the final stream result, safe across a session reset.
+@derive(Eq, Show)
+pub struct StreamFinalOutput {
+    pub text: str
+    /// Same encoding as `OfflineOutput.language_code`.
+    pub language_code: u64 = 0
 }
 
 /// Per-job queue and execution timing reported for `StreamFinalize` and slow jobs.
@@ -272,8 +288,8 @@ pub shareable service AsrEngine {
     fn stream_begin(handle: u64, params: RunParams, policy: StreamPolicy) -> Result<(), str>
     /// Feeds 16 kHz mono PCM into an active streaming session.
     fn stream_feed(handle: u64, pcm: [f32]) -> Result<StreamFeedOutput, str>
-    /// Finalizes an active streaming session and returns the final text.
-    fn stream_finish(handle: u64) -> Result<str, str>
+    /// Finalizes an active streaming session and returns the final text and language.
+    fn stream_finish(handle: u64) -> Result<StreamFinalOutput, str>
     /// Resets the session to idle and clears stale results and `was_aborted`, even when already idle.
     fn stream_reset(handle: u64)
     /// Returns `true` iff the session's stream state is active.

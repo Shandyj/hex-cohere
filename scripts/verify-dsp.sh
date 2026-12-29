@@ -15,8 +15,10 @@ source "$ROOT/scripts/lib.sh"
 DB="${BLOOD_DB:-${B2_DB:-$ROOT/.blood/store}}"
 BRANCH="${BLOOD_BRANCH:-main}"
 CHECK_MODELS=0
+RUN_BENCH=1
 for arg in "$@"; do
   [ "$arg" = "--models" ] && CHECK_MODELS=1
+  [ "$arg" = "--no-bench" ] && RUN_BENCH=0
 done
 
 [ -x "$BLOOD" ] || { echo "verify-dsp.sh: run ./scripts/bootstrap.sh first" >&2; exit 1; }
@@ -149,6 +151,10 @@ else
   "$TEST_BIN"
 fi
 
+if [ "$RUN_BENCH" -eq 0 ]; then
+  echo "DSP correctness checks passed. Skipped optional timing run."
+  exit 0
+fi
 BENCH_BIN="$ROOT/.build/dsp-bench"
 if hex_is_windows; then
   BENCH_BIN="${BENCH_BIN}.exe"

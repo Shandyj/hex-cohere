@@ -27,11 +27,14 @@ pub enum AsrJobKind {
     StreamFeed
     StreamFinalize
     OfflineTimed
+    Draft
 }
 
-/// Returns `true` for streaming jobs (`StreamBegin`, `StreamFeed`, `StreamFinalize`).
+/// Drafts on non-streaming models use the stream cancellation cutoff. Cancelling
+/// a draft must leave permanent chunks and the final with the same id runnable.
 pub fn AsrJobKind.is_stream(k: AsrJobKind) -> bool {
     match k {
+        .Draft => true
         .StreamBegin => true
         .StreamFeed => true
         .StreamFinalize => true
@@ -47,6 +50,7 @@ pub fn AsrJobKind.label(k: AsrJobKind) -> str {
         .LoadModel => "load_model"
         .Offline => "offline"
         .OfflineTimed => "offline_timed"
+        .Draft => "draft"
         .StreamBegin => "begin"
         .StreamFeed => "feed"
         .StreamFinalize => "finalize"
@@ -63,9 +67,11 @@ pub enum AsrResultKind {
     OfflineError
     ModelReady
     ModelError
+    DraftFinal
+    DraftError
 }
 
-/// Returns the legacy `HEX_ASR_RES_*` numeric code (`1..=7`).
+/// Returns the `HEX_ASR_RES_*` numeric code.
 pub fn AsrResultKind.to_u64(k: AsrResultKind) -> u64 {
     match k {
         .StreamPartial => 1
@@ -75,6 +81,8 @@ pub fn AsrResultKind.to_u64(k: AsrResultKind) -> u64 {
         .OfflineError => 5
         .ModelReady => 6
         .ModelError => 7
+        .DraftFinal => 8
+        .DraftError => 9
     }
 }
 
@@ -174,6 +182,8 @@ pub struct AsrResult {
     pub text: str
     /// `true` when a timings TSV sidecar was staged for `take_timings(job_id)`.
     pub has_timings: bool
+    /// Belongs to this decode. Multiple queued chunks can share a job ID.
+    pub language_code: u64 = 0
 }
 
 priv struct QueuedResult {
@@ -183,6 +193,7 @@ priv struct QueuedResult {
     published_ns: u64
     text: str
     timings: Option<str>
+    language_code: u64
 }
 
 /// Returns `true` if any sample in `pcm` is `NaN`, `+Inf`, or `-Inf`.
@@ -457,6 +468,7 @@ pub fn AsrQueue.publish_timed(
     move text: str,
     move timings: Option<str>,
     now_ns: u64,
+    language_code: u64 = 0,
 ) -> bool {
     let kept_timings: Option<str> = match move timings {
         .Some(t) => {
@@ -479,7 +491,10 @@ pub fn AsrQueue.publish_timed(
     }
     if can_coalesce {
         if q.results.pop_back() is .Some(prev) {
-            let QueuedResult { job_id: _jid, kind: _k, elapsed_us: _eu, published_ns: _pn, text: _tx, timings: prev_timings } = move prev
+            let QueuedResult {
+                job_id: _jid, kind: _k, elapsed_us: _eu, published_ns: _pn,
+                text: _tx, timings: prev_timings, language_code: _code,
+            } = move prev
             q.results.push_back(QueuedResult {
                 job_id,
                 kind,
@@ -487,6 +502,7 @@ pub fn AsrQueue.publish_timed(
                 published_ns: now_ns,
                 text: move text,
                 timings: move prev_timings,
+                language_code,
             })
             return true
         }
@@ -498,6 +514,7 @@ pub fn AsrQueue.publish_timed(
         published_ns: now_ns,
         text: move text,
         timings: move kept_timings,
+        language_code,
     })
     false
 }
@@ -509,7 +526,7 @@ pub fn AsrQueue.poll(mut q: AsrQueue, now_ns: u64) -> Option<AsrResult> {
     let .Some(r) = q.results.pop_front() else {
         return .None
     }
-    let QueuedResult { job_id, kind, elapsed_us, published_ns, text, timings } = move r
+    let QueuedResult { job_id, kind, elapsed_us, published_ns, text, timings, language_code } = move r
     let has_timings = match move timings {
         .Some(t) => {
             q.last_timings = .Some(move t)
@@ -526,6 +543,7 @@ pub fn AsrQueue.poll(mut q: AsrQueue, now_ns: u64) -> Option<AsrResult> {
         ready_to_poll_us: elapsed_us_between(published_ns, now_ns),
         text: move text,
         has_timings,
+        language_code,
     })
 }
 

@@ -61,7 +61,7 @@ test "speech catalog pins all 22 unique models plus Smart Cleanup at slot 22" {
     }
     assert cl.kind == DL_KIND_CLEANUP_ZIP
     assert cl.filename == "HexCleanupTagger-3-macos.zip"
-    assert core_download_model(23) is .None
+    assert core_download_model(25) is .None
 
     // KB-Whisper Medium downloads ggml-model-q5_0.bin and stores it as kb-whisper-medium-q5_0.bin.
     let .Some(kb) = core_download_model(21) else {
@@ -206,7 +206,7 @@ test "model_language_choices, onboarding cap, and General Settings Language pick
 
     // Onboarding keeps 2 cards when empty, plus 1 extra already-installed model.
     let empty: Vec<InstalledModel> = []
-    assert onboarding_model_options(empty.view_of()).len() == 2
+    assert onboarding_model_options_for(empty.view_of(), false).len() == 2
     let wh_m = InstalledModel {
         path: "/m/whisper-large-v3-turbo-Q8_0.gguf",
         filename: "whisper-large-v3-turbo-Q8_0.gguf",
@@ -215,7 +215,7 @@ test "model_language_choices, onboarding cap, and General Settings Language pick
         active: true,
     }
     let with_wh: Vec<InstalledModel> = [wh_m.clone()]
-    assert onboarding_model_options(with_wh.view_of()).len() == 3
+    assert onboarding_model_options_for(with_wh.view_of(), false).len() == 3
 
     // Hidden with zero layout shift when Parakeet 0.6B is active.
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())

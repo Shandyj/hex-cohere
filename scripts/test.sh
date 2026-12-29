@@ -104,7 +104,7 @@ fi
 if [ "$(uname -s)" = Darwin ]; then
   mkdir -p "$ROOT/.build"
   "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib -o "$ROOT/.build/libhex_dsp.dylib"
-  make -s -j4 -f libs/hex_host/mac/tests/Makefile test
+  make -s -j"${HEX_HOST_TEST_JOBS:-4}" -f libs/hex_host/mac/tests/Makefile test
 elif [ "$(uname -s)" = Linux ]; then
   CC="${BLOOD_CC:-}"
   if [ -z "$CC" ]; then

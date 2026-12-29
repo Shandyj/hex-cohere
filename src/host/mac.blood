@@ -114,6 +114,18 @@ priv fn host_sleep_ms(ms: u64) needs { hex_host.AsrHost } {
     hex_host.AsrHost.sleep_ms(ms)
 }
 
+priv fn is_cohere_metal_model(path: str) -> bool {
+    hex_host.is_cohere_metal_bundle(path)
+}
+
+priv fn host_asr_submit_draft(handle: u64, gen: u64, pcm: [f32]) -> bool needs { hex_host.AsrHost } {
+    hex_host.AsrHost.submit_draft(handle, gen, pcm) != 0
+}
+
+priv fn host_cohere_warm() needs { hex_host.AsrHost } {
+    let _ = hex_host.AsrHost.cohere_warm()
+}
+
 priv fn host_asr_load(path: str, use_gpu: bool, n_threads: u64) -> u64 needs { hex_host.AsrHost } {
     hex_host.asr_load(path, use_gpu, n_threads)
 }
@@ -249,6 +261,8 @@ priv enum HostAsrKind {
     OfflineError
     ModelReady
     ModelError
+    DraftFinal
+    DraftError
 }
 
 priv struct HostAsrEvent {
@@ -257,10 +271,15 @@ priv struct HostAsrEvent {
     elapsed_us: u64
     ready_to_poll_us: u64
     text: str
+    heard_language: str = ""
 }
 
 priv fn host_asr_poll(handle: u64) -> Option<HostAsrEvent> needs { hex_host.AsrHost } {
-    match hex_host.asr_poll(handle) {
+    host_asr_event(hex_host.asr_poll(handle))
+}
+
+priv fn host_asr_event(move result: Option<hex_host.AsrResult>) -> Option<HostAsrEvent> {
+    match move result {
         .None => .None
         .Some(r) => {
             let k = if r.kind == hex_host.ASR_RES_STREAM_PARTIAL {
@@ -275,12 +294,20 @@ priv fn host_asr_poll(handle: u64) -> Option<HostAsrEvent> needs { hex_host.AsrH
                 HostAsrKind.ModelReady
             } else if r.kind == hex_host.ASR_RES_MODEL_ERROR {
                 HostAsrKind.ModelError
+            } else if r.kind == hex_host.ASR_RES_DRAFT_FINAL {
+                HostAsrKind.DraftFinal
+            } else if r.kind == hex_host.ASR_RES_DRAFT_ERROR {
+                HostAsrKind.DraftError
             } else if r.kind == hex_host.ASR_RES_OFFLINE_ERROR {
                 HostAsrKind.OfflineError
             } else {
                 HostAsrKind.OfflineError
             }
-            .Some(HostAsrEvent { job_id: r.job_id, kind: k, elapsed_us: r.elapsed_us, ready_to_poll_us: r.ready_to_poll_us, text: r.text })
+            let hex_host.AsrResult { job_id, kind: _kind, elapsed_us, ready_to_poll_us, text, heard_language } = move r
+            .Some(HostAsrEvent {
+                job_id, kind: k, elapsed_us, ready_to_poll_us,
+                text: move text, heard_language: move heard_language,
+            })
         }
     }
 }

@@ -139,15 +139,17 @@ priv struct DictationModeTarget {
 priv struct DictationModeGate {
     modes: bool = true
     commands: bool = true
+    english_speech: bool = false
 }
 
 priv fn apply_live_dictation_mode_gated(rt: LiveModesRuntime, text: str, target: DictationModeTarget, gate: DictationModeGate) -> str {
     let use_modes = gate.modes && rt.custom_modes
     let use_cmds = gate.commands && rt.commands.len() > 0
-    if !use_modes && !use_cmds { return text.clone() }
+    if !use_modes && !use_cmds && !gate.english_speech { return text.clone() }
     let has_lead_space = text.len() > 0 && text.byte(0) == ' '
     let core = if has_lead_space { text[1..text.len()].clone() } else { text.clone() }
     let styled = core.clone()
+    let uk = gate.english_speech
     if use_modes {
         if match_dictation_mode_with_name(rt.modes.view_of(), target.bundle, target.name, target.url) is .Some(idx) && idx < rt.modes.len() {
             let m = rt.modes[idx]
@@ -156,8 +158,10 @@ priv fn apply_live_dictation_mode_gated(rt: LiveModesRuntime, text: str, target:
                 if replaced != styled { styled = normalize_whitespace(replaced) }
             }
             styled = apply_dictation_style(styled, m.style, m.cjk_spacing)
+            if m.style is .Verbatim { uk = false }
         }
     }
+    if uk { styled = uk_style(styled) }
     if use_cmds {
         styled = personal_commands_apply(styled, rt.commands.view_of())
     }

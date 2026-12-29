@@ -165,7 +165,7 @@ test "design system radii stay concentric and General layout shifts for the bann
     assert mic_bars(0.0) == 0 && mic_bars(0.5) == 3
     assert format_sidebar_version("0.1.0-blood") == "0.1.0"
     assert format_sidebar_version("0.1.0-beta.1") == "0.1.0-beta.1"
-    assert format_sidebar_version("") == "0.1.0"
+    assert format_sidebar_version("") == "4.0.0"
     assert model_row_status_label(.Failed, "parakeet.gguf", 0) == "Not installed"
     assert model_row_status_label(.Failed, "parakeet.gguf", 1) == "Unavailable"
     assert model_row_status_label(.Loading, "parakeet.gguf", 1) == "Loading…"

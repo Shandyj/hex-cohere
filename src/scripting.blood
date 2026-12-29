@@ -711,6 +711,6 @@ priv fn apply_live_script_transform(app: LiveRuntime, text: str, target: Dictati
     }
     let has_lead = text.len() > 0 && text.byte(0) == ' '
     let core = if has_lead { text[1..text.len()].clone() } else { text.clone() }
-    let out = scripting_apply_transform(app.scripting, spec, core, ctx)
+    let out = scripting_apply_transform(app.scripting, live_speech_transform_spec(spec), core, ctx)
     if has_lead && out.len() > 0 && out.byte(0) != ' ' && out.byte(0) != '\n' { " ${out}" } else { out }
 }

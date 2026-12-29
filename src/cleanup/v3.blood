@@ -703,7 +703,8 @@ priv fn cleanup_v3_decode(
                 if all_kept {
                     let span_w: Vec<str> = Vec.with_capacity(end - i)
                     for k in i..end { span_w.push(atoms.items[k].core.clone()) }
-                    if itn_format_with_punctuation(kind, span_w.view_of()) is .Some(fmt_s) {
+                    let following = if end < n { atoms.items[end].core } else { "" }
+                    if itn_format_span(kind, span_w.view_of(), following) is .Some(fmt_s) {
                         core = fmt_s
                         consumed = end - i
                         i = end - 1

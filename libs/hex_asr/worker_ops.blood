@@ -164,6 +164,15 @@ pub fn AsrWorker.submit_offline(w: AsrWorker, job_id: u64, pcm: [f32]) -> bool n
     enqueue_worker_job(w, .Offline, job_id, pcm)
 }
 
+/// One disposable decode per draft id on the regular, single-owner worker.
+pub fn AsrWorker.submit_draft(w: AsrWorker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
+    if job_id == 0 || job_id <= w.stream_cancelled_upto() || pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return false
+    }
+    if !(w.caps().backend is .CohereMetal) { return false }
+    enqueue_worker_job(w, .Draft, job_id, pcm)
+}
+
 /// Submits an asynchronous offline transcription job requesting timestamps.
 pub fn AsrWorker.submit_offline_timed(w: AsrWorker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
     if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
@@ -414,7 +423,7 @@ priv fn stream_finalize_on(
         AsrEngine.stream_reset(slot.handle)
         end_active_job(state)
         match move res {
-            .Ok(txt) => .Ok(move txt)
+            .Ok(out) => .Ok(out.text)
             .Err(err) => {
                 let msg = "transcribe_stream_finalize: $err"
                 set_last_error(state, msg)

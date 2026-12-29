@@ -690,7 +690,7 @@ priv fn cmd_meetings_cli(
         let asr: u64 = if no_model {
             0
         } else {
-            if validate_gguf_model_file(model_path) is .Err(reason) {
+            if validate_asr_model(model_path) is .Err(reason) {
                 eprintln("error: invalid model: ${reason}")
                 return 1u8
             }

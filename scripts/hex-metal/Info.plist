@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>Hex Metal</string>
+  <key>CFBundleExecutable</key><string>blood-hex</string>
+  <key>CFBundleIconFile</key><string>BloodHex.icns</string>
+  <key>CFBundleIdentifier</key><string>com.shandyj.hex-metal.blood</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Hex Metal</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>4.0.0-beta.18.3</string>
+  <key>CFBundleVersion</key><string>3</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Hex Metal uses your microphone for dictation and to record your side of meetings.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Hex Metal captures system audio to record meeting participants and filter playback during dictation.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Hex Metal transcribes your speech locally on this Mac.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Hex Metal can paste dictation, control media during recording and check for calls in browser tabs.</string>
+  <key>NSAccessibilityUsageDescription</key>
+  <string>Hex Metal uses Accessibility to paste dictation into the active app and identify browser calls.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Hex Metal can read upcoming events to name meeting recordings and show reminders.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Hex Metal can read upcoming events to name meeting recordings and show reminders.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Hex Metal can include your camera overlay when you record your screen.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Hex Metal can take screenshots, read onscreen text and record the screen when you start a capture.</string>
+</dict>
+</plist>

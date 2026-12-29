@@ -12,7 +12,7 @@ glass := $(mac)/hex_glass_kit.h $(mac)/hex_glass_panes.h $(mac)/hex_glass_tokens
 archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a)
 
 .PHONY: test
-test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests
+test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/download_host_tests $(cache)/metal_pack_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests
 	@test -f $(dsp_dylib) || ./scripts/build.sh --cdylib --fast
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
@@ -23,6 +23,7 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/slack_speakers_tests
 	$(cache)/paste_picker_tests
 	$(cache)/download_host_tests
+	$(cache)/metal_pack_tests
 	$(cache)/updater_host_tests
 	$(cache)/perf_host_tests
 	$(cache)/jsc_host_tests
@@ -54,6 +55,9 @@ $(cache)/paste_picker_tests: $(mac)/tests/paste_picker_tests.m $(mac)/paste_pick
 
 $(cache)/download_host_tests: $(mac)/tests/download_host_tests.m $(mac)/download_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 -DHEX_TEST_ALLOW_LOOPBACK_HTTP $(mac)/tests/download_host_tests.m $(mac)/download_mac.m -framework Foundation -o $@
+
+$(cache)/metal_pack_tests: $(mac)/tests/metal_pack_tests.m $(mac)/metal_pack.m $(mac)/metal_pack.h $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 -DHEX_PACK_UNIT_TESTS $(mac)/tests/metal_pack_tests.m $(mac)/metal_pack.m -framework Foundation -o $@
 
 $(cache)/updater_host_tests: $(mac)/tests/updater_host_tests.m $(mac)/runtime_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/updater_host_tests.m $(mac)/runtime_mac.m -framework AppKit -framework Foundation -framework ServiceManagement -o $@

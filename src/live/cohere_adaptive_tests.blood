@@ -1,0 +1,265 @@
+/// Synthetic PCM and simulated ASR receipts. No model, device or clipboard.
+namespace hex
+
+priv const COHERE_TEST_NS: u64 = 1_100 * NS_PER_MS
+
+priv fn adaptive_take(mut app: LiveRuntime, full: bool) {
+    let cfg = DictationConfig.default()
+    assert !cfg.adaptive_cohere_drafts
+    cfg.adaptive_cohere_drafts = true
+    cfg.streaming_enabled = false
+    app.machine = DictationMachine.new(cfg)
+    let _ = app.machine.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 1 })
+    assert app.machine.gen == 2
+    let _ = app.machine.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 12800, t_ns: 800 * NS_PER_MS })
+    let _ = app.machine.step(.AudioLevel { peak: 0.001, rms: 0.001, speech: false, quiet: true, sample_count: 4800, t_ns: COHERE_TEST_NS })
+    app.audio.captured_16k.clear()
+    pp_speech(mut app.audio.captured_16k, 800, 91)
+    pp_noise(mut app.audio.captured_16k, 300, -65.0, 92)
+    app.audio.last_audio_ns = COHERE_TEST_NS
+    live_reset_capture(mut app.pauses, mut app.chunks, app.machine.gen, true)
+    app.pauses.metal = CohereCapture {
+        enabled: true, adaptive: true, full, next_warm_ns: std.u64.MAX,
+        last_ns: COHERE_TEST_NS, audio_handle: app.audio.handle,
+        dropped: app.audio.last_dropped, route: app.audio.last_route_gen,
+        language: app.settings.model_lang.clone(),
+    }
+    let spans: Vec<AudioChunkSpan> = []
+    cohere_plan(mut app.pauses.metal, mut app.pauses.planner, app.audio.captured_16k.view_of(), mut spans)
+    assert spans.is_empty() && app.pauses.metal.quiet == 4800
+    assert cohere_valid_input(mut app.pauses.metal, app.audio.captured_16k.view_of())
+    assert cohere_job(app.pauses, true) == 1 && cohere_job(app.pauses, false) == 2
+}
+
+priv fn adaptive_accept(mut app: LiveRuntime, release: bool) {
+    let pcm = app.audio.captured_16k.view_of()
+    let .Some(room) = cohere_candidate(app.pauses.metal, pcm, release) else {
+        assert false
+        return
+    }
+    cohere_accepted(mut app.pauses.metal, room, pcm.len(), release)
+    assert cohere_candidate(app.pauses.metal, pcm, false) is .None
+    assert cohere_candidate(app.pauses.metal, pcm, true) is .None
+}
+
+priv fn adaptive_stop(mut app: LiveRuntime) needs { hex_host.AsrHost } {
+    let t = app.audio.last_audio_ns
+    let _ = app.machine.step(.StopRequested { t_ns: t })
+    cohere_transition(mut app, .StopRequested { t_ns: t }, t)
+    assert app.machine.phase is .ReleaseTail
+    assert app.machine.tail_due_ns == t + 50 * NS_PER_MS
+    assert app.machine.next_deadline_ns() == .Some(t + 80 * NS_PER_MS)
+}
+
+priv fn adaptive_packet(mut app: LiveRuntime, ms: u64, db: f32) needs { hex_host.AsrHost } {
+    pp_noise(mut app.audio.captured_16k, ms, db, 93)
+    app.audio.last_audio_ns += ms * NS_PER_MS
+    let out: Vec<AudioChunkSpan> = []
+    cohere_plan(mut app.pauses.metal, mut app.pauses.planner, app.audio.captured_16k.view_of(), mut out)
+    assert out.is_empty()
+    cohere_observe(mut app, app.audio.last_audio_ns, false)
+}
+
+priv fn adaptive_receipt(id: u64, text: str) -> HostAsrEvent {
+    HostAsrEvent { job_id: id, kind: .DraftFinal, text: text.clone(), elapsed_us: 1200, ready_to_poll_us: 0 }
+}
+
+test "adaptive drafts require 15 consecutive quiet frames and reserve the release horizon" {
+    let pcm: Vec<f32> = []
+    pp_speech(mut pcm, 800, 1)
+    pp_noise(mut pcm, 300, -63.0, 2)
+    let c = CohereCapture { enabled: true, adaptive: true, voiced: 8000, quiet: 4480 }
+    assert cohere_candidate(c, pcm.view_of(), false) is .None
+    assert cohere_candidate(c, pcm.view_of(), true) is .Some
+    c.quiet = 4800
+    assert cohere_candidate(c, pcm.view_of(), false) is .Some
+    c.voiced = 7999
+    assert cohere_candidate(c, pcm.view_of(), false) is .None
+    c.voiced = 8000
+    pp_noise(mut pcm, 8900, -63.0, 3)
+    assert cohere_candidate(c, pcm.view_of(), false) is .None
+    assert cohere_candidate(c, pcm.view_of(), true) is .Some
+    pp_noise(mut pcm, 24920, -63.0, 4)
+    assert pcm.len() + COHERE_FRESH == COHERE_WINDOW
+    assert cohere_candidate(c, pcm.view_of(), true) is .Some
+    pcm.push(0.0)
+    assert cohere_candidate(c, pcm.view_of(), true) is .None
+}
+
+test "adaptive pause stays private, survives key-up and delivers once under the capture id" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        for full in [false, true] {
+            adaptive_take(mut app, full)
+            adaptive_accept(mut app, false)
+            let events: Vec<Event> = []
+            cohere_result(mut app, adaptive_receipt(1, "first phrase"), COHERE_TEST_NS, mut events)
+            assert events.is_empty() && app.pauses.metal.text == "first phrase"
+            adaptive_packet(mut app, 60, -65.0)
+            adaptive_stop(mut app)
+            assert app.pauses.metal.pause && app.pauses.metal.cut < app.pauses.metal.released
+            adaptive_packet(mut app, 60, -65.0)
+            assert !cohere_fresh(app.pauses.metal, app.audio.captured_16k.len(), 0)
+            adaptive_packet(mut app, 20, -65.0)
+            let t = app.audio.last_audio_ns
+            let _ = app.machine.step(.Tick { t_ns: t })
+            assert app.machine.waiting_offline
+            assert cohere_use_draft(mut app, 2, t, mut events)
+            cohere_result(mut app, adaptive_receipt(1, "stale"), t, mut events)
+            assert events.len() == 1 && events[0] is Event.OfflineFinished { gen: 2, text, ok: true, .. } && text == "first phrase"
+        }
+    }
+}
+
+test "adaptive key-up retries a vetoed pause with every new word and ignores stale pause results" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        for full in [false, true] {
+            adaptive_take(mut app, full)
+            adaptive_accept(mut app, false)
+            let first_cut = app.pauses.metal.cut
+            let events: Vec<Event> = []
+            adaptive_packet(mut app, 100, -20.0)
+            assert app.pauses.metal.cut == 0 && !app.pauses.metal.blocked
+            for _ in 0..3 { adaptive_packet(mut app, 100, -65.0) }
+            assert cohere_candidate(app.pauses.metal, app.audio.captured_16k.view_of(), false) is .None
+            adaptive_accept(mut app, true)
+            assert app.pauses.metal.cut == first_cut + 6400
+            adaptive_stop(mut app)
+            cohere_result(mut app, adaptive_receipt(1, "missing"), app.audio.last_audio_ns, mut events)
+            assert events.is_empty() && app.pauses.metal.text.is_empty()
+            adaptive_packet(mut app, 80, -65.0)
+            let t = app.audio.last_audio_ns
+            let _ = app.machine.step(.Tick { t_ns: t })
+            assert cohere_use_draft(mut app, 2, t, mut events)
+            assert events.is_empty() && app.pauses.metal.verified
+            cohere_result(mut app, adaptive_receipt(1, "missing"), t, mut events)
+            assert events.is_empty()
+            cohere_result(mut app, adaptive_receipt(2, "missing word"), t, mut events)
+            assert events.len() == 1 && events[0] is Event.OfflineFinished { gen: 2, text, ok: true, .. } && text == "missing word"
+        }
+    }
+}
+
+test "adaptive draft veto retires only its wait and keeps sustained final speech" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        adaptive_take(mut app, true)
+        adaptive_accept(mut app, true)
+        adaptive_stop(mut app)
+        let events: Vec<Event> = []
+        cohere_result(mut app, adaptive_receipt(2, "incomplete"), COHERE_TEST_NS, mut events)
+        adaptive_packet(mut app, 20, -39.0)
+        assert app.pauses.metal.blocked && app.pauses.metal.text.is_empty()
+        assert app.machine.next_deadline_ns() == .Some(COHERE_TEST_NS + 50 * NS_PER_MS)
+        let t = COHERE_TEST_NS + 20 * NS_PER_MS
+        let _ = app.machine.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: false, quiet: false, sample_count: 320, t_ns: t })
+        assert app.machine.next_deadline_ns() == .Some(COHERE_TEST_NS + 160 * NS_PER_MS)
+        adaptive_packet(mut app, 100, -20.0)
+        let spoken = app.audio.last_audio_ns
+        let _ = app.machine.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 1600, t_ns: spoken })
+        assert app.machine.next_deadline_ns() == .Some(spoken + 100 * NS_PER_MS)
+        let _ = app.machine.step(.Tick { t_ns: spoken + 100 * NS_PER_MS })
+        assert app.machine.waiting_offline && !cohere_use_draft(mut app, 2, spoken, mut events)
+        cohere_result(mut app, adaptive_receipt(2, "incomplete"), spoken, mut events)
+        assert events.is_empty() && app.audio.captured_16k.len() == 1220 * 16
+        live_offline_final(mut app, "incomplete ending", 2, 10, spoken, mut events)
+        assert events.len() == 1 && events[0] is Event.OfflineFinished { gen: 2, text, ok: true, .. } && text == "incomplete ending"
+    }
+}
+
+test "adaptive faults, re-press and cancellation forbid stale reuse and reset the wait" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        for fault in 0..8u64 {
+            adaptive_take(mut app, false)
+            adaptive_accept(mut app, false)
+            if fault == 0 { app.audio.last_route_gen += 1 }
+            if fault == 1 { app.audio.last_dropped += 1 }
+            if fault == 2 { app.audio.captured_16k.push(std.f32.NAN) }
+            if fault == 3 { app.pauses.metal.checked = 1 }
+            if fault == 4 { app.pauses.metal.language = "changed" }
+            if fault == 5 { app.chunks.next_idx = 1 }
+            if fault == 6 { app.pauses.metal.audio_handle += 1 }
+            adaptive_packet(mut app, if fault == 7 { 121 } else { 20 }, -65.0)
+            assert app.pauses.metal.blocked && app.pauses.metal.cut == 0
+            assert cohere_candidate(app.pauses.metal, app.audio.captured_16k.view_of(), true) is .None
+        }
+        adaptive_take(mut app, true)
+        adaptive_accept(mut app, false)
+        adaptive_stop(mut app)
+        let t = COHERE_TEST_NS + 20 * NS_PER_MS
+        let start = Event.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: t }
+        let _ = app.machine.step(start)
+        cohere_transition(mut app, start, t)
+        assert app.machine.gen == 2 && app.machine.phase is .Recording && app.machine.draft_due_ns == 0
+        assert app.pauses.metal.blocked && app.pauses.metal.released == 0
+        adaptive_take(mut app, true)
+        adaptive_accept(mut app, true)
+        adaptive_stop(mut app)
+        let _ = app.machine.step(.CancelRequested { t_ns: t })
+        cohere_transition(mut app, .CancelRequested { t_ns: t }, t)
+        assert app.machine.phase is .Idle && app.pauses.metal.cut == 0 && app.machine.draft_due_ns == 0
+        let _ = app.machine.step(start)
+        live_reset_capture(mut app.pauses, mut app.chunks, app.machine.gen, true)
+        app.pauses.metal = CohereCapture { enabled: true, adaptive: true, pause: true, cut: 10000 }
+        assert cohere_job(app.pauses, true) > 2
+        let events: Vec<Event> = []
+        cohere_result(mut app, adaptive_receipt(2, "previous generation"), t, mut events)
+        assert app.pauses.metal.text.is_empty() && events.is_empty()
+    }
+}
+
+test "adaptive delayed result must match the exact end and failed drafts still request the full clip" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        for fault in 0..3u64 {
+            adaptive_take(mut app, true)
+            adaptive_accept(mut app, false)
+            adaptive_stop(mut app)
+            adaptive_packet(mut app, 80, -65.0)
+            let t = app.audio.last_audio_ns
+            let _ = app.machine.step(.Tick { t_ns: t })
+            let events: Vec<Event> = []
+            assert cohere_use_draft(mut app, 2, t, mut events)
+            let receipt = adaptive_receipt(1, "stale")
+            if fault == 0 { app.audio.captured_16k.push(0.0) }
+            if fault == 1 { receipt.kind = .DraftError }
+            if fault == 2 { receipt.text = "..." }
+            cohere_result(mut app, receipt, t, mut events)
+            // A null ASR handle makes the normal offline submission report an
+            // error. No draft may escape, and no PCM may disappear on retry.
+            assert events.len() == 1 && events[0] is Event.ErrorOccurred
+            assert app.audio.captured_16k.len() >= 1180 * 16
+        }
+    }
+}
+
+test "adaptive key-up receives the first submission opportunity on a queued stop" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
+        adaptive_take(mut app, false)
+        let events: Vec<Event> = [.StopRequested { t_ns: COHERE_TEST_NS }]
+        live_tick_pauses(mut app, 0, COHERE_TEST_NS, mut events)
+        assert app.pauses.metal.pause_cut == 0 && app.pauses.metal.cut == 0
+        let _ = app.machine.step(.StopRequested { t_ns: COHERE_TEST_NS })
+        cohere_transition(mut app, .StopRequested { t_ns: COHERE_TEST_NS }, COHERE_TEST_NS)
+        // No model is loaded. A rejected submission preserves the original
+        // 50 ms quiet tail and never waits for an absent receipt.
+        assert app.pauses.metal.released == app.audio.captured_16k.len()
+        assert app.pauses.metal.cut == 0 && app.machine.draft_due_ns == 0
+        assert app.machine.next_deadline_ns() == .Some(COHERE_TEST_NS + 50 * NS_PER_MS)
+    }
+}

@@ -19,6 +19,12 @@ priv struct LabsSettings {
     keep_cancelled_words: bool = false
     unload_idle: bool = false
     unload_idle_minutes: u32 = LABS_DEFAULT_UNLOAD_MIN
+    metal_pause_drafts: bool = true
+    metal_release_drafts: bool = true
+    metal_silero: bool = true
+    metal_prewarm: bool = true
+    metal_diagnostics: bool = false
+    local_history_sync: bool = false
     hide_menu_bar_icon: bool = false
     hud_height: bool = false
     hud_bottom_gap: u32 = HUD_BOTTOM_GAP_DEFAULT
@@ -55,6 +61,8 @@ pub struct LabsUiState {
     priv clip_rect: ui.Rect = ui.Rect.zero()
     priv ax_active: bool = false
     priv dragging_hud_gap: bool = false
+    priv metal_probe_unavailable: bool = false
+    priv metal_last_decision: str = ""
 }
 
 pub fn LabsUiState.sync_from(mut u: LabsUiState, texts: LabsTexts) {
@@ -72,6 +80,13 @@ priv enum LabsAction {
     ToggleKeepCancelledWords
     ToggleUnloadIdle
     SetUnloadMinutes { minutes: u32 }
+    ApplyMetalQ
+    ToggleMetalPauseDrafts
+    ToggleMetalReleaseDrafts
+    ToggleMetalSilero
+    ToggleMetalPrewarm
+    ToggleMetalDiagnostics
+    ToggleLocalHistorySync
     ToggleHideMenuBarIcon
     ToggleHudHeight
     SetHudBottomGap { gap: u32 }
@@ -211,11 +226,11 @@ priv fn labs_parse_hud_bottom_gap(raw: str) -> Option<u32> {
     if v <= HUD_BOTTOM_GAP_MAX.to_u64() { .Some(v.to_u32()) } else { .None }
 }
 
-/// Canonical spec table for all 26 persisted keys owned by `LabsSettings` and `LabsTexts`.
+/// Canonical spec table for persisted keys owned by `LabsSettings` and `LabsTexts`.
 /// The order matches the legacy `labs_format_json_fragment` wire order.
 /// Three additional toggles rendered in the Labs tab (`spoken_symbols_enabled`,
 /// `stop_phrase_enabled`, `stop_phrase_text`) live on `LiveSettings` and are reset alongside
-/// these 26 keys in `labs_actions.blood`.
+/// these keys in `labs/actions.blood`.
 priv fn labs_key_specs() -> Vec<LabsKeySpec> {
     [
         LabsKeySpec { key: "keep_on_clipboard", kind: LabsKeyKind.Bool, default_val: "0" },
@@ -245,6 +260,12 @@ priv fn labs_key_specs() -> Vec<LabsKeySpec> {
         LabsKeySpec { key: "labs_hud_height", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "labs_hud_bottom_gap", kind: LabsKeyKind.U32, default_val: "24" },
         LabsKeySpec { key: "share_dictation_shortcut", kind: LabsKeyKind.Bool, default_val: "0" },
+        LabsKeySpec { key: "metal_pause_drafts", kind: LabsKeyKind.Bool, default_val: "1" },
+        LabsKeySpec { key: "metal_release_drafts", kind: LabsKeyKind.Bool, default_val: "1" },
+        LabsKeySpec { key: "metal_silero", kind: LabsKeyKind.Bool, default_val: "1" },
+        LabsKeySpec { key: "metal_prewarm", kind: LabsKeyKind.Bool, default_val: "1" },
+        LabsKeySpec { key: "local_history_sync", kind: LabsKeyKind.Bool, default_val: "0" },
+        LabsKeySpec { key: "metal_diagnostics", kind: LabsKeyKind.Bool, default_val: "0" },
     ]
 }
 
@@ -286,6 +307,13 @@ priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str>
     if key == "labs_hud_height" { return .Some(labs_bool_str(l.hud_height)) }
     if key == "labs_hud_bottom_gap" { return .Some("${clamp_hud_bottom_gap(l.hud_bottom_gap)}") }
     if key == "share_dictation_shortcut" { return .Some(labs_bool_str(l.share_dictation_shortcut)) }
+    if key == "metal_pause_drafts" { return .Some(labs_bool_str(l.metal_pause_drafts)) }
+    if key == "metal_release_drafts" { return .Some(labs_bool_str(l.metal_release_drafts)) }
+    if key == "metal_silero" { return .Some(labs_bool_str(l.metal_silero)) }
+    if key == "metal_prewarm" { return .Some(labs_bool_str(l.metal_prewarm)) }
+    if key == "local_history_sync" { return .Some(labs_bool_str(l.local_history_sync)) }
+    if key == "metal_diagnostics" { return .Some(labs_bool_str(l.metal_diagnostics)) }
+    if key == "metal_preset" { return .Some(metal_preset_name(l)) }
     .None
 }
 
@@ -293,6 +321,30 @@ priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str>
 /// Returns `false` when `key` is not in `labs_key_specs()`.
 priv fn labs_set_setting(mut l: LabsSettings, mut t: LabsTexts, key: str, canon: str) -> bool {
     let b = canon == "1"
+    if key == "metal_pause_drafts" {
+        l.metal_pause_drafts = b
+        return true
+    }
+    if key == "metal_release_drafts" {
+        l.metal_release_drafts = b
+        return true
+    }
+    if key == "metal_silero" {
+        l.metal_silero = b
+        return true
+    }
+    if key == "metal_prewarm" {
+        l.metal_prewarm = b
+        return true
+    }
+    if key == "local_history_sync" {
+        l.local_history_sync = b
+        return true
+    }
+    if key == "metal_diagnostics" {
+        l.metal_diagnostics = b
+        return true
+    }
     if key == "keep_on_clipboard" {
         l.keep_on_clipboard = b
         return true
@@ -449,6 +501,16 @@ priv fn labs_validate_extra_kv(k: str, v: str) -> Option<Result<str, str>> {
 
 priv fn labs_bool_str(b: bool) -> str { if b { "1" } else { "0" } }
 
+/// A preset is derived from the four performance preferences. It never
+/// overrides a later customisation, idle unloading or the privacy switch.
+priv fn metal_preset_name(l: LabsSettings) -> str {
+    if l.metal_pause_drafts && l.metal_release_drafts && l.metal_silero && l.metal_prewarm {
+        "q"
+    } else {
+        "custom"
+    }
+}
+
 /// Returns a leading-comma JSON object fragment appended inside `format_settings_json`.
 priv fn labs_format_json_fragment(l: LabsSettings, sig_text: str, clip_phrase: str) -> str {
     let t = LabsTexts { signature_text: sig_text.clone(), clipboard_phrase_text: clip_phrase.clone() }
@@ -462,5 +524,6 @@ priv fn labs_format_json_fragment(l: LabsSettings, sig_text: str, clip_phrase: s
             LabsKeyKind.Str => s.push("\"${json_escape_str(val)}\"")
         }
     }
+    s.push(",\"metal_preset\":\"${metal_preset_name(l)}\"")
     s
 }

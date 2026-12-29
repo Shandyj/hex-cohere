@@ -226,6 +226,86 @@ uint64_t hex_mac_write_file_private(const uint8_t *path, uint64_t path_len, cons
     return hex_mac_write_file_atomic(path, path_len, data, data_len, 16u * 1024u * 1024u, 0);
 }
 
+// Construction is separate so the native tests can exercise layout offscreen.
+NSPanel *hex_make_release_notes_panel(NSString *version, NSString *body) {
+    const CGFloat width = 444, margin = 28, textWidth = width - 2 * margin;
+    NSArray<NSString *> *paragraphs = [body componentsSeparatedByString:@"\n"];
+    if (!version.length || !body.length || paragraphs.count > 4) return nil;
+
+    NSMutableArray<NSTextField *> *labels = [NSMutableArray array];
+    CGFloat height = 108;
+    for (NSString *text in paragraphs) {
+        if (!text.length) return nil;
+        NSTextField *label = [NSTextField wrappingLabelWithString:text];
+        label.font = [NSFont systemFontOfSize:14];
+        label.textColor = NSColor.labelColor;
+        label.preferredMaxLayoutWidth = textWidth;
+        CGFloat lines = ceil([label.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)].height);
+        label.frame = NSMakeRect(margin, 0, textWidth, lines);
+        [labels addObject:label];
+        height += lines + 12;
+    }
+    height += 62;
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+        styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                   NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView)
+        backing:NSBackingStoreBuffered defer:YES];
+    panel.title = @"What’s New in Hex Metal";
+    panel.titleVisibility = NSWindowTitleHidden;
+    panel.titlebarAppearsTransparent = YES;
+    panel.releasedWhenClosed = NO;
+    panel.hidesOnDeactivate = NO;
+    panel.becomesKeyOnlyIfNeeded = YES;
+    panel.movableByWindowBackground = YES;
+    panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
+
+    NSView *view = panel.contentView;
+    NSImageView *icon = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    icon.frame = NSMakeRect(margin - 4, height - 88, 56, 56);
+    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [view addSubview:icon];
+    NSTextField *title = [NSTextField labelWithString:panel.title];
+    title.font = [NSFont systemFontOfSize:21 weight:NSFontWeightBold];
+    title.frame = NSMakeRect(margin + 64, height - 62, textWidth - 64, 27);
+    [view addSubview:title];
+    NSTextField *subtitle = [NSTextField labelWithString:[@"Version " stringByAppendingString:version]];
+    subtitle.textColor = NSColor.secondaryLabelColor;
+    subtitle.frame = NSMakeRect(margin + 64, height - 83, textWidth - 64, 18);
+    [view addSubview:subtitle];
+    CGFloat top = height - 108;
+    for (NSTextField *label in labels) {
+        top -= NSHeight(label.frame);
+        [label setFrameOrigin:NSMakePoint(margin, top)];
+        [view addSubview:label];
+        top -= 12;
+    }
+    NSButton *done = [NSButton buttonWithTitle:@"Done" target:panel action:@selector(performClose:)];
+    done.frame = NSMakeRect(width - margin - 80, 20, 86, 32);
+    done.keyEquivalent = @"\r";
+    [view addSubview:done];
+    return panel;
+}
+
+uint64_t hex_mac_show_release_notes(const uint8_t *version, uint64_t version_len,
+                                    const uint8_t *body, uint64_t body_len) {
+    if (!version || !body || !version_len || !body_len || version_len > 128 || body_len > 4096 ||
+        memchr(version, 0, version_len) || memchr(body, 0, body_len)) return 0;
+    const char *silent = getenv("BLOOD_HEX_NO_DIALOG");
+    if ((silent && !strcmp(silent, "1")) || ![NSThread isMainThread] || !NSApp) return 0;
+    @autoreleasepool {
+        static NSPanel *panel;
+        if (!panel) {
+            NSString *v = [[NSString alloc] initWithBytes:version length:version_len encoding:NSUTF8StringEncoding];
+            NSString *b = [[NSString alloc] initWithBytes:body length:body_len encoding:NSUTF8StringEncoding];
+            panel = hex_make_release_notes_panel(v, b);
+            if (!panel) return 0;
+        }
+        if (!panel.visible) [panel center];
+        [panel orderFrontRegardless];
+        return panel.visible ? 1 : 0;
+    }
+}
+
 uint64_t hex_mac_show_error_dialog(const uint8_t *title, uint64_t title_len,
                                    const uint8_t *body, uint64_t body_len) {
     if (!title || !body || title_len == 0 || body_len == 0) return 0;

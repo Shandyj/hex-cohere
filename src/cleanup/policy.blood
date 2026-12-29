@@ -132,13 +132,75 @@ priv fn draft_matches_language(draft_path: str, model_lang: str) -> bool {
     !model_is_english_only(draft_path) || lang_allows_english_only_draft(model_lang)
 }
 
-/// True when Cleanup v3's English tagger applies: primary language subtag is `en`, or
-/// `auto` / empty paired with a confirmed English-only model (so default users keep Cleanup v3).
-priv fn cleanup_is_english(model_lang: str, model_label: str) -> bool {
-    if lang_is_auto_or_empty(model_lang) {
-        return model_is_english_only(model_label)
+/// Capture the original request once. A change in Settings during asynchronous
+/// cleanup must not change the language of the take waiting to be pasted.
+@derive(Copy)
+priv struct DictationLanguage {
+    gen: u64 = 0
+    captured: bool = false
+    detect: bool = false
+    reported: bool = false
+    english: bool = false
+}
+
+priv fn dictation_language(gen: u64, requested: str, model: str) -> DictationLanguage {
+    let choice = DictationLanguage { gen, captured: true }
+    let is_auto = lang_is_auto_or_empty(requested)
+    if !is_auto && !lang_primary_is_english(requested) { return choice }
+    // Auto on a backend without detection may be an actual forced hint.
+    // Never treat arbitrary filenames containing "en" as a language report.
+    if catalog_model_by_filename(model) is .Some(m) {
+        // A saved setting from another recognizer cannot force English on a
+        // fixed foreign model or on a multilingual model that ignores hints.
+        if !model_lang_set_contains(m.lang_set, "en") { return choice }
+        if m.lang_set is .English || (!is_auto && m.accepts_language_hint) {
+            choice.english = true
+            return choice
+        }
+        if !m.supports_language_detection {
+            if m.kind == DL_KIND_METAL_PACK && !is_cohere_metal_model(model) { return choice }
+            choice.english = lang_primary_is_english(runtime_language_for_model(model, requested))
+            return choice
+        }
+    } else {
+        let leaf = std.text.lower(path_basename(model))
+        if !is_auto || leaf == "parakeet-tdt-0.6b-v2.gguf" || leaf == "ggml-base.en.bin" {
+            choice.english = true
+            return choice
+        }
     }
-    lang_primary_is_english(model_lang)
+    choice.detect = true
+    choice
+}
+
+/// Only matching final ASR results count. For joined speech every included
+/// chunk needs positive evidence. An absent report is deliberately unknown.
+priv fn dictation_language_observe(mut d: DictationLanguage, gen: u64, heard: str) {
+    if !d.detect || d.gen != gen { return }
+    d.english = (!d.reported || d.english) && lang_primary_is_english(heard)
+    d.reported = true
+}
+
+priv fn live_capture_language(app: LiveRuntime, gen: u64) -> DictationLanguage {
+    let model = if app.models.active_path.len() > 0 { app.models.active_path } else { app.settings.model_path }
+    dictation_language(gen, app.settings.model_lang, model)
+}
+
+/// A new final replaces a discarded speculative stream or an entire failed
+/// chunk plan. Only accumulate when the previous parts will actually be joined.
+priv fn live_observe_language(mut app: LiveRuntime, gen: u64, heard: str, stream: bool) {
+    if gen != app.machine.gen { return }
+    if !app.dictation_language.captured || app.dictation_language.gen != gen {
+        app.dictation_language = live_capture_language(app, gen)
+    }
+    if stream || app.chunks.gen != gen || app.chunks.next_idx == 0 || app.chunks.parts.len() == 0 {
+        app.dictation_language.reported = false
+    }
+    dictation_language_observe(mut app.dictation_language, gen, heard)
+}
+
+priv fn cleanup_is_english(model_lang: str, model_label: str) -> bool {
+    dictation_language(0, model_lang, model_label).english
 }
 
 @derive(Copy)
@@ -151,13 +213,21 @@ priv struct CleanupGateInput {
     current_gen: bool = true
 }
 
+@derive(Copy, Eq, Show)
+priv enum CleanupRoute { Bypass, Numbers, Tagger }
+
 /// Single authoritative gate shared across stream final, joined chunks, and offline final.
+/// A numbers-only take does not need to load, wait for or score the neural model.
+priv fn cleanup_route(gate: CleanupGateInput, english: bool, text: str) -> CleanupRoute {
+    if !gate.enabled || !gate.mode_allows || gate.cancelled || !gate.current_gen
+        || gate.style is .Verbatim || !english || text.trim().len() == 0
+    { return .Bypass }
+    if cleanup_numbers_only(text) { return .Numbers }
+    if gate.ready { .Tagger } else { .Bypass }
+}
+
 priv fn cleanup_should_run(gate: CleanupGateInput, model_lang: str, model_label: str, text: str) -> bool {
-    gate.enabled && gate.mode_allows && gate.ready && !gate.cancelled && gate.current_gen
-        && !(gate.style is .Verbatim)
-        && text.trim().len() > 0
-        && cleanup_is_english(model_lang, model_label)
-        && !cleanup_numbers_only(text)
+    cleanup_route(gate, cleanup_is_english(model_lang, model_label), text) is .Tagger
 }
 
 @budget(max_heap_allocs: 0)

@@ -61,6 +61,18 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
 }
 
 priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
+    if key == "metal_last_decision" {
+        if !app.settings.labs.metal_diagnostics { return "off\n" }
+        if app.history.labs_ui.metal_last_decision.is_empty() { return "none\n" }
+        return "${app.history.labs_ui.metal_last_decision}\n"
+    }
+    if key == "metal_silero_status" {
+        if !is_cohere_metal_model(app.models.active_path) { return "inactive\n" }
+        if app.machine.cfg.metal_policy_pending { return "pending\n" }
+        if !app.settings.labs.metal_silero || !app.machine.cfg.adaptive_cohere_drafts { return "off\n" }
+        if app.models.active_handle == 0 { return "idle\n" }
+        return if app.machine.cfg.silero_ready { "ready\n" } else { "unavailable\n" }
+    }
     let v = if key == "hotkey" { app.settings.binding.slug() }
         else if key == "extra_dictation_hotkeys" { format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()) }
         else if key == "paste_last_hotkey" { format_paste_last_setting(app.settings.paste_last_binding) }
@@ -97,6 +109,10 @@ priv fn ctl_set_setting(
     let canon = match validate_setting_kv(key, val) {
         .Err(e) => return "err ${e}\n"
         .Ok(c) => c
+    }
+    if key == "metal_preset" {
+        if !apply_metal_q(mut app, mut db) { return "err failed to save Metal preset\n" }
+        return "ok metal_preset=q\n"
     }
     if key == "extra_dictation_hotkeys" {
         let parsed = parse_extra_hotkeys_setting(canon)
@@ -289,7 +305,7 @@ priv fn ctl_shader_status(app: LiveRuntime) -> (bool, str) needs { ui.WindowHost
     ctl_format_shader_status(hud_raw, comp_raw)
 }
 
-priv fn ctl_list_models(app: LiveRuntime) -> str needs { std.sys.Fs } {
+priv fn ctl_list_models(app: LiveRuntime) -> str needs { hex_host.AsrHost, std.sys.Fs } {
     let list = discover_catalog_models_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home, app.settings.model_path)
     let out = ""
     for m in list {
@@ -300,7 +316,7 @@ priv fn ctl_list_models(app: LiveRuntime) -> str needs { std.sys.Fs } {
     if out.len() == 0 { "none\n" } else { out }
 }
 
-priv fn ctl_select_model(mut app: LiveRuntime, query: str) -> str needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn ctl_select_model(mut app: LiveRuntime, query: str) -> str needs { hex_host.AsrHost, std.sys.Fs } {
     let list = discover_catalog_models_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home, app.settings.model_path)
     match resolve_model_query(query, list.view_of()) {
         .Some(m) => {

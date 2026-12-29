@@ -45,6 +45,7 @@ priv const MENU_TAG_STOP_SCREEN_REC: u64 = 26
 priv const MENU_TAG_RESTORE_CAPTURE: u64 = 27
 priv const MENU_TAG_OPEN_SHOTS_DIR: u64 = 28
 priv const MENU_TAG_OPEN_RECS_DIR: u64 = 29
+priv const MENU_TAG_WHATS_NEW: u64 = 30
 priv const MENU_TAG_RECENT_BASE: u64 = 1_000
 priv const MENU_TAG_MODEL_BASE: u64 = 2_000
 priv const MENU_TAG_MIC_DEFAULT: u64 = 2_999
@@ -90,6 +91,7 @@ priv enum MenuBarAction {
     ToggleSfx
     ToggleLogin
     UpdateAction
+    WhatsNew
     CopyRecent { index: u64 }
     SelectModel { index: u64 }
     SelectMicDefault
@@ -130,6 +132,7 @@ priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
     if tag == MENU_TAG_TOGGLE_CLEANUP { return .ToggleCleanup }
     if tag == MENU_TAG_TOGGLE_SFX { return .ToggleSfx }
     if tag == MENU_TAG_TOGGLE_LOGIN { return .ToggleLogin }
+    if tag == MENU_TAG_WHATS_NEW { return .WhatsNew }
     if tag == MENU_TAG_UPDATE { return .UpdateAction }
     if tag == MENU_TAG_MIC_DEFAULT { return .SelectMicDefault }
     if tag >= MENU_TAG_RECENT_BASE && tag < MENU_TAG_MODEL_BASE {
@@ -189,6 +192,7 @@ priv struct StatusMenuSnapshot {
     shortcuts_paused: bool = false
     update_item_label: str = ""
     update_item_enabled: bool = false
+    release_notes_available: bool = false
     app_name: str = "Blood Hex"
 }
 
@@ -427,6 +431,9 @@ priv fn build_status_menu_spec(snap: StatusMenuSnapshot) -> str {
     out.push("I\t${MENU_TAG_SCOPE}\t0\t1\t\t\tAppearance\n")
     out.push("I\t${MENU_TAG_SETTINGS}\t0\t1\t,\tc\tSettings…\n")
     out.push("I\t${MENU_TAG_TOGGLE_LOGIN}\t${menu_flag(snap.launch_at_login)}\t1\t\t\tLaunch at Login\n")
+    if snap.release_notes_available {
+        out.push("I\t${MENU_TAG_WHATS_NEW}\t0\t1\t\t\tWhat’s New…\n")
+    }
     if snap.update_item_label.len() > 0 {
         out.push("I\t${MENU_TAG_UPDATE}\t0\t${menu_flag(snap.update_item_enabled)}\t\t\t${sanitize_menu_field(snap.update_item_label)}\n")
     }

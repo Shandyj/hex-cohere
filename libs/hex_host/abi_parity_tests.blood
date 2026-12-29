@@ -490,7 +490,7 @@ priv fn abi_check_os_providers(
         }
     }
     for b in bindings {
-        if !b.sym.starts_with("hex_mac_") { continue }
+        if !b.sym.starts_with("hex_mac_") && !b.sym.starts_with("hex_asr_probe_") && b.sym != "hex_asr_cohere_warm" { continue }
         if !providers.contains(b.sym) {
             issues.push("${os_name} missing provider for ${b.sym}")
         } else if c_arity.lookup(b.sym) is .Some(got) {
@@ -547,7 +547,10 @@ test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers"
         assert mac_count >= 200 && asr_syms.len() >= 20
 
         // 1. Header parity (presence, arity, and exact C signature).
-        let hdr_decls = abi_scan_c_funcs(abi_read_norm("${hh}/mac/hex_host.h")?, "mac/hex_host.h", ';')?
+        let main_header = abi_read_norm("${hh}/mac/hex_host.h")?
+        let packs = abi_read_norm("${hh}/mac/metal_pack.h")?
+        let probe_header = abi_read_norm("${hh}/vad_probe.h")?
+        let hdr_decls = abi_scan_c_funcs("${main_header}\n${packs}\n${probe_header}", "mac/hex_host.h", ';')?
         let hdr_map: Map<str, u64> = Map.new()
         for hi in 0..hdr_decls.len() {
             let sym = hdr_decls[hi].sym.clone()
@@ -632,13 +635,41 @@ test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers"
             issues.push("known unbound hex_mac_cleanup_run_v3 @export count changed: expected 2, got ${orphan_cleanup_v3}")
         }
         for s in asr_syms {
-            if !asr_exported.contains(s) { issues.push("hex_asr symbol missing from asr_bridge.blood: ${s}") }
+            if !s.starts_with("hex_asr_probe_") && s != "hex_asr_cohere_warm" && !asr_exported.contains(s) { issues.push("hex_asr symbol missing from asr_bridge.blood: ${s}") }
         }
 
         // 3. Verify every `hex_mac_*` binding is uniquely provided on macOS, Linux, and Windows.
-        let mac_c = abi_collect_c_defs("${hh}/mac", true, "hex_host.h")?
+        // Resolve the same platform split as package.blood. Check the native
+        // detector on Apple and the non-Apple definitions on each other target.
+        let mac_c = abi_collect_c_defs("${hh}/mac", true, "metal_pack_stub.c")?
         let lin_c = abi_collect_c_defs("${hh}/linux", false, "")?
         let win_c = abi_collect_c_defs("${hh}/windows", false, "")?
+        let stub = abi_read_norm("${hh}/mac/metal_pack_stub.c")?
+        let branches = abi_read_norm("${hh}/vad_probe.c")?.split("\n#else\n")
+        assert branches.len() == 2
+        let apple = abi_scan_c_funcs(branches[0], "vad_probe.c", '{')?
+        let other = abi_scan_c_funcs("${branches[1]}\n${stub}", "vad_probe.c + metal_pack_stub.c", '{')?
+        assert apple.len() == 5 && other.len() == 10
+        for d in apple {
+            mac_c.push(AbiCDecl { sym: d.sym.clone(), arity: d.arity, sig: d.sig.clone(), file: d.file.clone() })
+        }
+        for d in other {
+            lin_c.push(AbiCDecl { sym: d.sym.clone(), arity: d.arity, sig: d.sig.clone(), file: d.file.clone() })
+            win_c.push(AbiCDecl { sym: d.sym.clone(), arity: d.arity, sig: d.sig.clone(), file: d.file.clone() })
+        }
+        // asr_shim.c contains alternative preprocessor branches that open
+        // nested C scopes. Parse the one public host entry at its boundary.
+        let native = abi_read_norm("${hh}/asr_shim.c")?
+        let start = native.find("\nuint64_t hex_asr_cohere_warm(") ?? native.len()
+        assert start < native.len()
+        let shim = abi_scan_c_funcs(native[start..native.len()], "asr_shim.c", '{')?
+        for d in shim {
+            if d.sym != "hex_asr_cohere_warm" { continue }
+            assert d.sig == "() -> uint64_t"
+            mac_c.push(AbiCDecl { sym: d.sym.clone(), arity: d.arity, sig: d.sig.clone(), file: d.file.clone() })
+            lin_c.push(AbiCDecl { sym: d.sym.clone(), arity: d.arity, sig: d.sig.clone(), file: d.file.clone() })
+            win_c.push(AbiCDecl { sym: d.sym.clone(), arity: d.arity, sig: d.sig.clone(), file: d.file.clone() })
+        }
         abi_check_os_providers("macos", bindings.view_of(), exports.view_of(), mac_c.view_of(), mut issues)
         abi_check_os_providers("linux", bindings.view_of(), exports.view_of(), lin_c.view_of(), mut issues)
         abi_check_os_providers("windows", bindings.view_of(), exports.view_of(), win_c.view_of(), mut issues)
@@ -659,7 +690,7 @@ test "host ABI parity: shared HK_EV, ASR, and MOD constants match across Blood a
         let hdr_src = abi_read_norm("${hh}/mac/hex_host.h")?
 
         let asr_blood = abi_parse_blood_consts(host_src, "ASR_")
-        assert asr_blood.len() == 10
+        assert asr_blood.len() == 12
         abi_check_map_eq("ASR constants", asr_blood, abi_parse_c_defines(hdr_src, "HEX_ASR_", "ASR_"), mut issues)
 
         // HK_EV_* in host.blood vs windows/hotkey_win.c (and mac/linux once named constants exist;

@@ -46,11 +46,13 @@ priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
     app.menu.last_refresh_ns = 0
 }
 
-priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex_host.StatusHost } {
+priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex_host.StatusHost, hex_host.AsrHost } {
     if !labs_set_setting(mut app.settings.labs, mut app.settings.labs_texts, key, canon) {
         return false
     }
-    if key == "toggle_stop_immediately"
+    if key.starts_with("metal_") {
+        sync_metal_policy(mut app)
+    } else if key == "toggle_stop_immediately"
         || key == "cancel_any_mode"
         || key == "hide_meeting_menu_bar_timer"
         || key == "hide_menu_bar_icon"
@@ -81,7 +83,27 @@ priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Da
     next
 }
 
-/// Persists all 26 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
+/// Apply Q as one atomic SQLite statement. There is no stored preset flag
+/// that could mask a subsequent change to an individual preference.
+priv fn persist_metal_q(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("INSERT INTO settings(key, value) VALUES ('metal_pause_drafts','1'), ('metal_release_drafts','1'), ('metal_silero','1'), ('metal_prewarm','1') ON CONFLICT(key) DO UPDATE SET value = excluded.value")?
+}
+
+priv fn apply_metal_q(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs, hex_host.AsrHost } {
+    app.history.dirty = true
+    if (try persist_metal_q(mut db)) is .Err {
+        app.history.status_note = "Could not save the Metal preset."
+        return false
+    }
+    app.settings.labs.metal_pause_drafts = true
+    app.settings.labs.metal_release_drafts = true
+    app.settings.labs.metal_silero = true
+    app.settings.labs.metal_prewarm = true
+    sync_metal_policy(mut app)
+    true
+}
+
+/// Persists all `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
 priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, spoken_sym: bool, stop_en: bool, stop_txt: str) -> bool needs { std.sys.Fs } {
@@ -119,6 +141,13 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         LabsAction.ToggleStopImmediately => { toggle_key = "toggle_stop_immediately" }
         LabsAction.ToggleCancelAnyMode => { toggle_key = "cancel_any_mode" }
         LabsAction.ToggleKeepCancelledWords => { toggle_key = "keep_cancelled_words" }
+        LabsAction.ApplyMetalQ => { haptic = apply_metal_q(mut app, mut db) }
+        LabsAction.ToggleMetalPauseDrafts => { toggle_key = "metal_pause_drafts" }
+        LabsAction.ToggleMetalReleaseDrafts => { toggle_key = "metal_release_drafts" }
+        LabsAction.ToggleMetalSilero => { toggle_key = "metal_silero" }
+        LabsAction.ToggleMetalPrewarm => { toggle_key = "metal_prewarm" }
+        LabsAction.ToggleLocalHistorySync => { toggle_key = "local_history_sync" }
+        LabsAction.ToggleMetalDiagnostics => { toggle_key = "metal_diagnostics" }
         LabsAction.ToggleUnloadIdle => {
             let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "unload_idle")
             app.settings.last_activity_ns = now_ns
@@ -211,6 +240,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             if la_persist_all_tx(mut db, def_l, def_t, false, false, DEFAULT_STOP_PHRASE) {
                 app.settings.labs = def_l
                 app.settings.labs_texts = def_t
+                sync_metal_policy(mut app)
                 app.settings.spoken_symbols_enabled = false
                 app.settings.stop_phrase_enabled = false
                 app.settings.stop_phrase_text = DEFAULT_STOP_PHRASE.clone()
@@ -225,7 +255,15 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             }
         }
     }
-    if toggle_key.len() > 0 {
+    if toggle_key.starts_with("metal_") {
+        let cur = labs_get_setting(app.settings.labs, app.settings.labs_texts, toggle_key) ?? "0"
+        let canon = labs_bool_str(cur != "1")
+        if save_live_setting_checked(mut app, toggle_key, canon, mut db) is .None {
+            let _ = labs_set_setting_runtime(mut app, toggle_key, canon)
+        } else {
+            haptic = false
+        }
+    } else if toggle_key.len() > 0 {
         let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, toggle_key)
     }
     labs_sync_runtime(mut app)
@@ -237,9 +275,10 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
 
 /// Runs idle-only housekeeping: Cleanup v3 startup polling, optional idle ASR unload, and menu sync.
 priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
-    needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     poll_cleanup_startup(mut app)
+    if app.machine.cfg.metal_policy_pending { sync_metal_policy(mut app) }
     reconcile_login_item(mut app.settings, mut app.menu, mut app.history, now_ns)
     let cur_ms = host_asr_ready_state(app.models.active_handle)
     if cur_ms != app.settings.last_model_state {
@@ -261,6 +300,7 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
             app.models.active_handle = 0
             app.models.unloaded_idle = true
             host_asr_free(dead)
+            sync_metal_policy(mut app)
             let dead_draft = app.models.take_draft_handle()
             if dead_draft != 0 { host_asr_free(dead_draft) }
             app.menu.last_refresh_ns = 0
@@ -276,11 +316,12 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
 priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex_host.AsrHost, std.sys.Fs } {
     app.settings.last_activity_ns = now_ns
     if !app.models.unloaded_idle || app.models.active_handle != 0 || app.models.is_warming() || app.settings.model_path.len() == 0 { return false }
-    if validate_gguf_model_file(app.settings.model_path) is .Err { return false }
-    let ah = host_asr_load_async(app.settings.model_path, app.settings.compute_device.use_gpu(), 0)
+    if validate_asr_model(app.settings.model_path) is .Err { return false }
+    let ah = host_asr_load_async(app.settings.model_path, model_device(app.settings.model_path, app.settings.compute_device).use_gpu(), 0)
     if ah == 0 { return false }
     let _ = host_asr_set_language(ah, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
     app.models.finish_idle_reload(ah)
+    sync_metal_policy(mut app)
     app.settings.last_model_state = AsrReadyState.Loading
     if app.settings.live_preview { app.hud.preview_sync_pending = true }
     app.menu.last_refresh_ns = 0

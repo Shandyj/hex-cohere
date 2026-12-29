@@ -133,6 +133,13 @@ priv fn read_gguf_model_meta(path: str) -> GgufModelMeta needs { std.sys.Fs } {
     }
 }
 
+/// The Swift loader validates its bundle, tensor index and mapped weights.
+/// Only the two explicitly named packs bypass the GGUF parser.
+priv fn validate_asr_model(path: str) -> Result<str, str> needs { std.sys.Fs, hex_host.AsrHost } {
+    if is_cohere_metal_model(path) { return validate_metal_pack(path) }
+    validate_gguf_model_file(path)
+}
+
 /// Validates a `.gguf` file on disk before handing `path` to C++ `transcribe.cpp`.
 /// Returns `.Ok(summary)` (e.g. `"v3 parakeet (961 tensors)"`) or `.Err(reason)`.
 priv fn validate_gguf_model_file(path: str) -> Result<str, str> needs { std.sys.Fs } {

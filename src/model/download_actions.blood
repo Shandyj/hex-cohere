@@ -1,14 +1,36 @@
 /// Runtime lifecycle for warm background model swaps and SHA-256-verified in-app model downloads.
 namespace hex
 
-/// Stages a background model swap without interrupting the active resident model.
-priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
-    if swap.active_handle != 0 && path_eq(path, swap.active_path) && swap.active_device == ls.compute_device && !swap.is_warming() { return true }
-    if validate_gguf_model_file(path) is .Err(reason) {
-        std.sys.Stdio.eprintln("error: refused invalid model ${path}: ${reason}")
-        hist_st.status_note = "Invalid model file"
+/// The production fork can discover other variants' models but owns all new installs.
+priv fn model_download_dir(ls: LiveSettings, slot: u64) -> str {
+    if slot == MODEL_SLOT_CLEANUP || metal_pack_slot(slot) || metal_profile_dir(ls.blood_hex_home) {
+        if ls.blood_hex_home.is_empty() { return "" }
+        return path_join(ls.blood_hex_home, "models")
+    }
+    live_hex_models_dir(ls)
+}
+
+/// Queue an exclusive switch for Swift Metal. GGUF-only changes use upstream staging.
+priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex_host.AsrHost, std.sys.Fs } {
+    let device = model_device(path, ls.compute_device)
+    if swap.active_handle != 0 && path_eq(path, swap.active_path) && swap.active_device == device && !swap.is_warming() && !(host_asr_ready_state(swap.active_handle) is .Failed) { return true }
+    if swap.exclusive {
+        hist_st.status_note = "Wait for the current model switch to finish"
         hist_st.dirty = true
         return false
+    }
+    if validate_asr_model(path) is .Err(reason) {
+        hist_st.status_note = "Invalid model: ${reason}"
+        hist_st.dirty = true
+        return false
+    }
+    if is_cohere_metal_model(swap.active_path) || is_cohere_metal_model(path) {
+        let superseded = swap.begin_stage(0, path, device)
+        if superseded != 0 { host_asr_free(superseded) }
+        swap.exclusive = true
+        hist_st.status_note = "Switching to ${model_display_name(path)} when idle…"
+        hist_st.dirty = true
+        return true
     }
     let next = host_asr_load_async(path, ls.compute_device.use_gpu(), 0)
     if next == 0 {
@@ -41,6 +63,11 @@ priv fn live_asr_idle_for_swap(app: LiveRuntime) -> bool {
 /// Polls any background model swap, promoting when idle or auto-retrying on CPU if Metal fails.
 priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if !app.models.is_warming() { return }
+    if app.models.exclusive && app.models.staging_handle == 0 {
+        advance_exclusive_swap(mut app)
+        return
+    }
+    let restoring = app.models.restoring
     let st = host_asr_ready_state(app.models.staging_handle)
     let err = if st is .Failed { host_asr_last_error() } else { "" }
     match app.models.poll_stage(st, err, live_asr_idle_for_swap(app)) {
@@ -60,13 +87,15 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             if first_model && load_text_setting(mut db, "live_preview") is .None {
                 app.settings.live_preview = caps.supports_streaming
             }
+            sync_metal_policy(mut app)
             sync_live_preview_mode(mut app)
-            save_setting_quiet(mut db, "model_path", app.settings.model_path)
+            let saved = restoring || try_set_setting(mut db, "model_path", app.settings.model_path)
             app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
             if app.history.picker is .Language && !model_shows_language_picker(app.settings.model_path) {
                 app.history.picker = .Closed
             }
-            app.history.status_note = ""
+            app.history.status_note = if restoring { "Could not load model. Restored your previous model." }
+                else if !saved { "Model active, but the choice could not be saved" } else { "" }
             app.menu.last_refresh_ns = 0
             app.history.dirty = true
             std.sys.Stdio.eprintln("[blood-hex] model_promoted path=${app.settings.model_label} device=${app.models.active_device.slug()} stream=${caps.supports_streaming} max_ms=${caps.max_audio_ms}")
@@ -74,6 +103,11 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
         SwapOutcome.RetryCpu => {
             let gpu_name = if std.os.macos() { "Metal" } else { "GPU" }
             std.sys.Stdio.eprintln("warning: ${gpu_name} load failed for ${app.models.staging_path} (${err}); retrying on CPU")
+            if app.models.exclusive {
+                let dead = app.models.begin_cpu_retry(0)
+                if dead != 0 { host_asr_free(dead) }
+                return
+            }
             let cpu_h = host_asr_load_async(app.models.staging_path, false, 0)
             let failed_gpu = app.models.begin_cpu_retry(cpu_h)
             if failed_gpu != 0 { host_asr_free(failed_gpu) }
@@ -87,6 +121,10 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             app.history.dirty = true
         }
         SwapOutcome.Failed => {
+            if app.models.exclusive {
+                fail_exclusive_swap(mut app)
+                return
+            }
             let dead = app.models.clear_staging()
             if dead != 0 { host_asr_free(dead) }
             std.sys.Stdio.eprintln("error: warm model swap failed: ${app.models.last_error}")
@@ -186,15 +224,27 @@ priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadActi
 {
     match act {
         ModelDownloadAction.Cancel => {
-            host_download_cancel()
+            if metal_pack_slot(app.settings.download.slot) { metal_download_cancel() } else { host_download_cancel() }
             app.history.status_note = "Cancelling download…"
             app.history.dirty = true
         }
         ModelDownloadAction.Start { slot } => {
+            if slot == MODEL_SLOT_CLEANUP {
+                if app.cleanup is .Some || app.cleanup_loader.is_active() { return }
+                if app.downloads.active_job_id != 0 {
+                    app.history.status_note = "Wait for the current download to finish"
+                    app.history.dirty = true
+                    return
+                }
+            }
             if !dl_action_allowed(app.downloads, act) { return }
-            let .Some(m) = core_download_model(slot) else { return }
-            let dir = live_hex_models_dir(app.settings)
+            let .Some(m) = core_download_model(slot) else {
+                if slot == MODEL_SLOT_CLEANUP { cleanup_show_failure(mut app, "Speech cleanup download is unavailable") }
+                return
+            }
+            let dir = model_download_dir(app.settings, slot)
             if dir.len() == 0 {
+                if slot == MODEL_SLOT_CLEANUP { app.settings.download.failed_slot = slot + 1 }
                 app.history.status_note = "Could not locate models folder"
                 app.history.dirty = true
                 return
@@ -203,7 +253,10 @@ priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadActi
             let url = core_model_download_url(m, hf_env)
             let ua = "hex/${host_app_version()}"
             let .Some(jid) = dl_reserve_job(mut app.downloads) else { return }
-            if host_download_start(jid, slot, m.kind, url, dir, m.filename, m.bytes, m.sha256, ua) {
+            let started = if m.kind == DL_KIND_METAL_PACK {
+                metal_download_start(jid, slot, app.settings.blood_hex_home, hf_env, ua)
+            } else { host_download_start(jid, slot, m.kind, url, dir, m.filename, m.bytes, m.sha256, ua) }
+            if started {
                 dl_mark_started(mut app.downloads, mut app.settings.download, jid, slot, m.bytes)
                 app.history.status_note = "Downloading ${m.display_name}…"
                 app.history.dirty = true
@@ -218,7 +271,7 @@ priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadActi
 }
 
 priv fn step_model_downloads(mut app: LiveRuntime)
-    needs { hex_host.StatusHost, hex_host.AsrHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex_host.StatusHost, hex_host.AsrHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     let warming = app.cleanup_loader.is_active()
     if warming != app.settings.download.cleanup_warming {
@@ -226,7 +279,9 @@ priv fn step_model_downloads(mut app: LiveRuntime)
         app.history.dirty = true
     }
     if app.downloads.active_job_id == 0 { return }
-    let (st, jid, slot, done_b, total_b, err_msg) = host_download_poll()
+    let (st, jid, slot, done_b, total_b, err_msg) = if metal_pack_slot(app.settings.download.slot) {
+        metal_download_poll()
+    } else { host_download_poll() }
     if jid != app.downloads.active_job_id || jid == app.downloads.handled_job_id { return }
 
     if st >= DL_STATE_WAITING_LOCK && st <= DL_STATE_INSTALLING {
@@ -240,24 +295,22 @@ priv fn step_model_downloads(mut app: LiveRuntime)
         if st == DL_STATE_DONE {
             if core_download_model(slot) is .Some(m) {
                 std.sys.Stdio.eprintln("[blood-hex] model_download done slot=${slot} file=${m.filename}")
-                if m.kind == DL_KIND_GGUF {
+                if m.kind == DL_KIND_GGUF || m.kind == DL_KIND_METAL_PACK {
                     let models_dir = live_hex_models_dir(app.settings)
                     app.history.models = discover_models_in(app.settings.model_path, models_dir, app.settings.blood_hex_home)
                     app.menu.last_refresh_ns = 0
-                    let dest = path_join(models_dir, m.filename)
-                    if app.models.active_handle == 0 && !app.models.is_warming() {
+                    let dest = if m.kind == DL_KIND_METAL_PACK {
+                        metal_pack_path(app.settings.blood_hex_home, slot)
+                    } else { path_join(model_download_dir(app.settings, slot), m.filename) }
+                    if (m.kind == DL_KIND_METAL_PACK || app.models.active_handle == 0) && !app.models.is_warming() {
                         let _ = stage_model_swap(dest, mut app.models, mut app.settings, mut app.history)
                     } else {
                         app.models.reset_draft_failure()
                         sync_live_preview_mode(mut app)
                         app.history.status_note = "Downloaded ${m.display_name}"
                     }
-                } else {
-                    if app.cleanup is .None && !app.cleanup_loader.is_active() {
-                        app.cleanup_loader = cleanup_start_default(false)
-                        app.settings.download.cleanup_warming = app.cleanup_loader.is_active()
-                    }
-                    app.history.status_note = "Smart Cleanup installed"
+                } else if m.kind == DL_KIND_CLEANUP_ZIP {
+                    cleanup_after_download(mut app)
                 }
             }
         } else if st == DL_STATE_CANCELLED {

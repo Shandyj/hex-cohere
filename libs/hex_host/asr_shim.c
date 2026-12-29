@@ -41,6 +41,10 @@ typedef struct {
     atomic_bool                abort_flag;
     const char                *last_text;
     uint64_t                   last_text_len;
+#ifdef __APPLE__
+    void                      *cohere_engine;
+    char                      *cohere_text;
+#endif
 } HexAsrShim;
 
 typedef void (*hex_asr_exit_fn)(void);
@@ -412,9 +416,64 @@ fail: {
 }
 }
 
+static int64_t stash_text(HexAsrShim *, const char *, uint64_t, uint8_t *, size_t);
+#ifdef __APPLE__
+#include "mac/cohere_metal/adapter.h"
+#endif
+
+uint64_t hex_asr_shim_load_cohere(const uint8_t *path, size_t len, uint64_t use_gpu,
+                                  uint64_t *caps, size_t n_caps, uint8_t *out, size_t cap) {
+    const char *reason = "Cohere Metal requires macOS";
+#ifdef __APPLE__
+    char *error = NULL;
+    if (!use_gpu) reason = "Cohere Metal requires GPU acceleration";
+    else if (!path || !len || len > 4095u || memchr(path, 0, len) || !caps || n_caps < 7u)
+        reason = "invalid Cohere Metal arguments";
+    else {
+        char folder[4096];
+        memcpy(folder, path, len);
+        folder[len] = 0;
+        HexAsrShim *s = calloc(1, sizeof(*s));
+        if (!s) reason = "out of memory";
+        else {
+            atomic_init(&s->abort_flag, false);
+            reason = open_cohere(s, folder, &error);
+            if (!reason) {
+                memset(caps, 0, 7 * sizeof(*caps));
+                caps[2] = 35000;
+                caps[6] = 3; // hex_asr.AsrBackend.CohereMetal
+                hex_asr_shim_set_error(NULL, 0);
+                return (uint64_t)(uintptr_t)s;
+            }
+            free(s);
+        }
+    }
+#else
+    (void)path;
+    (void)len;
+    (void)use_gpu;
+#endif
+    uint64_t n = fmt_err(out, cap, NULL, 0, reason, true);
+    if (caps && n_caps) caps[0] = n;
+#ifdef __APPLE__
+    if (error) cohere.free_string(error);
+#endif
+    return 0;
+}
+
+uint64_t hex_asr_cohere_warm(void) {
+#ifdef __APPLE__
+    if (atomic_load(&cohere_ready)) return cohere.warm() != 0;
+#endif
+    return 0;
+}
+
 void hex_asr_shim_free(uint64_t handle) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
     if (!s) return;
+#ifdef __APPLE__
+    if (s->cohere_engine) close_cohere(s);
+#endif
     if (s->session) transcribe_session_free(s->session);
     if (s->model) {
 #ifdef __APPLE__
@@ -489,28 +548,50 @@ uint64_t hex_asr_shim_copy_text(uint64_t handle, uint8_t *out, size_t out_cap) {
     return n;
 }
 
+// The reported ISO code is borrowed until the next session mutation. Snapshot
+// it alongside the text, first byte in the low octet. Never truncate a report.
+static uint64_t detected_language_code(const struct transcribe_session *session) {
+    const char *code = transcribe_detected_language(session);
+    if (!code) return 0;
+    uint64_t word = 0;
+    for (size_t i = 0; code[i]; ++i) {
+        if (i == sizeof(word)) return 0;
+        word |= (uint64_t)(uint8_t)code[i] << (8u * i);
+    }
+    return word;
+}
+
 // Returns text_len (>= 0), -2 if aborted (checked before status), or -1 on error (out_meta[0] = err_len).
+// Offline and stream finals optionally return a detected language in out_meta[1].
 int64_t hex_asr_shim_transcribe(
     uint64_t handle, const float *pcm, size_t n_samples,
-    const uint8_t *lang, size_t lang_len, uint32_t timed, uint32_t vocab_mode,
+    const uint8_t *lang, size_t lang_len, uint32_t run_kind, uint32_t vocab_mode,
     const uint8_t *vb, size_t n_vb, const int32_t *to, size_t n_to,
     const int32_t *so, size_t n_so, const int32_t *st_idx, size_t n_st,
     const int32_t *ctx, size_t n_ctx,
     uint64_t *out_meta, size_t meta_cap, uint8_t *out, size_t out_cap
 ) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
-    if (!s || !s->session || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
+    if (out_meta && meta_cap >= 2u) out_meta[1] = 0; // Also covers Swift Metal and drafts.
+    if (!s || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
         return fail_meta(out_meta, meta_cap, out, out_cap, 0, "invalid transcribe arguments");
     s->last_text = NULL;
     s->last_text_len = 0;
+#ifdef __APPLE__
+    if (s->cohere_engine)
+        return run_cohere(s, pcm, n_samples, lang, lang_len, run_kind == 2, out_meta, meta_cap, out, out_cap);
+#endif
+    if (!s->session || run_kind > 1)
+        return fail_meta(out_meta, meta_cap, out, out_cap, 0, "invalid ASR session or job kind");
     struct transcribe_run_params rp;
     struct transcribe_parakeet_vocabulary_ext pkvb;
     const char *terms[HEX_VOCAB_MAX_TERMS], *sl[HEX_VOCAB_MAX_SOUNDS_LIKE];
     char lbuf[16];
-    init_run_params(lang, lang_len, lbuf, timed, vocab_mode, vb, n_vb, to, n_to, so, n_so, st_idx, n_st, ctx, n_ctx, terms, sl, &rp, &pkvb);
+    init_run_params(lang, lang_len, lbuf, run_kind, vocab_mode, vb, n_vb, to, n_to, so, n_so, st_idx, n_st, ctx, n_ctx, terms, sl, &rp, &pkvb);
     int st = transcribe_run(s->session, pcm, (int)n_samples, &rp);
     if (transcribe_was_aborted(s->session)) return -2;
     if (st != TRANSCRIBE_OK) return fail_meta(out_meta, meta_cap, out, out_cap, st, NULL);
+    if (out_meta && meta_cap >= 2u) out_meta[1] = detected_language_code(s->session);
     const char *txt = transcribe_full_text(s->session);
     return stash_text(s, txt, txt ? strlen(txt) : 0u, out, out_cap);
 }
@@ -604,6 +685,7 @@ int64_t hex_asr_shim_stream_feed(uint64_t handle, const float *pcm, size_t n_sam
 int64_t hex_asr_shim_stream_finish(uint64_t handle, uint64_t *out_meta, size_t meta_cap,
                                    uint8_t *out, size_t out_cap) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
+    if (out_meta && meta_cap >= 2u) out_meta[1] = 0;
     if (!s || !s->session) return fail_meta(out_meta, meta_cap, out, out_cap, 0, "model not ready");
     s->last_text = NULL;
     s->last_text_len = 0;
@@ -611,6 +693,7 @@ int64_t hex_asr_shim_stream_finish(uint64_t handle, uint64_t *out_meta, size_t m
     transcribe_stream_update_init(&upd);
     int st = transcribe_stream_finalize(s->session, &upd);
     if (st != TRANSCRIBE_OK) return fail_meta(out_meta, meta_cap, out, out_cap, st, NULL);
+    if (out_meta && meta_cap >= 2u) out_meta[1] = detected_language_code(s->session);
     struct transcribe_stream_text stx;
     transcribe_stream_text_init(&stx);
     if (transcribe_stream_get_text(s->session, &stx) == TRANSCRIBE_OK && stx.full_text)

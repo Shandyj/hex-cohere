@@ -68,7 +68,7 @@ priv fn live_step_events_with(mut app: LiveRuntime, move events: Vec<Event>, mic
             let room_x1000 = (app.audio.voice.room_rms * 1000.0f32).to_u64()
             let speech_x1000 = (app.audio.voice.speech_rms * 1000.0f32).to_u64()
             let cur_x1000 = (app.audio.last_rms * 1000.0f32).to_u64()
-            std.sys.Stdio.eprintln("[blood-hex] release silent_before_ms=${silent_before_ms} spec_ready=${app.machine.speculative_ready} spec_inflight=${app.machine.speculative_in_flight} room_x1000=${room_x1000} speech_x1000=${speech_x1000} rms_x1000=${cur_x1000}")
+            if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] release silent_before_ms=${silent_before_ms} spec_ready=${app.machine.speculative_ready} spec_inflight=${app.machine.speculative_in_flight} room_x1000=${room_x1000} speech_x1000=${speech_x1000} rms_x1000=${cur_x1000}") }
         }
         let eff_ev = if ev is Event.StartRequested && audio_start_error(mut app.audio, mic_auth, now_ns) is .Some(err_msg) {
             Event.ErrorOccurred { message: err_msg, t_ns: now_ns }
@@ -86,7 +86,7 @@ priv fn live_step_events_with(mut app: LiveRuntime, move events: Vec<Event>, mic
                 else if eff_ev is Event.OfflineFinished { text, ok, .. } { if !ok { "offline_err" } else if text.trim().len() == 0 { "empty_asr" } else { "filtered_empty" } }
                 else if !was_heard { "no_speech_peak" }
                 else { "dropped" }
-            std.sys.Stdio.eprintln("[blood-hex] discard gen=${was_gen} reason=${reason} heard=${was_heard} peak_x1000=${was_peak} samples=${was_samples}")
+            if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] discard gen=${was_gen} reason=${reason} heard=${was_heard} peak_x1000=${was_peak} samples=${was_samples}") }
             onboarding_observe_live_discard(mut app, reason)
             app.hud.release_ns = 0
         }
@@ -104,7 +104,7 @@ priv fn live_step_events_with(mut app: LiveRuntime, move events: Vec<Event>, mic
             let f_samples = app.audio.captured_16k.len()
             step_live_commands(mut app, fev, now_ns, mut db, mut followups, mut pb)
             if f_active && !app.machine.is_active() && app.hud.release_ns > 0 {
-                std.sys.Stdio.eprintln("[blood-hex] discard gen=${f_gen} reason=followup_empty heard=${f_heard} peak_x1000=${f_peak} samples=${f_samples}")
+                if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] discard gen=${f_gen} reason=followup_empty heard=${f_heard} peak_x1000=${f_peak} samples=${f_samples}") }
                 onboarding_observe_live_discard(mut app, "followup_empty")
                 app.hud.release_ns = 0
             }
@@ -582,7 +582,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
             if app.hud.visible && app.hud.trigger_ns > 0 {
                 let t_after = host_now_ns()
                 let paint_us = if t_after > app.hud.trigger_ns { (t_after - app.hud.trigger_ns) / 1_000 } else { 0 }
-                std.sys.Stdio.eprintln("[blood-hex] hud_show paint_us=${paint_us} setup_us=${(paint_start - app.hud.trigger_ns) / 1000} draw_us=${(show_start - paint_start) / 1000} show_us=${(t_after - show_start) / 1000} step_us=${(build_start - paint_start) / 1000} build_us=${(flush_start - build_start) / 1000} flush_us=${(flush_end - flush_start) / 1000} submit_us=${submit_us} alpha_us=${(show_start - flush_end) / 1000} rms_x1000=${(live_peak * 1000.0).to_i64()}")
+                if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] hud_show paint_us=${paint_us} setup_us=${(paint_start - app.hud.trigger_ns) / 1000} draw_us=${(show_start - paint_start) / 1000} show_us=${(t_after - show_start) / 1000} step_us=${(build_start - paint_start) / 1000} build_us=${(flush_start - build_start) / 1000} flush_us=${(flush_end - flush_start) / 1000} submit_us=${submit_us} alpha_us=${(show_start - flush_end) / 1000} rms_x1000=${(live_peak * 1000.0).to_i64()}") }
             }
         }
     }

@@ -1,0 +1,77 @@
+namespace hex
+
+test "release notes belong to the current installed Hex Metal desktop" {
+    let bundle = "/Applications/Hex Metal.app"
+    let db_path = "/test/${METAL_PROFILE}/history.sqlite"
+    assert RELEASE_NOTES_VERSION == HEX_VERSION
+    assert RELEASE_NOTES_BUILD > 0
+    assert RELEASE_NOTES_BODY.split("\n").len() <= 4
+    for line in RELEASE_NOTES_BODY.split("\n") {
+        assert !line.trim().is_empty()
+    }
+    assert release_notes_eligible(METAL_BUNDLE_ID, bundle, HEX_VERSION, true, db_path)
+    assert release_notes_eligible(METAL_BUNDLE_ID, bundle, HEX_VERSION, false, db_path)
+    assert !release_notes_eligible(METAL_BUNDLE_ID, "/Volumes/Installer/Hex Metal.app", HEX_VERSION, false, db_path)
+    assert !release_notes_eligible(METAL_BUNDLE_ID, "/tmp/AppTranslocation/id/Hex Metal.app", HEX_VERSION, true, db_path)
+    assert !release_notes_eligible(METAL_BUNDLE_ID, bundle, "1.0.0-beta.1.1", true, db_path)
+    assert !release_notes_eligible("anomaly.hex", bundle, HEX_VERSION, true, db_path)
+    assert !release_notes_eligible(METAL_BUNDLE_ID, bundle, HEX_VERSION, true, "/tmp/history.sqlite")
+}
+
+test "first install is quiet and only newer builds show, even after rollback and manual reopen" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        assert is_first_launch(mut db)
+        assert !prepare_release_notes(mut db, true, 3)
+        assert load_text_setting(mut db, SETTING_NOTES_BUILD) == .Some("3")
+        assert !prepare_release_notes(mut db, false, 3)
+        assert prepare_release_notes(mut db, false, 5)
+        finish_release_notes(mut db, 5, true)
+        assert !prepare_release_notes(mut db, false, 5)
+        assert !prepare_release_notes(mut db, false, 3)
+        finish_release_notes(mut db, 3, true)
+        assert load_text_setting(mut db, SETTING_NOTES_BUILD) == .Some("5")
+        assert !prepare_release_notes(mut db, false, 5)
+        assert prepare_release_notes(mut db, false, 6)
+    }
+}
+
+test "an upgrade from a pre-notes profile only counts after successful presentation" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        history_set_setting(mut db, "first_launch_done", "1")?
+        assert !is_first_launch(mut db)
+        assert prepare_release_notes(mut db, false, 3)
+        finish_release_notes(mut db, 3, false)
+        assert load_text_setting(mut db, SETTING_NOTES_BUILD) is .None
+        assert prepare_release_notes(mut db, false, 3)
+        finish_release_notes(mut db, 3, true)
+        assert !prepare_release_notes(mut db, false, 3)
+    }
+}
+
+test "pending release notes wait for onboarding, work and shutdown to clear" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = guide_app(mut db)
+        assert !release_notes_ready(app)
+        app.release_notes_pending = true
+        assert release_notes_ready(app)
+        app.history.onboarding.active = true
+        assert !release_notes_ready(app)
+        app.history.onboarding.active = false
+        app.downloads.active_job_id = 1
+        assert !release_notes_ready(app)
+        app.downloads.active_job_id = 0
+        app.updater.applying = true
+        assert !release_notes_ready(app)
+        app.updater.applying = false
+        app.quit_requested = true
+        assert !release_notes_ready(app)
+        app.quit_requested = false
+        assert release_notes_ready(app)
+    }
+}

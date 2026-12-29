@@ -1,8 +1,8 @@
-/// Speech model discovery (`~/Library/Application Support/hex/models/*.gguf`) and CoreAudio input
-/// device metadata parsing. Pure Blood over `std.sys.Fs`; zero `hex_host` imports.
+/// Speech model discovery and CoreAudio input device metadata parsing. Filesystem-only
+/// callers can list candidates. Live callers also verify Metal pack contents through AsrHost.
 namespace hex
 
-/// Discovered local GGUF speech recognition model.
+/// Discovered local GGUF, legacy GGML or Metal speech model.
 priv struct InstalledModel {
     path: str
     filename: str
@@ -151,6 +151,7 @@ priv fn is_quant_suffix_token(tok: str) -> bool {
 /// `cohere-transcribe-2.0-Q8_0.gguf` -> `Cohere Transcribe 2.0`
 /// `parakeet-fluid-speech-pro-custom-Q8_0.gguf` -> `Parakeet Fluid Speech Pro Custom`
 priv fn model_display_name(file: str) -> str {
+    if metal_model_by_leaf(path_basename(file)) is .Some(m) { return m.display_name.clone() }
     let stem = model_file_stem(file)
     let parts: Vec<str> = []
     let start: u64 = 0
@@ -341,9 +342,14 @@ priv fn scan_gguf_models_in_dir(dir: str, mut out: Vec<ScannedModel>) needs { st
     }
 }
 
-/// Discovers installed GGUF speech models across an already-resolved `hex_models_dir`, optional
+/// Discovers installed speech models across an already-resolved `hex_models_dir`, optional
 /// `blood_hex_home/models`, and `active_path`'s directory, placing the active model first.
-priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home: str) -> Vec<InstalledModel> needs { std.sys.Fs } {
+priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home: str) -> Vec<InstalledModel> needs { hex_host.AsrHost, std.sys.Fs } {
+    let packs = verified_metal_packs(hex_models_dir, blood_hex_home, active_path)
+    collect_installed_models(active_path, hex_models_dir, blood_hex_home, packs.view_of())
+}
+
+priv fn collect_installed_models(active_path: str, hex_models_dir: str, blood_hex_home: str, packs: [CatalogModel]) -> Vec<InstalledModel> needs { std.sys.Fs } {
     let scanned: Vec<ScannedModel> = []
     for spec in collect_model_search_dirs_in(hex_models_dir, blood_hex_home, active_path) {
         scan_gguf_models_in_dir(spec.dir, mut scanned)
@@ -361,9 +367,18 @@ priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home
             supports_streaming: s.supports_streaming,
         })
     }
+    for pack in packs {
+        found.push(InstalledModel {
+            path: pack.path.clone(),
+            filename: pack.filename.clone(),
+            display_name: pack.display_name.clone(),
+            size_mb: pack.size_mb,
+            active: pack.active,
+        })
+    }
     // Ensure an existing active model still appears even if its parent directory isn't listable.
     // Never synthesize a phantom 0 MB row for a missing default path.
-    if active_path.len() > 0 {
+    if active_path.len() > 0 && metal_model_by_leaf(path_basename(active_path)) is .None {
         let has_active = for m in found {
             if path_eq(m.path, active_path) {
                 break true
@@ -406,7 +421,8 @@ priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home
 /// `blood_hex_home/models`, and `active_path`'s directory.
 priv fn discover_models_with_home(active_path: str, home_dir: str, blood_hex_home: str) -> Vec<InstalledModel> needs { std.sys.Fs } {
     let hex_models = if home_dir.len() > 0 { shared_models_dir(home_dir) } else { "" }
-    discover_models_in(active_path, hex_models, blood_hex_home)
+    let packs = discover_metal_packs(hex_models, blood_hex_home, active_path)
+    collect_installed_models(active_path, hex_models, blood_hex_home, packs.view_of())
 }
 
 /// Parses `uid\tname\tdefault[\tbt\tbuiltin]\n` lines returned by `host_audio_list_inputs()`.

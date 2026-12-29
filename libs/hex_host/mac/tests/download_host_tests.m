@@ -260,6 +260,19 @@ int main(void) {
         assert([pin isEqualToString:[NSString stringWithUTF8String:zsha]]);
         assert(![[NSFileManager defaultManager] fileExistsAtPath:[oldDir stringByAppendingPathComponent:@"stale.txt"]]);
 
+        // A surviving .pin and runtime.json do not make a broken bundle usable.
+        NSString *tokenizer = [oldDir stringByAppendingPathComponent:@"tokenizer.json"];
+        assert([[NSFileManager defaultManager] removeItemAtPath:tokenizer error:nil]);
+        start_http(&srv, (const uint8_t *)gz.bytes, gz.length, 1, &th);
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/repair.zip", srv.port);
+        assert(hex_mac_download_start(7, 2, 1, (const uint8_t *)url, strlen(url),
+                                      (const uint8_t *)tmpl, strlen(tmpl), (const uint8_t *)"HexCleanupTagger-3-macos.zip", 28,
+                                      gz.length, (const uint8_t *)zsha, 64, NULL, 0) == 1);
+        assert(wait_done(7, NULL, 0) == 5);
+        assert([[NSFileManager defaultManager] fileExistsAtPath:tokenizer]);
+        close(srv.lfd);
+        pthread_join(th, NULL);
+
         assert(symlink("/etc/hosts", [cDir stringByAppendingPathComponent:@"evil"].fileSystemRepresentation) == 0);
         NSString *badZip = [dir stringByAppendingPathComponent:@"bad.zip"];
         run_cmd(@"/usr/bin/ditto", @[ @"-c", @"-k", @"--keepParent", cDir, badZip ]);
@@ -268,10 +281,10 @@ int main(void) {
         sha256_hex((const uint8_t *)bz.bytes, bz.length, bzsha);
         start_http(&srv, (const uint8_t *)bz.bytes, bz.length, 1, &th);
         snprintf(url, sizeof(url), "http://127.0.0.1:%u/b.zip", srv.port);
-        assert(hex_mac_download_start(7, 2, 1, (const uint8_t *)url, strlen(url),
+        assert(hex_mac_download_start(8, 2, 1, (const uint8_t *)url, strlen(url),
                                       (const uint8_t *)tmpl, strlen(tmpl), (const uint8_t *)"HexCleanupTagger-3-macos.zip", 28,
                                       bz.length, (const uint8_t *)bzsha, 64, NULL, 0) == 1);
-        assert(wait_done(7, err, sizeof(err)) == 7);
+        assert(wait_done(8, err, sizeof(err)) == 7);
         assert(strstr(err, "safety") != NULL);
         close(srv.lfd);
         pthread_join(th, NULL);
@@ -279,7 +292,7 @@ int main(void) {
         assert([pin2 isEqualToString:[NSString stringWithUTF8String:zsha]]);
 
         [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
-        printf("ok: 5 download native host cases (ASan + UBSan, wakes=%d)\n", g_wakes);
+        printf("ok: 6 download native host cases (ASan + UBSan, wakes=%d)\n", g_wakes);
     }
     return 0;
 }

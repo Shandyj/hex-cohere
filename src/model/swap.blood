@@ -23,6 +23,10 @@ pub struct WarmModelPool {
     priv active_device: ComputeDevice = ComputeDevice.Auto
     priv active_lang: str = "auto"
 
+    // A Metal switch retires both workers at idle, then waits for the serial
+    // retire queue. active_path stays committed until the new load succeeds.
+    priv exclusive: bool = false
+    priv restoring: bool = false
     priv staging_handle: u64 = 0
     priv staging_path: str = ""
     priv staging_family: ModelFamily = ModelFamily.Parakeet
@@ -54,7 +58,7 @@ pub fn WarmModelPool.new(handle: u64, path: str, device: ComputeDevice, lang: st
 }
 
 pub fn WarmModelPool.is_warming(m: WarmModelPool) -> bool {
-    m.staging_handle != 0
+    m.staging_handle != 0 || m.exclusive
 }
 
 /// Begins staging a new model handle (returns any superseded staging handle for caller to free).
@@ -102,6 +106,8 @@ pub fn WarmModelPool.poll_stage(
                 return .Idle
             }
             let old = m.active_handle
+            m.exclusive = false
+            m.restoring = false
             m.active_handle = m.staging_handle
             m.active_path = m.staging_path.clone()
             m.active_family = m.staging_family
@@ -130,6 +136,8 @@ pub fn WarmModelPool.poll_stage(
 /// Clears failed staging handle and returns it for caller to free while keeping `active_handle` live.
 pub fn WarmModelPool.clear_staging(mut m: WarmModelPool) -> u64 {
     let h = m.staging_handle
+    m.exclusive = false
+    m.restoring = false
     m.staging_handle = 0
     m.staging_path = ""
     m.staging_streams = false
@@ -198,7 +206,7 @@ pub fn WarmModelPool.finish_idle_reload(mut m: WarmModelPool, handle: u64) {
 /// Returns the first installed streaming-capable Parakeet model path compatible with `model_lang`
 /// for live-preview draft mode across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
 priv fn discover_streaming_draft_path_for_lang(hex_models_dir: str, blood_hex_home: str, model_lang: str) -> Option<str> needs { std.sys.Fs } {
-    for m in discover_catalog_models_in(hex_models_dir, blood_hex_home, "") {
+    for m in discover_stock_catalog_models_in(hex_models_dir, blood_hex_home, "") {
         if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 && draft_matches_language(m.path, model_lang) {
             return .Some(m.path.clone())
         }

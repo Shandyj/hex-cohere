@@ -1,0 +1,105 @@
+/// No network, app windows or linked speech models are needed for these regressions.
+namespace hex
+
+test "Cleanup v3 uses the Swift English fallback for both packs without changing detection on stock Cohere" {
+    let gate = CleanupGateInput { enabled: true, ready: true }
+    let text = "We can, uh, ship today."
+    for label in [METAL_FULL_DIR, METAL_NANO_DIR] {
+        assert runtime_language_for_model(label, "auto") == "en"
+        assert cleanup_should_run(gate, "auto", label, text) == std.os.macos()
+        assert cleanup_should_run(gate, "", label, text) == std.os.macos()
+        assert cleanup_should_run(gate, "en-GB", label, text)
+        assert !cleanup_should_run(gate, "fr", label, text)
+        assert !cleanup_should_run(gate, "auto", label, "one two three")
+        assert !cleanup_should_run(CleanupGateInput { enabled: true, ready: true, style: .Verbatim }, "auto", label, text)
+        assert !cleanup_should_run(CleanupGateInput { enabled: true, ready: true, mode_allows: false }, "auto", label, text)
+    }
+    assert !cleanup_should_run(gate, "auto", "cohere-transcribe-2.0-Q8_0.gguf", text)
+}
+
+test "General cleanup button keeps the pinned archive available and exposes busy, failure, retry and warming states" {
+    if !std.os.macos() { return }
+    let st = HistoryUiState.new()
+    st.height = 1800.0
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let row = general_pref_row(lay, 0)
+    let start = HistoryUiAction.ModelDownload { act: .Start { slot: MODEL_SLOT_CLEANUP } }
+    let btn = cleanup_button_rect(row, snap)
+    let x = btn.x + btn.w * 0.5
+    let y = btn.y + btn.h * 0.5
+    assert general_click(mut st, snap, x, y) == start
+    let .Some(m) = core_download_model(MODEL_SLOT_CLEANUP) else {
+        assert false
+        return
+    }
+    assert m.kind == DL_KIND_CLEANUP_ZIP && m.bytes == 30_444_561 && m.size_label == "29 MB"
+    assert m.sha256 == "7fe0c6d2d0330ad0ed7ceaf82c518cef4c04b12b28dfd12490a7dca9cdc1f603"
+    assert core_model_download_url(m, "https://example.com") == "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-macos.zip"
+    snap.download = ModelDownloadSnap { state: DL_STATE_DOWNLOADING, slot: MODEL_SLOT_METAL_NANO }
+    assert general_click(mut st, snap, x, y) == .None
+    snap.download.slot = MODEL_SLOT_CLEANUP
+    assert general_click(mut st, snap, x, y) == .ModelDownload { act: .Cancel }
+    snap.download = ModelDownloadSnap { cleanup_warming: true }
+    assert general_click(mut st, snap, x, y) == .None
+    snap.download = ModelDownloadSnap { failed_slot: MODEL_SLOT_CLEANUP + 1 }
+    let retry = cleanup_button_rect(row, snap)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_pref_rows(mut fb, mut tb, lay, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, row, Palette.dark(), "Could not load speech cleanup")
+    let labels = std.text.from_utf8(tb) ?? ""
+    assert labels.contains("Retry") && labels.contains("reinstall")
+    assert general_click(mut st, snap, retry.x + 8.0, y) == start
+    snap.cleanup_available = true
+    let sw = row_switch_rect(row)
+    assert general_click(mut st, snap, sw.x + 8.0, y) == .ToggleCleanup
+}
+
+test "Cleanup launch and activation failures are visible and retryable without changing a saved opt-out" {
+    if !std.os.macos() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, "/nonexistent/cleanup")
+        assert toggle_live_cleanup(mut app, mut db)
+        assert !app.settings.cleanup_enabled && history_get_setting(mut db, "cleanup_enabled")? == .Some("0")
+        app.settings.blood_hex_home = ""
+        app.history.dirty = false
+        apply_model_download_action(mut app, .Start { slot: MODEL_SLOT_CLEANUP })
+        assert app.history.dirty && app.settings.download.failed_slot == MODEL_SLOT_CLEANUP + 1
+        assert app.downloads.active_job_id == 0 && app.history.status_note.contains("folder")
+        app.settings.download = ModelDownloadSnap { cleanup_warming: true }
+        app.cleanup_loader = CleanupLoader { failed: true }
+        poll_cleanup_startup(mut app)
+        assert !app.settings.cleanup_available && !app.settings.download.cleanup_warming
+        assert app.settings.download.failed_slot == MODEL_SLOT_CLEANUP + 1 && app.history.status_note.contains("Retry")
+        assert !app.settings.cleanup_enabled && app.cleanup is .None
+        app.history.status_note = ""
+        poll_cleanup_startup(mut app)
+        assert app.history.status_note == ""
+        assert toggle_live_cleanup(mut app, mut db)
+        assert app.settings.cleanup_enabled && history_get_setting(mut db, "cleanup_enabled")? == .Some("1")
+    }
+}
+
+test "Cleanup private install needs the pinned receipt, runtime and tokenizer before activation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cleanup-receipt-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        assert !cleanup_receipt_matches(dir)
+        std.sys.write_text("${dir}/.pin", "0000000000000000000000000000000000000000000000000000000000000000")?
+        assert !cleanup_receipt_matches(dir)
+        let .Some(m) = core_download_model(MODEL_SLOT_CLEANUP) else {
+            assert false
+            return
+        }
+        std.sys.write_text("${dir}/.pin", m.sha256)?
+        assert cleanup_receipt_matches(dir)
+        assert !cleanup_install_complete(dir)
+        std.sys.write_text("${dir}/runtime.json", "{}")?
+        assert !cleanup_install_complete(dir)
+        std.sys.write_text("${dir}/tokenizer.json", "{}")?
+        assert cleanup_install_complete(dir)
+    }
+}

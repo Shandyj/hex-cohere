@@ -67,7 +67,7 @@ priv fn accept_partial(app: LiveRuntime, update: HostAsrEvent, now_ns: u64, mut 
     if update.job_id != app.machine.gen || !app.machine.stream_started { return }
     if app.machine.live_text.len() == 0 && update.text.trim().len() > 0 && app.machine.started_ns > 0 && now_ns > app.machine.started_ns {
         let fp_ms = (now_ns - app.machine.started_ns) / 1_000_000
-        std.sys.Stdio.eprintln("[blood-hex] first_partial ms=${fp_ms} chunk_us=${update.elapsed_us} submitted_ms=${app.audio.stream_cursor / 16} ready_to_poll_us=${update.ready_to_poll_us}")
+        if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] first_partial ms=${fp_ms} chunk_us=${update.elapsed_us} submitted_ms=${app.audio.stream_cursor / 16} ready_to_poll_us=${update.ready_to_poll_us}") }
     }
     let text = combine_draft_partial(app.pauses.draft_prefix, update.text)
     events.push(Event.PartialTranscript { gen: update.job_id, text })
@@ -135,6 +135,9 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
             if ae.job_id != app.machine.gen || !app.machine.is_active() { continue }
         }
         match ae.kind {
+            HostAsrKind.DraftFinal | HostAsrKind.DraftError => {
+                cohere_result(mut app, ae, now_ns, mut events)
+            }
             HostAsrKind.ModelReady => {
                 let caps = host_asr_get_caps(asr)
                 if !app.machine.is_active() {
@@ -156,6 +159,7 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
             }
             HostAsrKind.StreamFinal => {
                 if ae.job_id != app.machine.gen || !app.machine.stream_started || app.machine.waiting_offline { continue }
+                live_observe_language(mut app, ae.job_id, ae.heard_language, true)
                 app.hud.ready_to_poll_us = ae.ready_to_poll_us
                 app.hud.handoff.accept(ae.ready_to_poll_us, now_ns, host_now_ns())
                 app.hud.finish_to_poll_us = (host_now_ns() - app.hud.finish_ns) / 1000
@@ -169,6 +173,7 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
                 events.push(Event.StreamFinished { gen: ae.job_id, text: "", ok: false, t_ns: now_ns })
             }
             HostAsrKind.OfflineFinal => {
+                live_observe_language(mut app, ae.job_id, ae.heard_language, false)
                 app.hud.ready_to_poll_us = ae.ready_to_poll_us
                 app.hud.handoff.accept(ae.ready_to_poll_us, now_ns, host_now_ns())
                 let chunk_ms = (ae.elapsed_us / 1000).to_i64()
@@ -260,17 +265,6 @@ priv fn latch_dictation_target_url(mut app: LiveRuntime) -> str needs { hex_host
     app.hud.target_url.clone()
 }
 
-/// Polls the async Cleanup v3 startup loader and publishes the runtime once warmed.
-priv fn poll_cleanup_startup(mut app: LiveRuntime) needs { std.sys.Fs, std.sys.Env, hex_host.CleanupHost, hex_host.AsrHost, std.sys.Stdio } {
-    if !app.cleanup_loader.is_active() { return }
-    if cleanup_poll_loader(mut app.cleanup_loader) is .Some(rt) {
-        if app.cleanup is .Some(prev) { prev.close() }
-        app.cleanup = .Some(rt)
-        app.settings.cleanup_available = true
-        app.history.dirty = true
-    }
-}
-
 priv fn emit_cleanup_finished(is_stream: bool, gen: u64, text: str, now_ns: u64, mut events: Vec<Event>) {
     if is_stream {
         events.push(Event.StreamFinished { gen, text: text.clone(), ok: true, t_ns: now_ns })
@@ -304,9 +298,18 @@ priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is
         cancelled,
         current_gen: job_id == app.machine.gen,
     }
-    if !cleanup_should_run(gate, app.settings.model_lang, app.settings.model_label, raw) {
+    if !app.dictation_language.captured {
+        app.dictation_language = live_capture_language(app, job_id)
+    }
+    let english = app.dictation_language.gen == job_id && app.dictation_language.english
+    let route = cleanup_route(gate, english, raw)
+    if !(route is .Tagger) {
         app.hud.last_cleanup_ms = 0
-        emit_cleanup_finished(is_stream, job_id, raw, now_ns, mut events)
+        if route is .Numbers {
+            emit_cleanup_finished(is_stream, job_id, normalize_number_lists(raw), now_ns, mut events)
+        } else {
+            emit_cleanup_finished(is_stream, job_id, raw, now_ns, mut events)
+        }
         return
     }
     let .Some(rt) = app.cleanup else {
@@ -314,7 +317,8 @@ priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is
         emit_cleanup_finished(is_stream, job_id, raw, now_ns, mut events)
         return
     }
-    match cleanup_start_async(rt, raw, app.models.active_family, mi.style, job_id, is_stream) {
+    let asr = model_cleanup_asr(app.models.active_family, is_cohere_metal_model(app.models.active_path))
+    match cleanup_start_async(rt, raw, asr, mi.style, job_id, is_stream) {
         CleanupStart.Done { text } => {
             app.hud.last_cleanup_ms = 0
             emit_cleanup_finished(is_stream, job_id, text, now_ns, mut events)
@@ -469,7 +473,7 @@ priv fn execute_paste_now(
     let t_pasted = pb_clock_ns(pb, now_ns)
     let paste_ms: u64 = if release_ns > 0 && t_pasted > release_ns { (t_pasted - release_ns) / 1_000_000 } else { 0 }
     let clipboard_us = (t_pasted - paste_start) / 1000
-    std.sys.Stdio.eprintln("[blood-hex] paste paste_after_release_ms=${paste_ms} sent=${sent} clipboard_us=${clipboard_us} prepare_us=${app.hud.paste_prepare_us}")
+    if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] paste paste_after_release_ms=${paste_ms} sent=${sent} clipboard_us=${clipboard_us} prepare_us=${app.hud.paste_prepare_us}") }
     if sent {
         let _ = app.paste_gate.begin_paste(post_cc, t_pasted)
         let submit_scheduled = false
@@ -549,6 +553,10 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
     if event is Event.TargetAppChanged { refresh_dictation_target_url(mut app) }
     let is_audio_ev = event is Event.AudioLevel
     if event is Event.StartRequested { app_bundle: sb, .. } && (app.machine.phase is .Idle) {
+        if app.models.exclusive && app.models.active_handle == 0 {
+            followups.push(Event.ErrorOccurred { message: "Model switching, try again shortly", t_ns: now_ns })
+            return
+        }
         app.settings.start_app_bundle = sb.clone()
         app.settings.return_deadline_ns = 0
         if app.models.unloaded_idle { let _ = labs_ensure_model_loaded(mut app, now_ns) }
@@ -558,6 +566,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
     let cancel_started = if cancel_partial.len() > 0 { app.machine.started_ns } else { 0u64 }
     let pending: Option<PendingTranscript> = .None
     let cmds = app.machine.step_until_transcript(event, mut pending)
+    if app.pauses.metal.enabled { cohere_transition(mut app, event, now_ns) }
     if cancel_partial.len() > 0 { labs_record_cancelled_if_enabled(mut app, cancel_partial, cancel_app, cancel_started, now_ns, mut db) }
     if app.settings.stop_phrase_enabled && !app.settings.stop_detector.fired && is_hands_free_recording(app) {
         if partial_for_stop is .Some(pt) {
@@ -590,7 +599,8 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
         } else if action is .Dictate { text } && text.len() > 0 && !onboarding_should_capture_paste(app) {
             let page_url = latch_dictation_target_url(mut app)
             let mode_target = DictationModeTarget { bundle: app.machine.target_app.clone(), name: live_target_app_name(app, app.machine.target_app), url: page_url }
-            let tx = apply_live_dictation_mode_gated(app.modes, text, mode_target, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled })
+            let english_speech = app.dictation_language.gen == app.machine.gen && app.dictation_language.english
+            let tx = apply_live_dictation_mode_gated(app.modes, text, mode_target, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled, english_speech })
             if tx.len() > 0 { tx = apply_live_script_transform(app, tx, mode_target) }
             action = .Dictate { text: tx }
         }
@@ -608,6 +618,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                     asr = app.models.active_handle
                     stream_asr = app.models.stream_handle()
                 }
+                app.dictation_language = live_capture_language(app, gen)
                 app.settings.stop_detector.reset()
                 app.settings.stop_phrase_armed_gen = .None
                 app.settings.stop_phrase_armed_text = ""
@@ -616,6 +627,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 // the actual head length, even when the mic has only just opened.
                 app.machine.total_samples = app.audio.captured_16k.len()
                 live_reset_capture(mut app.pauses, mut app.chunks, gen, live_pauses_enabled(app.machine.cfg, app.models))
+                cohere_start(mut app, now_ns)
                 app.hud.finish_ns = 0
                 app.hud.last_raw_asr = ""
                 app.hud.finish_to_poll_us = 0
@@ -750,7 +762,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 let done_ns = host_now_ns()
                 let after_rel_ms: u64 = if app.hud.release_ns > 0 && done_ns > app.hud.release_ns { (done_ns - app.hud.release_ns) / 1_000_000 } else { 0 }
                 app.hud.last_raw_asr = ""
-                std.sys.Stdio.eprintln("[blood-hex] done audio_ms=${duration_ms} asr_ms=${app.hud.last_asr_ms} cleanup_ms=${app.hud.last_cleanup_ms} after_release_ms=${after_rel_ms} tail_ms=${app.hud.tail_ms} finish_to_poll_us=${app.hud.finish_to_poll_us} ready_to_poll_us=${app.hud.ready_to_poll_us} ready_draw_us=${app.hud.handoff.draw_us} ready_flush_us=${app.hud.handoff.flush_us} ready_poll_us=${app.hud.handoff.poll_us}")
+                if live_performance_logging(app) { std.sys.Stdio.eprintln("[blood-hex] done audio_ms=${duration_ms} asr_ms=${app.hud.last_asr_ms} cleanup_ms=${app.hud.last_cleanup_ms} after_release_ms=${after_rel_ms} tail_ms=${app.hud.tail_ms} finish_to_poll_us=${app.hud.finish_to_poll_us} ready_to_poll_us=${app.hud.ready_to_poll_us} ready_draw_us=${app.hud.handoff.draw_us} ready_flush_us=${app.hud.handoff.flush_us} ready_poll_us=${app.hud.handoff.poll_us}") }
                 app.hud.last_cleanup_ms = 0
                 app.settings.last_activity_ns = now_ns
                 app.hud.release_ns = 0
