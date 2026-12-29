@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.18.4"
-priv const RELEASE_NOTES_BUILD: u64 = 4
-priv const RELEASE_NOTES_BODY: str = "Hex Metal now checks GitHub for new Blood releases. Choose Check for Updates… in the menu bar to check at any time.\nUpdates are verified before installation. Choose Restart to Update when you’re ready. Hex Metal waits for dictation to finish."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.23.5"
+priv const RELEASE_NOTES_BUILD: u64 = 5
+priv const RELEASE_NOTES_BODY: str = "The floating meeting bar has a new design. Screenshot selection also redraws less as you move the pointer.\nMove unused speech models downloaded by Hex Metal to the Trash from Settings. Models borrowed from other apps stay protected.\nHistory now warns you if a transcript could not be saved. Large vocabulary lists open faster.\nAfter a long dictation, Hex Metal can skip a silent ending without another transcription pass."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

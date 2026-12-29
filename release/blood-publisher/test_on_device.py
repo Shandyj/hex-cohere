@@ -31,6 +31,9 @@ class Local(unittest.TestCase):
                     self.assertEqual(params["tag_name"], c.tag(p))
                     self.assertIn("not notarised", params["body"])
                     self.assertIn("Test note", params["body"])
+                    self.assertIn("Check for Updates…", params["body"])
+                    self.assertIn("Restart to Update…", params["body"])
+                    self.assertIn("For a first install or a private build", params["body"])
                     events.append(method)
                     return dict(params, id=15, assets=[], author=dict(login=local.gh.OWNER))
 

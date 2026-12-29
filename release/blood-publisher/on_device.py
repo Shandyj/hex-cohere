@@ -136,8 +136,9 @@ def publish(p, notes, assets, pointer):
     body = ("For Apple Silicon on macOS 26 or later. This independent build is signed by Hex Metal "
             "and is **not notarised by Apple**. macOS may block the first launch.\n\n"
             "### What’s new\n\n" + "\n".join("- " + line for line in notes.splitlines()) +
-            "\n\nInstall this first update-enabled build manually. Later updates are available "
-            "from **Check for Updates…** in the menu bar. Verify the DMG or ZIP against "
+            "\n\nIf you already have a public Hex Metal build, choose **Check for Updates…** "
+            "in the menu bar, then **Restart to Update…** when you’re ready. "
+            "For a first install or a private build, verify the DMG or ZIP against "
             f"\u0060SHA256SUMS\u0060 before installation.\n\nBuild {p['build']} · source {p['source']}")
     gh.gate(p)
     latest = gh.api("releases/latest")["id"]

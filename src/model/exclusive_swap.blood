@@ -17,7 +17,7 @@ priv fn queue_model_restore(mut pool: WarmModelPool) -> bool {
     recover
 }
 
-priv fn fail_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost } {
+priv fn fail_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
     if app.models.staging_handle != 0 { host_asr_free(app.models.staging_handle) }
     if queue_model_restore(mut app.models) {
         app.history.status_note = "Load failed. Restoring previous model…"
@@ -25,6 +25,7 @@ priv fn fail_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost } {
         app.settings.last_model_state = .Failed
         app.history.status_note = "Could not load speech model. Choose or download a model to retry."
     }
+    sync_installed_model_deletable(mut app.history, app.settings, app.models)
     app.history.dirty = true
 }
 
