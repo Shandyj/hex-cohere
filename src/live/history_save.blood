@@ -8,6 +8,7 @@ priv struct PendingHistorySave {
     final_text: str
     app_bundle: str
     duration_ms: u32
+    armed_paste: bool = false
 }
 
 priv fn execute_save_history(
@@ -15,6 +16,7 @@ priv fn execute_save_history(
     final_text: str,
     app_bundle: str,
     duration_ms: u32,
+    armed_paste: bool,
     now_ns: u64,
     mut db: bsqlite.Database,
 ) needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio } {
@@ -33,6 +35,7 @@ priv fn execute_save_history(
                 asr_ms: app.hud.last_asr_ms,
                 cleanup_ms: app.hud.last_cleanup_ms,
             })?
+            if armed_paste && row_id > 0 { app.hud.last_pasted_entry_id = row_id }
             if app.settings.save_audio_enabled && app.settings.recordings_dir.len() > 0 && app.audio.captured_16k.len() > 0 {
                 let archive = if app.audio.take.phase is .Recording && app.audio.take.pcm.len() > 0 {
                     archive_dictation_wav_async(app.settings.recordings_dir, row_id, app.audio.take.pcm.view_of(), 48_000)
@@ -79,5 +82,5 @@ priv fn flush_pending_history_save(mut app: LiveRuntime, now_ns: u64, mut db: bs
     needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
     let .Some(ph) = Option.take(mut app.pending_history) else { return }
-    execute_save_history(mut app, ph.final_text, ph.app_bundle, ph.duration_ms, now_ns, mut db)
+    execute_save_history(mut app, ph.final_text, ph.app_bundle, ph.duration_ms, ph.armed_paste, now_ns, mut db)
 }

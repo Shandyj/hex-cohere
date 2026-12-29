@@ -134,6 +134,8 @@ static pthread_mutex_t g_re_send_lock = PTHREAD_MUTEX_INITIALIZER;
 static BOOL g_re_pend_refresh = NO;
 static char g_re_pend_send[RE_SEND_EVENT_MAX];
 static size_t g_re_pend_send_len = 0;
+static char g_re_pend_pref[RE_SEND_EVENT_MAX];
+static size_t g_re_pend_pref_len = 0;
 
 static inline void re_send_wake_ui(void) {
 #ifndef HEX_PARITY_SNAPSHOT
@@ -157,6 +159,8 @@ static inline void re_send_queue_clear(void) {
     g_re_pend_refresh = NO;
     g_re_pend_send_len = 0;
     g_re_pend_send[0] = '\0';
+    g_re_pend_pref_len = 0;
+    g_re_pend_pref[0] = '\0';
     pthread_mutex_unlock(&g_re_send_lock);
 }
 
@@ -183,6 +187,21 @@ static inline BOOL re_send_queue_delivery(NSString *sessionId, uint64_t duration
     return YES;
 }
 
+static inline BOOL re_send_queue_export_pref(uint64_t sizeCap, NSString *folder) {
+    NSString *dir = folder ?: @"";
+    if (re_send_has_delim(dir)) return NO;
+    NSString *line = [NSString stringWithFormat:@"pref\t%llu\t%@", (unsigned long long)sizeCap, dir];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length == 0 || d.length >= RE_SEND_EVENT_MAX) return NO;
+    pthread_mutex_lock(&g_re_send_lock);
+    memcpy(g_re_pend_pref, d.bytes, d.length);
+    g_re_pend_pref[d.length] = '\0';
+    g_re_pend_pref_len = d.length;
+    pthread_mutex_unlock(&g_re_send_lock);
+    re_send_wake_ui();
+    return YES;
+}
+
 static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
     if (!out || cap == 0) return 0;
     uint64_t n = 0;
@@ -195,6 +214,14 @@ static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
             n = (uint64_t)len;
         }
         g_re_pend_send[0] = '\0';
+    } else if (g_re_pend_pref_len > 0) {
+        size_t len = g_re_pend_pref_len;
+        g_re_pend_pref_len = 0;
+        if ((uint64_t)len <= cap) {
+            memcpy(out, g_re_pend_pref, len);
+            n = (uint64_t)len;
+        }
+        g_re_pend_pref[0] = '\0';
     } else if (g_re_pend_refresh) {
         static const char kRef[] = "refresh";
         const size_t len = sizeof(kRef) - 1;
@@ -333,8 +360,9 @@ static inline void re_send_on_main(void (^block)(void)) {
 static inline AVAssetExportSession *re_send_export_temp_async(
     AVAsset *asset, NSArray<AVAssetTrack *> *audioTracks,
     NSInteger micIdx, NSInteger sysIdx, const ReState *st,
-    NSArray<HexReLayerEvent *> *layerEvents, CGSize layerRefSize,
-    NSString *stem, void (^onProgress)(float p),
+    NSArray<HexReLayerEvent *> *layerEvents, NSArray<HexReStroke *> *layerStrokes,
+    NSArray<HexReCamSpan *> *camSpans, NSString *camPath, BOOL camMirrored,
+    CGSize layerRefSize, NSString *stem, void (^onProgress)(float p),
     void (^onDone)(BOOL ok, NSString *path, NSString *err)
 ) {
     NSURL *dst = re_send_temp_mp4_url(stem);
@@ -342,10 +370,11 @@ static inline AVAssetExportSession *re_send_export_temp_async(
         if (onDone) onDone(NO, nil, @"Couldn't create temp file");
         return nil;
     }
-    return re_export_recording_with_layers_async(
+    return re_export_recording_with_sidecar_async(
         asset, audioTracks ?: @[], micIdx, st->micOn, st->micPct,
         sysIdx, st->sysOn, st->sysPct, st->trimStartSec, st->trimEndSec,
-        0, 3, st->layers, layerEvents, layerRefSize, dst, onProgress, ^(BOOL ok, NSString *err) {
+        0, 3, st->layers, layerEvents, layerStrokes, camSpans, camPath, camMirrored,
+        layerRefSize, dst, onProgress, ^(BOOL ok, NSString *err) {
             if (!ok) [[NSFileManager defaultManager] removeItemAtURL:dst.URLByDeletingLastPathComponent error:nil];
             if (onDone) onDone(ok, ok ? dst.path : nil, err);
         }

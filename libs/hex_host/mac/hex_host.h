@@ -7,8 +7,10 @@
 
 // Magic kCGEventSourceUserData marker stamped on every synthetic event posted by Blood Hex
 // (Cmd+V paste, Return, Cmd+Z undo, paced typing, and 0x44 chord-breaker) so the CGEventTap
-// ignores our own synthetic input. Posted at kCGHIDEventTap (not kCGAnnotatedSessionEventTap)
-// so keystrokes reach keyboard-focused nonactivating NSPanels such as launcher windows.
+// ignores our own synthetic input. Keystrokes (Cmd+V, Return, Cmd+Z, paced typing) are posted at
+// kCGSessionEventTap so they reach keyboard-focused nonactivating NSPanels (#4583) without
+// entering the global HID stream and leaking Command into a simultaneous click (#4849); only the
+// 0x44 chord-breaker stays at kCGHIDEventTap.
 #define HEX_SYNTHETIC_EVENT_TAG 0x42484558LL
 
 // Truncates `len` to `<= cap` without splitting a UTF-8 multibyte codepoint sequence.
@@ -173,7 +175,7 @@ uint64_t hex_mac_login_item_set(uint64_t enable);
 uint64_t hex_mac_write_file_async(const uint8_t *path, uint64_t path_len, const uint8_t *bytes, uint64_t len);
 
 // ---- NSStatusBar menu bar item (SF Symbol "waveform", never sparkles) ----
-// Command codes: 1=ToggleDictate, 2=OpenHistory, 3=OpenSettings, 4=Quit, 5=PasteLast, 6=CopyLast, 7=OpenVocab, 8=OpenScope
+// Command tags: see MENU_TAG_* in src/status_menu.blood (1-31 plus dynamic bases 1000/2000/2999/3000/4000/5000-5215).
 uint64_t hex_mac_status_open(void);
 uint64_t hex_mac_icon_rgba(const uint8_t *name, uint64_t len, uint64_t side, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_status_set_icon(uint64_t handle, const uint8_t *name, uint64_t len);
@@ -358,6 +360,7 @@ void hex_mac_rec_editor_close(void);
 uint64_t hex_mac_rec_editor_poll(uint8_t *out, uint64_t cap);
 void hex_mac_rec_editor_set_sessions(uint64_t state, const uint8_t *sessions_tsv, uint64_t len);
 void hex_mac_rec_editor_set_send_status(uint64_t kind, const uint8_t *msg, uint64_t len);
+uint64_t hex_mac_rec_editor_set_export_defaults(uint64_t size_cap, const uint8_t *folder, uint64_t len);
 uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anchor_x, double anchor_y, double size_pt);
 uint64_t hex_mac_cam_pip_list_tsv(uint8_t *out, uint64_t cap);
 uint64_t hex_mac_cam_pip_set_device_uid(const uint8_t *uid, uint64_t len);

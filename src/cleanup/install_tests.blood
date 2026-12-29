@@ -23,7 +23,7 @@ test "General cleanup button keeps the pinned archive available and exposes busy
     st.height = 1800.0
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
     let lay = general_layout(st.width, snap, general_open_target(st))
-    let row = general_pref_row(lay, 0)
+    let row = general_pref_row(snap, lay, 0)
     let start = HistoryUiAction.ModelDownload { act: .Start { slot: MODEL_SLOT_CLEANUP } }
     let btn = cleanup_button_rect(row, snap)
     let x = btn.x + btn.w * 0.5

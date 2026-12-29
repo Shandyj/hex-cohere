@@ -77,7 +77,7 @@ priv fn append_offline_chunk_text(
     overlapped: bool,
     raw_text: str,
 ) {
-    let filtered = filter_quiet_hallucination(samples, raw_text)
+    let filtered = filter_offline_quiet_hallucination(samples, raw_text)
     let filtered_trim = filtered.trim()
     let piece = if overlapped {
         dedupe_overlapped_chunk_text(prev_raw, filtered_trim)
@@ -94,13 +94,31 @@ priv fn append_offline_chunk_text(
     }
 }
 
+/// Keeps the full offline chunk (including any hard-cut overlap) for ASR whenever the newly
+/// added region past `overlap_samples` rises above near-digital silence, so quiet clean files
+/// are not dropped past the 60 s single-shot cutoff (#4830).
+priv fn offline_speech_chunk(ch: MeetingChunk) -> Option<PendingMeetingChunk> {
+    let view = ch.samples.view_of()
+    if view.len() <= ch.overlap_samples { return .None }
+    let .Some(span) = offline_signal_span(view[ch.overlap_samples..view.len()]) else { return .None }
+    let start = ch.overlap_samples + span.start
+    let end = ch.overlap_samples + span.end
+    .Some(PendingMeetingChunk {
+        source: .Microphone,
+        start_ms: meeting_samples_to_ms(ch.start_sample + start),
+        end_ms: meeting_samples_to_ms(ch.start_sample + end),
+        overlapped: ch.overlap_samples > 0,
+        samples: ch.samples.clone(),
+    })
+}
+
 priv fn decode_and_append_offline_chunk(
     asr: u64,
     ch: MeetingChunk,
     mut out: str,
     mut prev_raw: str,
 ) -> Result<bool, str> needs { OfflineAsrIo } {
-    let .Some(speech) = meeting_speech_chunk(.Microphone, 0, ch) else { return .Ok(false) }
+    let .Some(speech) = offline_speech_chunk(ch) else { return .Ok(false) }
     let raw = match OfflineAsrIo.decode_chunk(asr, speech) {
         .Ok(t) => t
         .Err(e) => return .Err(normalize_transcribe_err(e, "offline transcription failed"))
@@ -187,7 +205,8 @@ priv fn cmd_transcribe_wav(
     }
 
     let t_dsp0 = host_now_ns()
-    let db_val: f32 = hex_dsp.level_db(pcm.view_of())
+    let peak_db: f32 = hex_dsp.sample_peak_db(pcm.view_of())
+    let rms_db: f32 = hex_dsp.level_db(pcm.view_of())
     // Match MelFrontend::compute_into(MelConfig::parakeet()) frame count in O(1);
     // the ASR backend computes the actual spectrogram once via the mel hook.
     let mel_cfg = hex_dsp.MelConfig.parakeet()
@@ -245,7 +264,7 @@ priv fn cmd_transcribe_wav(
             let cont = ContinuationState.new()
             let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
             let _ = history_record_if_retained(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw_text.clone(), final_text: final_text.clone(), app_bundle: "cli", model_name: path_basename(model_path), duration_ms: dur_ms.to_i64(), asr_ms: asr_ms.to_i64() })?
-            print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, db_val, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+            print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
             return 0u8
         } catch {
             err => {
@@ -256,7 +275,7 @@ priv fn cmd_transcribe_wav(
 
     let cont = ContinuationState.new()
     let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
-    print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, db_val, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+    print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
     0u8
 }
 
@@ -272,6 +291,24 @@ priv fn asr_backend_tag(code: u64) -> str {
     }
 }
 
+priv fn format_transcribe_meta(
+    backend_tag: str,
+    use_stream: bool,
+    orig_sr: u32,
+    orig_ch: u16,
+    dur_ms: u64,
+    peak_db: f32,
+    rms_db: f32,
+    mel_frames: u64,
+    wav_us: u64,
+    dsp_us: u64,
+    load_ms: u64,
+    asr_ms: u64,
+) -> str {
+    let mode_tag = if use_stream { "stream" } else { "offline" }
+    "meta: backend=${backend_tag} mode=${mode_tag} src=${orig_sr}Hz/${orig_ch}ch audio_ms=${dur_ms} peak_db=${peak_db} rms_db=${rms_db} mel_frames=${mel_frames} wav_us=${wav_us} dsp_us=${dsp_us} load_ms=${load_ms} asr_ms=${asr_ms}"
+}
+
 priv fn print_transcribe_summary(
     final_text: str,
     backend_tag: str,
@@ -279,16 +316,16 @@ priv fn print_transcribe_summary(
     orig_sr: u32,
     orig_ch: u16,
     dur_ms: u64,
-    db_val: f32,
+    peak_db: f32,
+    rms_db: f32,
     mel_frames: u64,
     wav_us: u64,
     dsp_us: u64,
     load_ms: u64,
     asr_ms: u64,
 ) needs { std.sys.Stdio } {
-    let mode_tag = if use_stream { "stream" } else { "offline" }
     println("transcript: ${final_text}")
-    println("meta: backend=${backend_tag} mode=${mode_tag} src=${orig_sr}Hz/${orig_ch}ch audio_ms=${dur_ms} peak_db=${db_val} mel_frames=${mel_frames} wav_us=${wav_us} dsp_us=${dsp_us} load_ms=${load_ms} asr_ms=${asr_ms}")
+    println(format_transcribe_meta(backend_tag, use_stream, orig_sr, orig_ch, dur_ms, peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms))
 }
 
 

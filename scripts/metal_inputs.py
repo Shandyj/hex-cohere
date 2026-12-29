@@ -13,12 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build/cohere"
 BRIDGE = ROOT / "libs/hex_host/mac/cohere_metal"
 VENDOR = ROOT / "libs/hex_host/vendor/transcribe"
-COMPILER = ROOT / ".toolchain/live-5e39bf1df/bin"
+COMPILER = ROOT / ".toolchain/live-934e3a197/bin"
 ENGINE = "7751b76f18fb2db27aea3417a72740ee1e74e704"
 BLOOD_ARCHIVE = "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
 BLOOD_BINARY = "24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b"
-PKG = "4d9be4979f677fdab595a31143aff444e1eba957611f675471c3d130dc57556a"
-IMAGE = "95370fa334a41920a28410af92d20f2096793131c42f50685188fc484981513e"
+PKG = "668ccd29f933d4a405101004b38a7f256e323243ed497b22325be33a327878f9"
+IMAGE = "139d1f88b965a88509cb9639785cc8184657c248e6eb34eab2e6de6541624de9"
 TRANSCRIBE = "fe8ca3da27a4ae2bf35d510fd5e190a46e21615a793d646954af4db0d497be82"
 SDK = {
     "lib/libtranscribe.a": "d69db577b460a0f6c1bd15c99e6b8372bc4213d9f315c62a975c59548470a3c6",
@@ -119,7 +119,7 @@ def inputs():
         "source_sha256": source,
         "checkout_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip(),
         "blood": "0.0.26", "blood_sha256": BLOOD_BINARY, "blood_archive_sha256": BLOOD_ARCHIVE,
-        "pkg_commit": "5e39bf1df33b6f948a10ad29dc8060682bf0233d", "pkg_sha256": PKG, "image_sha256": IMAGE,
+        "pkg_commit": "934e3a197ff49a8fac98aff9db7e2b5ff3823343", "pkg_sha256": PKG, "image_sha256": IMAGE,
         "transcribe": "7547c1c", "transcribe_archive_sha256": TRANSCRIBE, "cohere_metal": ENGINE,
     }
 

@@ -62,6 +62,7 @@ pub struct LabsUiState {
     priv dragging_hud_gap: bool = false
     priv metal_probe_unavailable: bool = false
     priv metal_last_decision: str = ""
+    priv reset_confirm: bool = false
 }
 
 pub fn LabsUiState.sync_from(mut u: LabsUiState, texts: LabsTexts) {
