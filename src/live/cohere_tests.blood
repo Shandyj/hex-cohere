@@ -131,6 +131,16 @@ test "Cohere draft remains private until verified, stale arrivals and dropped au
         let result = HostAsrEvent { job_id: gen, kind: .DraftFinal, text: "synthetic", elapsed_us: 1200, ready_to_poll_us: 0 }
         cohere_result(mut app, result, 500, mut evs)
         assert evs.is_empty() && app.pauses.metal.text == "synthetic"
+        assert cohere_continuous(app, 600)
+        app.audio.backup.state = .Checking
+        assert !cohere_continuous(app, 600)
+        app.audio.backup.state = .Active
+        app.audio.backup.active_take_using_backup = true
+        cohere_observe(mut app, 600, true)
+        assert app.pauses.metal.blocked && app.pauses.metal.text.is_empty()
+        app.audio.backup.state = .Idle
+        app.audio.backup.active_take_using_backup = false
+        app.pauses.metal = CohereCapture { enabled: true, cut: 8000, checked: 8000, language: app.settings.model_lang.clone() }
         app.audio.last_dropped = 1
         cohere_observe(mut app, 600, false)
         assert app.pauses.metal.cut == 0 && app.pauses.metal.blocked

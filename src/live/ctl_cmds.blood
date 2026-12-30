@@ -14,6 +14,39 @@ priv fn ctl_format_state_line(app: LiveRuntime, asr: u64, audio_sr: u32) -> str 
     "mode=${hud_mode_name(app.hud.mode)} draft_ready=${app.models.draft_ready} scope=${app.hud.scope_style.slug()} motion=${app.hud.motion_preset.slug()} height=${app.hud.pill_height_pt.to_i64()} visible=${app.hud.visible} history_open=${app.history_open} asr=${asr_tag} audio_sr=${audio_sr} hfp=${is_bluetooth_hfp_rate(audio_sr)} sfx=${app.settings.sfx.preset.slug()} media=${app.settings.media_policy.slug()} paste_last=${format_paste_last_setting(app.settings.paste_last_binding)} live_preview=${app.settings.live_preview} secure=${app.settings.secure_input_active} pause=${app.settings.pause.state.slug()}\n"
 }
 
+priv fn ctl_mic_auth_tag(m: MicAuth) -> str {
+    match m {
+        MicAuth.Authorized => "authorized"
+        MicAuth.Denied => "denied"
+        MicAuth.Restricted => "restricted"
+        MicAuth.NotDetermined => "not_determined"
+    }
+}
+
+priv fn ctl_hotkey_tap_tag(handle: u64, active: bool) -> str {
+    if handle == 0 { "none" } else if active { "active" } else { "listen_only" }
+}
+
+priv fn ctl_render_permissions_line(mic: MicAuth, ax: bool, listen: bool, screen: bool, tap: str, secure_input: bool) -> str {
+    "mic=${ctl_mic_auth_tag(mic)} ax=${ax} listen=${listen} screen=${screen} hotkey_tap=${tap} secure_input=${secure_input}\n"
+}
+
+/// Strictly non-prompting permission and hotkey-tap diagnostic line for `ctl permissions`.
+priv fn ctl_format_permissions_line(app: LiveRuntime) -> str
+    needs { hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost }
+{
+    let hk = app.hotkey_handle
+    let tap = ctl_hotkey_tap_tag(hk, host_hotkey_is_active(hk))
+    ctl_render_permissions_line(
+        host_mic_auth(),
+        host_paste_ax_trusted(),
+        host_hotkey_listen_access(),
+        host_screen_cap_auth(),
+        tap,
+        host_hotkey_secure_input_active(),
+    )
+}
+
 priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: u32, is_state: bool) -> str needs { hex_host.AsrHost } {
     let ji = RuntimeStateJsonInput {
         mode: hud_mode_name(app.hud.mode),
@@ -125,6 +158,9 @@ priv fn ctl_set_setting(
             }
         }
     }
+    if key == "backup_mic_uid" && canon.len() > 0 && canon != BACKUP_MIC_DEFAULT_UID && canon == app.audio.device_uid {
+        return "err backup_mic_uid cannot match primary mic_uid\n"
+    }
     if save_live_setting_checked(mut app, key, canon, mut db) is .Some(save_err) {
         return "err failed to save setting: ${save_err}\n"
     }
@@ -202,6 +238,14 @@ priv fn ctl_set_setting(
         reload_rules = true
     } else if key == "appearance" {
         if ThemeMode.from_slug(canon) is .Some(tm) { apply_live_theme_mode(mut app, tm, false, mut db) }
+    } else if key == "mic_uid" {
+        select_live_mic(mut app, canon, mut db)
+    } else if key == "backup_mic_uid" {
+        select_live_backup_mic(mut app, canon, mut db)
+    } else if key == "mic_name" {
+        app.audio.backup.primary_name = canon.clone()
+    } else if key == "backup_mic_name" {
+        app.audio.backup.name = canon.clone()
     } else if key.starts_with("meetings_") {
         sync_meeting_setting_from_ctl(mut app, key, mut db, app.settings.db_path)
     }

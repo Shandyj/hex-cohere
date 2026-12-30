@@ -280,7 +280,9 @@ priv fn cohere_valid_input(mut c: CohereCapture, pcm: [f32]) -> bool {
 }
 
 priv fn cohere_continuous(app: LiveRuntime, now_ns: u64) -> bool {
-    app.audio.last_dropped == app.pauses.metal.dropped &&
+    // A backup can replace the captured prefix without changing the primary handle.
+    !audio_backup_is_probing(app.audio) && !audio_backup_is_active(app.audio) &&
+        app.audio.last_dropped == app.pauses.metal.dropped &&
         app.audio.last_route_gen == app.pauses.metal.route &&
         app.audio.handle == app.pauses.metal.audio_handle &&
         now_ns <= app.pauses.metal.last_ns + 120 * NS_PER_MS

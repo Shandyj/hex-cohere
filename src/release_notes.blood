@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.32.9"
-priv const RELEASE_NOTES_BUILD: u64 = 9
-priv const RELEASE_NOTES_BODY: str = "Capture screenshots or copy text from the screen while recording or annotating.\nMouse wheels now scroll smoothly. Trackpads still follow your fingers directly.\nHex Metal checks for updates hourly. Choose Restart to Update to install one. Quitting normally discards the staged update.\nFixed a crash during animations and a display issue with colour emoji."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.36.10"
+priv const RELEASE_NOTES_BUILD: u64 = 10
+priv const RELEASE_NOTES_BODY: str = "Choose a backup microphone in Settings. Hex Metal can switch to it if your chosen mic disconnects or goes silent.\nDictation recovers from silent Bluetooth input and skips virtual and Continuity mics when choosing a fallback.\nThe redesigned recording editor makes trimming and exporting easier. A border shows the area being recorded.\nScreenshot redactions now blur cleanly at the edges, and Quick Access closes more reliably."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 
