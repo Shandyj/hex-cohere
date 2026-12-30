@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.36.10"
-priv const RELEASE_NOTES_BUILD: u64 = 10
-priv const RELEASE_NOTES_BODY: str = "Choose a backup microphone in Settings. Hex Metal can switch to it if your chosen mic disconnects or goes silent.\nDictation recovers from silent Bluetooth input and skips virtual and Continuity mics when choosing a fallback.\nThe redesigned recording editor makes trimming and exporting easier. A border shows the area being recorded.\nScreenshot redactions now blur cleanly at the edges, and Quick Access closes more reliably."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.37.11"
+priv const RELEASE_NOTES_BUILD: u64 = 11
+priv const RELEASE_NOTES_BODY: str = "Capture History now opens in its own window. Search screenshots and play screen recordings without leaving the list.\nCopy text from a screenshot on demand. You can also turn on local text indexing for quicker searches.\nUse Command-Plus and Command-Minus to zoom the companion window, or Command-0 to reset. Your zoom level is saved.\nUpdated icons are easier to distinguish in light and dark mode."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

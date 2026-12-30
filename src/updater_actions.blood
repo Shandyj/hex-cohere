@@ -96,6 +96,10 @@ priv fn updater_idle_for_apply(gates: UpdaterIdleGates, meeting_state: MeetingMe
 }
 
 priv fn updater_is_idle_for_apply(app: LiveRuntime) -> bool {
+    let history = app.capture.history_bridge
+    if history.ocr_job_id != 0 || ch_http_busy(history.send) || history.pending_ocr_del is .Some ||
+        !history.pending_file_del_path.is_empty() || app.capture.ocr.active_job_id != 0 ||
+        !app.capture.ocr.pending_history.is_empty() { return false }
     updater_idle_for_apply(
         UpdaterIdleGates {
             asr_idle: live_asr_idle_for_swap(app),

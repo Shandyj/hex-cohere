@@ -75,6 +75,16 @@ test "pending release notes wait for onboarding, work and shutdown to clear" {
         assert !release_notes_ready(app)
         app.capture.still_picking = false
         assert release_notes_ready(app)
+        app.capture.history_bridge.ocr_job_id = 1
+        assert !updater_is_idle_for_apply(app) && !release_notes_ready(app)
+        app.capture.history_bridge.ocr_job_id = 0
+        app.capture.history_bridge.send.send_tok = 1
+        assert !updater_is_idle_for_apply(app) && !release_notes_ready(app)
+        app.capture.history_bridge.send.send_tok = 0
+        app.capture.history_bridge.pending_file_del_path = "/test/capture.png"
+        assert !updater_is_idle_for_apply(app)
+        app.capture.history_bridge.pending_file_del_path = ""
+        assert release_notes_ready(app)
         app.history.onboarding.active = true
         assert !release_notes_ready(app)
         app.history.onboarding.active = false
