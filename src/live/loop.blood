@@ -614,7 +614,7 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
         app.history.dirty = true
     }
     if idle && refresh_companion_perms(mut app, now_ns) { app.history.dirty = true }
-    if idle && ((app.history.theme_mode is .System) || std.os.windows()) && (st.last_theme_poll_ns == 0 || now_ns >= st.last_theme_poll_ns + 2_000_000_000u64) {
+    if idle && (st.last_theme_poll_ns == 0 || now_ns >= st.last_theme_poll_ns + 2_000_000_000u64) {
         st.last_theme_poll_ns = now_ns
         if app.history.theme_mode is .System {
             let sd = host_system_is_dark()
@@ -638,7 +638,8 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
     }
     let fsnap = companion_snap(app.hud, app.settings, cur_asr, now_ns)
     let _ = app.history.tick_blink(now_ns)
-    st.anim_live = app.history.step_anim(dt_s, fsnap)
+    let wheel_live = companion_step_wheel_scroll(mut app.history, dt_s, fsnap)
+    st.anim_live = app.history.step_anim(dt_s, fsnap) || wheel_live
     let epoch_now = host_epoch_ms()
     if app.history.copied_id >= 0 && epoch_now >= app.history.copied_until_ms {
         app.history.copied_id = -1

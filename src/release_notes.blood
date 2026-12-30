@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.28.8"
-priv const RELEASE_NOTES_BUILD: u64 = 8
-priv const RELEASE_NOTES_BODY: str = "The menu bar is simpler. History and Meetings now have scrollbars and keep headings visible as you scroll.\nHex Metal links corrections to the pasted dictation and ignores changes to capitalisation alone.\nYou can draw on a screen recording without changing the original video.\nLabs asks for confirmation before resetting your settings."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.32.9"
+priv const RELEASE_NOTES_BUILD: u64 = 9
+priv const RELEASE_NOTES_BODY: str = "Capture screenshots or copy text from the screen while recording or annotating.\nMouse wheels now scroll smoothly. Trackpads still follow your fingers directly.\nHex Metal checks for updates hourly. Choose Restart to Update to install one. Quitting normally discards the staged update.\nFixed a crash during animations and a display issue with colour emoji."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

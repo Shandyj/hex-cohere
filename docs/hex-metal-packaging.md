@@ -1,6 +1,6 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.28.8 (build 8) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.32.9 (build 9) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
 
@@ -19,7 +19,8 @@ executable. This preserves library validation without an Apple Team ID.
 Run `blood-hex --verify-metal-runtime` inside the signed bundle to check
 the bridge, GPU support and kernel resources without loading any model.
 
-After installation use **Check for Updates…** in the menu bar, then choose the
+Hex Metal checks hourly when idle. Quitting discards a staged update.
+To install, use **Check for Updates…** in the menu bar, then choose the
 offered version and **Restart to Update…**. The updater checks the signed
 Blood feed, downloads the ZIP from the matching GitHub prerelease and checks
 its digest, app identity, nested signatures, key, version and build before
@@ -128,10 +129,10 @@ for `RELEASE_NOTES_BUILD`. The build validates these notes against the bundle
 metadata. Packaging checks the signed executable and both archived copies for
 the exact text.
 
-The base is the published Blood desktop beta 28
-(`75fa0ac0d2c01ce8309bacdc1f4fc4693c6c611c`) with the fork’s source changes.
+The base is the published Blood desktop beta 32
+(`972330a440b9d361633dee618edaa2e7446bb478`) with the fork’s source changes.
 The macOS toolchain uses Blood 0.0.26, packages from
-`934e3a197ff49a8fac98aff9db7e2b5ff3823343`, and the arm64 transcribe.cpp
+`c816a996a088017dea12f3ccbfe1c4534d9037bd`, and the arm64 transcribe.cpp
 0.6.0 prebuilt SDK `7547c1c`. Use the repository installer and bootstrap
 on a new checkout. Prepare the pinned engine once, or set
 `COHERE_METAL_REPO` to an existing local Git repository containing the

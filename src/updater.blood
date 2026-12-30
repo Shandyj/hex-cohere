@@ -4,8 +4,8 @@ namespace hex
 // Kept for the upstream display name and demo only. Never an update target.
 priv const UPDATER_BUNDLE_ID: str = "anomaly.hex"
 
-priv const UPDATER_STARTUP_DELAY_NS: u64 = 20_000_000_000
-priv const UPDATER_CHECK_INTERVAL_NS: u64 = 21_600_000_000_000
+priv const UPDATER_STARTUP_DELAY_NS: u64 = 10_000_000_000
+priv const UPDATER_CHECK_INTERVAL_NS: u64 = 3_600_000_000_000
 priv const UPDATER_APPLY_TIMEOUT_NS: u64 = 30_000_000_000
 
 @derive(Copy, Eq, Show)

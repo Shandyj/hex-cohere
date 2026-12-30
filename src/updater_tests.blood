@@ -66,6 +66,8 @@ test "updater ignores out-of-order replies, failed exits and changed versions" {
 }
 
 test "updater requires consent and rechecks idle after the helper exits" {
+    assert UPDATER_STARTUP_DELAY_NS == 10_000_000_000
+    assert UPDATER_CHECK_INTERVAL_NS == 3_600_000_000_000
     let rt = UpdaterRuntime { child_mode: UPD_CHILD_STAGE, staged: true }
     assert !updater_can_apply(rt, false, true)
     assert !updater_can_apply(rt, true, false)

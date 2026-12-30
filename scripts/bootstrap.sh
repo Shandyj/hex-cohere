@@ -3,7 +3,7 @@
 #   1. Links pinned Blood 0.0.26 compiler into .toolchain/blood-0.0.26 (or writes .path on Windows
 #      so blood.exe stays beside its bundled ../share/blood/std-store/sysroot.k2)
 #   2. Removes any legacy ./std directory (0.0.26 ships bundled std-store beside the compiler binary)
-#   3. Syncs upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} (934e3a197f, post-v0.0.26; ui/* sub-packages live under pkg/ui)
+#   3. Syncs upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} (c816a996a0, post-v0.0.26; ui/* sub-packages live under pkg/ui)
 #   4. Checks libs/hex_host/vendor/transcribe is present and stamped (owned by install-toolchain.sh / build-transcribe.sh)
 #   5. On macOS, verifies a persistent code-signing identity for TCC-safe .app rebuilds
 set -euo pipefail
@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 source "$ROOT/scripts/lib.sh"
-BLOOD_PKG_REF="${BLOOD_PKG_REF:-934e3a197f}"
+BLOOD_PKG_REF="${BLOOD_PKG_REF:-c816a996a0}"
 LIVE_TC_DIR="$ROOT/.toolchain/live-${BLOOD_PKG_REF:0:9}"
 
 BLOOD_SRC="${BLOOD_REPO:-$ROOT/../blood}"
@@ -93,16 +93,6 @@ else
   BLOOD="$BLOOD_LINK"
 fi
 
-# 1b. Drop stale .blood/store if the compiler's store vintage changed (e.g. 0.0.25 -> 0.0.26)
-CUR_VINTAGE="$(BLOOD_TOOLCHAIN=local "$BLOOD" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
-if [ -n "$CUR_VINTAGE" ] && [ -d "$ROOT/.blood/store" ] && [ "$(cat "$ROOT/.blood/.store-version" 2>/dev/null || true)" != "$CUR_VINTAGE" ]; then
-  echo "bootstrap.sh: compiler/store vintage changed; clearing stale .blood/store for clean reload..."
-  rm -rf "$ROOT/.blood/store"
-fi
-mkdir -p "$ROOT/.blood"
-if [ -n "$CUR_VINTAGE" ]; then
-  printf '%s\n' "$CUR_VINTAGE" > "$ROOT/.blood/.store-version"
-fi
 
 # 2. Drop legacy ./std checkout (Blood 0.0.26 reads its bundled std-store)
 rm -rf "$ROOT/std"

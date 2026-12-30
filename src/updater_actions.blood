@@ -111,13 +111,13 @@ priv fn updater_is_idle_for_apply(app: LiveRuntime) -> bool {
             router_busy: app.router.pending is .Some || app.paste_picker.pending_item is .Some,
             user_busy: app.history.playing_id >= 0 || app.history.editing() || hk_any_chord_held(app.settings),
             annot_phase: app.annot.phase,
-            capture_phase: app.capture.phase,
+            capture_phase: if app.capture.still_picking { CapturePhase.Picking } else { app.capture.phase },
         },
         app.meetings.menu_state,
     )
 }
 
-/// A staged helper requires either a restart click or a completed graceful quit.
+/// Only Restart to Update can authorise applying a staged download.
 /// A relaunch additionally requires a fresh idle check after confirmed success.
 priv fn updater_can_apply(rt: UpdaterRuntime, consent: bool, idle: bool) -> bool {
     consent && idle && rt.child_mode == UPD_CHILD_STAGE && rt.staged && !rt.applying && !rt.applied
@@ -378,22 +378,13 @@ priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild
     child
 }
 
-/// An ordinary user quit can finish a staged update when idle. EOF alone
-/// always discards it. Never relaunch after an unconfirmed exchange.
+/// EOF discards an unapplied download. Wait for any authorised swap already in flight.
 priv fn finish_updater_on_exit(mut app: LiveRuntime, move child: Option<std.sys.IoChild>)
     needs { hex_host.PasteHost, std.sys.Process }
 {
     if move child is .Some(ch) {
         if app.updater.staged || app.updater.applying {
-            if !app.updater.applying {
-                if updater_can_apply(app.updater, !app.running, updater_is_idle_for_apply(app)) {
-                    let _ = try {
-                        ch.write_all(b"APPLY\n")?
-                        true
-                    } catch { std.sys.IoError { .. } => false }
-                }
-                ch.close_stdin()
-            }
+            if !app.updater.applying { ch.close_stdin() }
             let done = try { ch.wait_within(UPDATER_APPLY_TIMEOUT_NS)? } catch { std.sys.IoError { .. } => .None }
             if done is .Some {
                 let _ = try {
