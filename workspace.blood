@@ -2,7 +2,7 @@
 /// thin OS host (`hex_host`), synced upstream `pkg/*` (gitignored, never forked),
 /// vendored updater (`vendor/release`), `.Net`-free app core (`src`), binary root (`cmd/hex`), and standalone tools.
 Workspace {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     members: [
         "pkg/abi",
         "pkg/color",
@@ -20,6 +20,7 @@ Workspace {
         "pkg/image",
         "vendor/release",
         "libs/hex_asr",
+        "libs/hex/core",
         "libs/hex_dsp",
         "libs/hex_host",
         "libs/hex_net",

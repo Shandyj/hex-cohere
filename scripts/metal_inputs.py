@@ -13,11 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build/cohere"
 BRIDGE = ROOT / "libs/hex_host/mac/cohere_metal"
 VENDOR = ROOT / "libs/hex_host/vendor/transcribe"
-COMPILER = ROOT / ".toolchain/live-c816a996a/bin"
+COMPILER = ROOT / ".toolchain/live-c3b7430d1/bin"
 ENGINE = "7751b76f18fb2db27aea3417a72740ee1e74e704"
-BLOOD_ARCHIVE = "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
-BLOOD_BINARY = "24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b"
-PKG = "256700abbfd921135880fc5234a5e5e35f2dee117c054addaaf0310c84d0ec27"
+BLOOD_ARCHIVE = "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
+BLOOD_BINARY = "b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef"
+PKG = "1004814e753203bdeeb361ab4690c6cddc5efb3bf5113372dfdafad3b815afd7"
 IMAGE = "0d83675981d46edb7e17a044a049739e587a789d70c78e747b2deac888c7854c"
 TRANSCRIBE = "fe8ca3da27a4ae2bf35d510fd5e190a46e21615a793d646954af4db0d497be82"
 SDK = {
@@ -118,8 +118,8 @@ def inputs():
     return {
         "source_sha256": source,
         "checkout_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip(),
-        "blood": "0.0.26", "blood_sha256": BLOOD_BINARY, "blood_archive_sha256": BLOOD_ARCHIVE,
-        "pkg_commit": "c816a996a088017dea12f3ccbfe1c4534d9037bd", "pkg_sha256": PKG, "image_sha256": IMAGE,
+        "blood": "0.0.28", "blood_sha256": BLOOD_BINARY, "blood_archive_sha256": BLOOD_ARCHIVE,
+        "pkg_commit": "c3b7430d145ebedb7248e0b92a86780d14c8c211", "pkg_sha256": PKG, "image_sha256": IMAGE,
         "transcribe": "7547c1c", "transcribe_archive_sha256": TRANSCRIBE, "cohere_metal": ENGINE,
     }
 
@@ -128,7 +128,7 @@ def prepare(stage, blood):
     require(blood.is_file() and blood.samefile(COMPILER / "blood"), "Run install-toolchain.sh and bootstrap.sh")
     receipt = inputs()
     version = subprocess.check_output([blood, "--version"])
-    require(re.search(rb"\b0\.0\.26\b", version), "Expected Blood 0.0.26")
+    require(re.search(rb"\b0\.0\.28\b", version), "Expected Blood 0.0.28")
     receipt["swift"] = subprocess.check_output(["xcrun", "swiftc", "--version"]).decode().splitlines()[0]
     receipt["sdk"] = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"]).decode().strip()
     repo = os.environ.get("COHERE_METAL_REPO", ROOT / ".toolchain/cohere-metal")

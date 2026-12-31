@@ -1,0 +1,73 @@
+namespace hex.core
+
+test "cleanup preserves cardinal lists, counting sequences, separators and line breaks" {
+    assert normalize_number_lists("One, two, three, four, five.") == "1, 2, 3, 4, 5."
+    assert normalize_number_lists("one two three four five") == "1 2 3 4 5"
+    assert normalize_number_lists("ten twenty thirty") == "10 20 30"
+    assert normalize_number_lists("one, 2, three and four") == "1, 2, 3 and 4"
+    assert normalize_number_lists("  (one;  two;\tthree)  \r\nfour\n\nfive\n") == "  (1;  2;\t3)  \r\n4\n\n5\n"
+    assert normalize_number_lists("Count: twenty-one, twenty two, and twenty-three.") == "Count: 21, 22, and 23."
+    assert normalize_number_lists("1, two. Two, one!") == "1, 2. 2, 1!"
+    assert normalize_number_lists("One hundred, two hundred, three hundred.") == "100, 200, 300."
+    assert normalize_number_lists("“Three, two, one!”") == "“3, 2, 1!”"
+    assert normalize_number_lists("002 03 four") == "002 03 4"
+    assert normalize_number_lists("one\nhundred") == "1\nhundred"
+    assert cleanup_post_finish("Test one, two, three, and four.") == "Test 1, 2, 3, and 4."
+}
+
+test "punctuation inside a tagged span blocks concatenation but not digit grouping" {
+    assert itn_check_none(.Number, "one, two, three")
+    assert itn_check_none(.Number, "one, two, three, four, five")
+    assert itn_check_none(.Number, "one; two; three")
+    assert itn_check_none(.Number, "“one,” two three")
+    assert itn_check(.Number, "1,000 dollars", "$1,000")
+    assert itn_check(.Number, "three two six four", "3264")
+}
+
+test "cleanup converts ordinal lists and labelled steps without interpreting dates as cardinals" {
+    assert normalize_number_lists("First, second, and third.") == "1st, 2nd, and 3rd."
+    assert normalize_number_lists("1st, second, 3rd") == "1st, 2nd, 3rd"
+    assert normalize_number_lists("twenty first, twenty-second, twenty third") == "21st, 22nd, 23rd"
+    assert normalize_number_lists("eleventh, twelfth, thirteenth") == "11th, 12th, 13th"
+    assert normalize_number_lists("Step one, step two, and step three.") == "Step 1, step 2, and step 3."
+    assert normalize_number_lists("Option one or option two.") == "Option 1 or option 2."
+}
+
+test "cleanup writes years, quantities, decimal digits, ratios and ranges" {
+    assert normalize_number_lists("Twenty twenty six. Nineteen eighty-four.") == "2026. 1984."
+    assert normalize_number_lists("Twenty oh four. Twenty ten.") == "2004. 2010."
+    assert normalize_number_lists("Two thousand twenty six.") == "2026."
+    assert normalize_number_lists("One hundred and forty two tiles.") == "142 tiles."
+    assert normalize_number_lists("Three point five million.") == "3.5 million."
+    assert normalize_number_lists("Zero point zero five, 2 point oh six.") == "0.05, 2.06."
+    assert normalize_number_lists("From one to two million.") == "From 1 - 2 million."
+    assert normalize_number_lists("Between one and two thousand.") == "Between 1 and 2 thousand."
+    assert normalize_number_lists("Two to three days.") == "2 - 3 days."
+    assert normalize_number_lists("One through five, two out of three.") == "1 through 5, 2 out of 3."
+    assert normalize_number_lists("Give one to two teams.") == "Give 1 to 2 teams."
+    assert normalize_number_lists("from 18 to 20, 30") == "from 18 to 20, 30"
+    assert normalize_number_lists("at twenty thirty") == "at 20 30"
+}
+
+test "cleanup preserves pronouns, idioms, prose ordinals and protected identifiers" {
+    for s in [
+        "No one knows.", "This one works.", "Which one fits?", "Each one counts.",
+        "Pick a good one.", "The second one works.", "The only one that passed.",
+        "One of the best.", "Help one another.", "One should check.", "I, for one, agree.",
+        "Go one by one.", "Zero in on the bug.", "Zero out the buffer.",
+        "Wait a second, please.", "First, we build. Second, we test. Third, we ship.",
+        "One-way, two-way, three-way.", "Use `one`, `two`, `three` as keys.",
+        "Use one_two and three.txt.", "café — 你好",
+    ] {
+        assert normalize_number_lists(s) == s
+    }
+    assert normalize_number_lists("One of the two options.") == "One of the 2 options."
+    assert normalize_number_lists("There is one thing.") == "There is 1 thing."
+}
+
+test "explicit weights and floor ordinals retain context" {
+    assert itn_format_span(.Number, ["5", "pounds"], "of") is .None
+    assert itn_format_span(.Unit, ["five", "pounds"], "of") is .None
+    assert itn_format_span(.Number, ["five", "pounds"], "today") == .Some("£5")
+    assert itn_format_span(.Number, ["second"], "floor") is .None
+}

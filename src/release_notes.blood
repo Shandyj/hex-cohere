@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.38.12"
-priv const RELEASE_NOTES_BUILD: u64 = 12
-priv const RELEASE_NOTES_BODY: str = "From Terminal, you can now toggle dictation, start or stop a meeting, and copy the latest meeting transcript.\nPressing Option on its own no longer starts dictation while Annotate is recording.\nAnnotate keeps the progress indicator compact while it checks for a quick handoff to OpenCode.\nReopening the screenshot editor no longer restores an old window size from another display."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.39.13"
+priv const RELEASE_NOTES_BUILD: u64 = 13
+priv const RELEASE_NOTES_BODY: str = "Capture settings now flag shortcut conflicts and ask before shortening how long you keep your history.\nChoose a recording microphone in Capture settings or in the recording controls. Both show the same choice.\nA new audio filter reduces distortion when converting 44.1 or 48 kHz audio for transcription.\nStock GPU models can now reload and retry a transcription once after a backend error."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

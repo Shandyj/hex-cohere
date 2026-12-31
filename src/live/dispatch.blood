@@ -307,7 +307,7 @@ priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is
     if !(route is .Tagger) {
         app.hud.last_cleanup_ms = 0
         if route is .Numbers {
-            emit_cleanup_finished(is_stream, job_id, normalize_number_lists(raw), now_ns, mut events)
+            emit_cleanup_finished(is_stream, job_id, hex.core.normalize_number_lists(raw), now_ns, mut events)
         } else {
             emit_cleanup_finished(is_stream, job_id, raw, now_ns, mut events)
         }

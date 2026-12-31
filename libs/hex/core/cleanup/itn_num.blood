@@ -1,9 +1,9 @@
 /// Cleanup v3 ITN lexical tables, 128-bit unsigned arithmetic, token normalization,
 /// and spoken/written integer parsing helpers used by `cleanup_itn.blood`.
-namespace hex
+namespace hex.core
 
 /// Zero-allocation exact set lookup over `"|a|b|c|"` pipe-delimited tables.
-priv fn itn_in_pipes(table: str, w: str) -> bool {
+pub fn itn_in_pipes(table: str, w: str) -> bool {
     if w.len() == 0 || w.len() + 2 > table.len() { return false }
     for k in 0..w.len() { if w.byte(k) == '|' { return false } }
     let limit = table.len() - w.len() - 2
@@ -128,7 +128,7 @@ priv fn itn_scales(w: str) -> Option<u64> {
     if w == "billion" { return .Some(1_000_000_000) }
     .None
 }
-priv fn itn_ordinal(w: str) -> Option<(u64, str)> {
+pub fn itn_ordinal(w: str) -> Option<(u64, str)> {
     if w == "first" { return .Some((1, "st")) }
     if w == "second" { return .Some((2, "nd")) }
     if w == "third" { return .Some((3, "rd")) }
@@ -228,7 +228,7 @@ priv fn itn_is_close_punct_cp(cp: u32) -> bool {
 priv fn itn_is_norm_quote_cp(cp: u32) -> bool {
     itn_is_open_qb_cp(cp) || cp == 0x29u32 || cp == 0x5du32 || cp == 0x7du32 || cp == 0x201du32 || cp == 0x2019u32 || cp == 0x60u32
 }
-priv fn itn_is_end_punct_cp(cp: u32) -> bool {
+pub fn itn_is_end_punct_cp(cp: u32) -> bool {
     cp == 0x2cu32 || cp == 0x2eu32 || cp == 0x3fu32 || cp == 0x21u32 || cp == 0x3bu32 || cp == 0x3au32
 }
 
@@ -290,7 +290,7 @@ priv fn itn_num_norms(tokens: [str]) -> Vec<str> {
     out
 }
 
-priv fn itn_is_digits(s: str) -> bool {
+pub fn itn_is_digits(s: str) -> bool {
     if s.len() == 0 { return false }
     for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
     true

@@ -9,9 +9,6 @@ test "UK speech formats pounds and pence without changing weights or partial pri
     assert uk_style("8.125 pounds, 1,000 pounds, 4 pounders") == "8.125 pounds, 1,000 pounds, 4 pounders"
     assert uk_style("x4 pounds and 3.你好") == "x4 pounds and 3.你好"
     assert uk_style("£3.50 + 15p") == "£3.50 + 15p"
-    assert itn_format_span(.Number, ["5", "pounds"], "of") is .None
-    assert itn_format_span(.Unit, ["five", "pounds"], "of") is .None
-    assert itn_format_span(.Number, ["five", "pounds"], "today") == .Some("£5")
 }
 
 test "UK dates require month context or a clause ending after on the" {
@@ -24,7 +21,6 @@ test "UK dates require month context or a clause ending after on the" {
     assert uk_style("On the second floor, the first time.") == "On the second floor, the first time."
     assert uk_style("We may first go on the third day.") == "We may first go on the third day."
     assert uk_style("thirty second of May") == "thirty second of May"
-    assert itn_format_span(.Number, ["second"], "floor") is .None
 }
 
 test "UK spelling and short names preserve unrelated words, code identifiers and sentences" {

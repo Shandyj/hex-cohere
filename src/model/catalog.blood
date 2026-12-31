@@ -131,7 +131,7 @@ priv fn model_effective_chunk_samples(fam: ModelFamily, native_max_audio_ms: u64
 /// Schema 3 uses the Parakeet decoder for Parakeet architectures and the Swift
 /// recognizer. Stock Cohere GGUF and other punctuated recognizers use Qwen3.
 @budget(max_heap_allocs: 0)
-priv fn model_cleanup_asr(fam: ModelFamily, cohere_metal: bool) -> CleanupAsr {
+priv fn model_cleanup_asr(fam: ModelFamily, cohere_metal: bool) -> hex.core.CleanupAsr {
     if cohere_metal || fam is .Parakeet { .Parakeet } else { .Qwen3 }
 }
 

@@ -1,6 +1,6 @@
 /// Deterministic spoken numbers for English cleanup. Work on byte ranges in
 /// the original line, so punctuation, wrappers and whitespace survive edits.
-namespace hex
+namespace hex.core
 
 priv struct NumberPiece {
     start: u64
@@ -367,7 +367,7 @@ priv fn number_line(line: str) -> str {
     out
 }
 
-priv fn normalize_number_lists(text: str) -> str {
+pub fn normalize_number_lists(text: str) -> str {
     let out = std.text.with_capacity(text.len())
     let start: u64 = 0
     for i in 0..text.len() {

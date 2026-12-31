@@ -15,5 +15,5 @@ for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp).
 It changed tensor names and layout while retaining the original trained weights.
 See the [conversion notice](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/blob/a9b2d61c20ae4ddf3644edb34969e8185a485448/NOTICE).
 
-Blood 0.0.26 terms and notices accompany the app in `Licenses/Blood-LICENSE`,
+Blood 0.0.28 terms and notices accompany the app in `Licenses/Blood-LICENSE`,
 `Licenses/Blood-THIRD-PARTY-NOTICES.md` and `Licenses/Blood-UNICODE-LICENSE.txt`.

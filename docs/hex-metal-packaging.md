@@ -1,6 +1,6 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.38.12 (build 12) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.39.13 (build 13) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
 
@@ -15,6 +15,11 @@ Choose a backup in Microphone settings after selecting a primary input.
 When Hex Metal switches to the backup during dictation, it transcribes the
 replacement audio without reusing a draft from the primary microphone.
 Hex Metal profiles keep automatic logging of standard error to disk disabled.
+
+Capture settings flag shortcut conflicts and confirm shorter retention.
+The recording microphone selection stays in sync with the recording controls.
+Stock GPU backend recovery frees the model before a single reload and retry.
+Swift Metal drafts keep their existing cancellation and fallback behaviour.
 
 Capture History opens in a separate Mac window. Text recognition runs on
 demand by default. Saving copied text and indexing screenshots are opt-in.
@@ -146,10 +151,10 @@ for `RELEASE_NOTES_BUILD`. The build validates these notes against the bundle
 metadata. Packaging checks the signed executable and both archived copies for
 the exact text.
 
-The base is the published Blood desktop beta 38
-(`1dd55170c61be4644f8d6ec08b9790af54552d43`) with the fork’s source changes.
-The macOS toolchain uses Blood 0.0.26, packages from
-`c816a996a088017dea12f3ccbfe1c4534d9037bd`, and the arm64 transcribe.cpp
+The base is the published Blood desktop beta 39
+(`e5afb41274e3abf8308ef6f4126043ae66e4b11c`) with the fork’s source changes.
+The macOS toolchain uses Blood 0.0.28, packages from
+`c3b7430d145ebedb7248e0b92a86780d14c8c211`, and the arm64 transcribe.cpp
 0.6.0 prebuilt SDK `7547c1c`. Use the repository installer and bootstrap
 on a new checkout. Prepare the pinned engine once, or set
 `COHERE_METAL_REPO` to an existing local Git repository containing the
