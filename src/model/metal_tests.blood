@@ -102,11 +102,18 @@ test "Metal picker renders and hit-tests both downloads, cancel, retry, and inst
     st.metal_packs = true
     let snap = SettingsSnap {}
     let empty: Vec<InstalledModel> = []
-    assert model_picker_row_count(empty.view_of(), false) == 22
-    assert model_picker_row_count(empty.view_of(), true) == 24
+    let supported = if std.os.macos() { MODEL_SPEECH_CATALOG_COUNT } else { MODEL_SLOT_TINYASR }
+    assert model_picker_row_count(empty.view_of(), false) == supported
+    assert model_picker_row_count(empty.view_of(), true) == supported + 2
     assert missing_core_speech_slot_at(empty.view_of(), 2, true) == .Some(MODEL_SLOT_PARAKEET)
     assert missing_core_speech_slot_at(empty.view_of(), 23, true) == .Some(21)
-    assert missing_core_speech_slot_at(empty.view_of(), 24, true) is .None
+    if std.os.macos() {
+        for index in MODEL_SLOT_TINYASR..MODEL_SPEECH_CATALOG_COUNT {
+            assert missing_core_speech_slot_at(empty.view_of(), index + 2, true) == .Some(index)
+            assert !metal_pack_slot(index)
+        }
+    }
+    assert missing_core_speech_slot_at(empty.view_of(), supported + 2, true) is .None
     let lay = general_layout(st.width, snap, general_open_target(st))
     let r0 = picker_row_rect(lay.model_list, 0)
     let r1 = picker_row_rect(lay.model_list, 1)
@@ -126,7 +133,7 @@ test "Metal picker renders and hit-tests both downloads, cancel, retry, and inst
     st.models = [fixture_metal_model(MODEL_SLOT_METAL_FULL, true)]
     assert model_row_display_label_for(snap, METAL_FULL_DIR, st.models.view_of()) == "Downloading 70%"
     snap.download = ModelDownloadSnap {}
-    assert model_picker_row_count(st.models.view_of(), true) == 24
+    assert model_picker_row_count(st.models.view_of(), true) == supported + 2
     assert missing_core_speech_slot_at(st.models.view_of(), 0, true) == .Some(MODEL_SLOT_METAL_NANO)
     st.models.push(fixture_metal_model(MODEL_SLOT_METAL_NANO, false))
     assert model_row_display_label_for(snap, METAL_FULL_DIR, st.models.view_of()) == "Cohere Metal Full 2.15B"

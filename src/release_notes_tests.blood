@@ -53,7 +53,7 @@ test "an upgrade from a pre-notes profile only counts after successful presentat
 }
 
 test "pending release notes wait for onboarding, work and shutdown to clear" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = guide_app(mut db)

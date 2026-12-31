@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 
-from metal_inputs import (ROOT, BUILD, CODE, COMPILER, KERNELS, LICENSE, VENDOR,
+from metal_inputs import (ROOT, BUILD, CODE, COMPILER, KERNELS, LICENSE, TINY, VENDOR,
                           checked_build, outputs, release_notes, require, sha, write_json)
 
 from metal_distribution import AUTHORITY, Distribution
@@ -163,6 +163,7 @@ def resources(detector):
         yield PUBLIC_KEY, "blood-beta.pub"
     yield detector, VAD
     yield ROOT / "LICENSE", "LICENSE"
+    yield TINY / "include/LICENSE", "Licenses/TinyASR-LICENSE"
     yield BUILD / LICENSE, "Licenses/" + LICENSE
     for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         yield COMPILER / name, "Licenses/Blood-" + name

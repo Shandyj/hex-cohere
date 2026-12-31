@@ -11,8 +11,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build/cohere"
-BRIDGE = ROOT / "libs/hex_host/mac/cohere_metal"
-VENDOR = ROOT / "libs/hex_host/vendor/transcribe"
+BRIDGE = ROOT / "libs/hex/host/mac/cohere_metal"
+VENDOR = ROOT / "libs/hex/host/vendor/transcribe"
+TINY = VENDOR.parent / "tinyasr"
+TINY_REV = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
+TINY_FILES = {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "silero_vad.onnx": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    "tinyasr.h": "56637eb7785bbe79e38f97dc445ff47773f4f24ae1aa18bf379d1aec177962d5",
+}
 COMPILER = ROOT / ".toolchain/live-c3b7430d1/bin"
 ENGINE = "7751b76f18fb2db27aea3417a72740ee1e74e704"
 BLOOD_ARCHIVE = "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
@@ -106,6 +113,10 @@ def inputs():
     require((VENDOR / ".sha256").read_text().strip() == TRANSCRIBE, "Wrong macOS arm64 transcribe SDK")
     for name, digest in SDK.items():
         require(sha(VENDOR / name) == digest, "Wrong transcribe SDK file " + name)
+    require((TINY / ".stamp").read_text().strip() == TINY_REV + " aarch64-apple-darwin",
+            "Run build-tinyasr.sh with the reviewed macOS arm64 revision")
+    for name, digest in TINY_FILES.items():
+        require(sha(TINY / "include" / name) == digest, "Wrong TinyASR input " + name)
     packages = ("abi", "objc", "ui", "bsqlite", "verify", "color", "gpu", "motion")
     require(tree_sha(ROOT / "pkg", packages) == PKG, "Restore the pinned Blood packages")
     require(tree_sha(ROOT / "pkg", ("image",)) == IMAGE, "Restore the pinned Blood image package")
@@ -116,6 +127,7 @@ def inputs():
                              "scripts/hex-metal"),
                       {".blood", ".m", ".mm", ".c", ".h", ".inc", ".swift", ".py", ".sh", ".plist", ".md", ".pub", ".json"})
     return {
+        "tinyasr": TINY_REV, "tinyasr_sha256": sha(TINY / "lib/libtinyasr.a"),
         "source_sha256": source,
         "checkout_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip(),
         "blood": "0.0.28", "blood_sha256": BLOOD_BINARY, "blood_archive_sha256": BLOOD_ARCHIVE,

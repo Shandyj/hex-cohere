@@ -11,7 +11,7 @@ priv fn model_download_dir(ls: LiveSettings, slot: u64) -> str {
 }
 
 /// Queue an exclusive switch for Swift Metal. GGUF-only changes use upstream staging.
-priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex.host.AsrHost, std.sys.Fs } {
     let device = model_device(path, ls.compute_device)
     if swap.active_handle != 0 && path_eq(path, swap.active_path) && swap.active_device == device && !swap.is_warming() && !(host_asr_ready_state(swap.active_handle) is .Failed) { return true }
     if swap.exclusive {
@@ -20,6 +20,7 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
         return false
     }
     if validate_asr_model(path) is .Err(reason) {
+        if swap.active_handle == 0 && path_eq(path, ls.model_path) { swap.unloaded_idle = false }
         hist_st.status_note = "Invalid model: ${reason}"
         hist_st.dirty = true
         return false
@@ -36,6 +37,7 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
     }
     let next = host_asr_load_async(path, ls.compute_device.use_gpu(), 0)
     if next == 0 {
+        if swap.active_handle == 0 && path_eq(path, ls.model_path) { swap.unloaded_idle = false }
         hist_st.status_note = "Model load failed"
         hist_st.dirty = true
         return false
@@ -65,7 +67,7 @@ priv fn live_asr_idle_for_swap(app: LiveRuntime) -> bool {
 }
 
 /// Polls any background model swap, promoting when idle or auto-retrying on CPU if Metal fails.
-priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if !app.models.is_warming() { return }
     if app.models.exclusive && app.models.staging_handle == 0 {
         advance_exclusive_swap(mut app)
@@ -78,7 +80,6 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
         SwapOutcome.Idle => ()
         SwapOutcome.Promoted { old_handle } => {
             if old_handle != 0 { host_asr_free(old_handle) }
-            let first_model = app.settings.model_path.len() == 0
             let asr = app.models.active_handle
             app.settings.model_path = app.models.active_path.clone()
             app.settings.model_label = path_basename(app.settings.model_path)
@@ -88,9 +89,6 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             app.models.active_streams = caps.supports_streaming
             app.settings.asr_max_audio_ms = caps.max_audio_ms
             let _ = host_asr_set_language(asr, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
-            if first_model && load_text_setting(mut db, "live_preview") is .None {
-                app.settings.live_preview = caps.supports_streaming
-            }
             sync_metal_policy(mut app)
             sync_live_preview_mode(mut app)
             let saved = restoring || try_set_setting(mut db, "model_path", app.settings.model_path)
@@ -120,6 +118,10 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
                 let _ = host_asr_set_language(cpu_h, runtime_language_for_model(app.models.staging_path, app.settings.model_lang))
                 app.history.status_note = "Retrying ${model_display_name(app.models.staging_path)} on CPU…"
             } else {
+                if app.models.active_handle == 0 && path_eq(app.models.staging_path, app.settings.model_path) {
+                    app.models.unloaded_idle = false
+                    app.menu.last_refresh_ns = 0
+                }
                 let _ = app.models.clear_staging()
                 sync_installed_model_deletable(mut app.history, app.settings, app.models)
                 app.history.status_note = "Model load failed"
@@ -130,6 +132,10 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             if app.models.exclusive {
                 fail_exclusive_swap(mut app)
                 return
+            }
+            if app.models.active_handle == 0 && path_eq(app.models.staging_path, app.settings.model_path) {
+                app.models.unloaded_idle = false
+                app.menu.last_refresh_ns = 0
             }
             let dead = app.models.clear_staging()
             if dead != 0 { host_asr_free(dead) }
@@ -151,7 +157,7 @@ priv struct ModelDownloadRuntime {
 
 priv fn dl_action_allowed(rt: ModelDownloadRuntime, act: ModelDownloadAction) -> bool {
     match act {
-        ModelDownloadAction.Start { slot } => rt.active_job_id == 0 && (slot != MODEL_SLOT_CLEANUP || cleanup_model_download_supported())
+        ModelDownloadAction.Start { slot } => rt.active_job_id == 0 && (if slot == MODEL_SLOT_CLEANUP { cleanup_model_download_supported() } else { speech_slot_supported(slot) })
         ModelDownloadAction.Cancel => true
     }
 }
@@ -272,7 +278,7 @@ priv fn installed_model_label_for(models: [InstalledModel], path: str) -> str {
 /// Re-verifies eligibility and moves an unused catalog speech model in `blood_hex_home/models` or
 /// `hex_models_dir` to Trash / Recycle Bin.
 priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
-    needs { hex_host.AsrHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
     app.history.confirm_delete_model_path = ""
     let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
@@ -295,6 +301,7 @@ priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
     let name = installed_model_label_for(app.history.models.view_of(), path)
     if host_trash_path(path) {
         app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+        if app.history.models.len() == 0 { app.models.unloaded_idle = false }
         sync_installed_model_deletable(mut app.history, app.settings, app.models)
         app.menu.last_refresh_ns = 0
         app.history.status_note = "Moved ${name} to ${bin}"
@@ -307,7 +314,7 @@ priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
 }
 
 priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadAction)
-    needs { hex_host.StatusHost, hex_host.PasteHost, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.StatusHost, hex.host.PasteHost, std.sys.Env, std.sys.Stdio }
 {
     match act {
         ModelDownloadAction.Cancel => {
@@ -358,7 +365,7 @@ priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadActi
 }
 
 priv fn step_model_downloads(mut app: LiveRuntime)
-    needs { hex_host.StatusHost, hex_host.AsrHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
+    needs { hex.host.StatusHost, hex.host.AsrHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     let warming = app.cleanup_loader.is_active()
     if warming != app.settings.download.cleanup_warming {

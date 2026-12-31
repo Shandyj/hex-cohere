@@ -2,7 +2,7 @@
 namespace hex
 
 priv fn switch_wait(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool
-    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio }
+    needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio }
 {
     let start = host_now_ns()
     while app.models.is_warming() {
@@ -15,7 +15,7 @@ priv fn switch_wait(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool
     app.models.active_handle != 0 && host_asr_ready_state(app.models.active_handle) is .Ready
 }
 
-priv fn check_model_lifecycle() -> u8 needs { hex_host.AsrHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn check_model_lifecycle() -> u8 needs { hex.host.AsrHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let root = env_or("CHECK_SUPPORT", "")
     let work = env_or("CHECK_PROFILE", "")
     if root.is_empty() || work.is_empty() { return 2u8 }

@@ -3,8 +3,8 @@
 /// A model is the complete directory. Neither weights.bin nor a receipt is a model.
 namespace hex
 
-priv const MODEL_SLOT_METAL_FULL: u64 = 23
-priv const MODEL_SLOT_METAL_NANO: u64 = 24
+priv const MODEL_SLOT_METAL_FULL: u64 = 31
+priv const MODEL_SLOT_METAL_NANO: u64 = 32
 priv const DL_KIND_METAL_PACK: u64 = 2
 priv const METAL_FULL_DIR: str = "cohere-metal-full-q8q4-head-q8"
 priv const METAL_NANO_DIR: str = "cohere-metal-nano-q8q4"
@@ -119,7 +119,7 @@ priv fn metal_pack_shape(path: str, m: DownloadableModel) -> Result<str, str> ne
 }
 
 /// The exact directory names also select the Swift loader. Foreign model stores are read-only.
-priv fn validate_metal_pack(path: str) -> Result<str, str> needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn validate_metal_pack(path: str) -> Result<str, str> needs { hex.host.AsrHost, std.sys.Fs } {
     let .Some(m) = metal_model_by_leaf(path_basename(path)) else { return .Err("Unknown Metal pack") }
     if !metal_packs_supported() { return .Err("Cohere Metal requires macOS 26, M3 or later and the bundled Metal runtime") }
     if metal_pack_shape(path, m) is .Err(e) { return .Err(e) }
@@ -174,7 +174,7 @@ priv fn find_metal_pack(dirs: [ModelDirSpec], slot: u64) -> Option<CatalogModel>
 }
 
 /// Only for an unpinned profile with no saved selection. Empty defers to first-run setup.
-priv fn metal_default_path(hex_models_dir: str, blood_hex_home: str) -> str needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn metal_default_path(hex_models_dir: str, blood_hex_home: str) -> str needs { hex.host.AsrHost, std.sys.Fs } {
     if !metal_packs_supported() { return "" }
     let dirs = metal_search_dirs(hex_models_dir, blood_hex_home, "")
     for spec in dirs {
@@ -199,7 +199,7 @@ priv fn discover_metal_packs(hex_models_dir: str, blood_hex_home: str, active_pa
 
 /// Prefer the active copy. If one store is corrupt, still try independent stores before
 /// offering a download. The native digest cache avoids repeated reads of unchanged weights.
-priv fn verified_metal_packs(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn verified_metal_packs(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { hex.host.AsrHost, std.sys.Fs } {
     let out: Vec<CatalogModel> = []
     if !metal_packs_supported() { return out }
     let dirs = metal_search_dirs(hex_models_dir, blood_hex_home, active_path)
@@ -217,7 +217,7 @@ priv fn verified_metal_packs(hex_models_dir: str, blood_hex_home: str, active_pa
     out
 }
 
-priv fn metal_download_start(jid: u64, slot: u64, blood_hex_home: str, hf_env: str, ua: str) -> bool needs { hex_host.StatusHost } {
+priv fn metal_download_start(jid: u64, slot: u64, blood_hex_home: str, hf_env: str, ua: str) -> bool needs { hex.host.StatusHost } {
     let .Some(m) = metal_model(slot) else { return false }
     let dest = metal_pack_path(blood_hex_home, slot)
     if jid == 0 || !std.os.macos() || !dest.starts_with("/") { return false }

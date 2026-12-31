@@ -8,7 +8,7 @@
 ///   blood-hex --version | --help
 namespace hex
 
-priv const HEX_VERSION: str = "4.0.0-beta.39.13"
+priv const HEX_VERSION: str = "4.0.0-beta.41.14"
 priv const METAL_BUNDLE_ID: str = "com.shandyj.hex-metal.blood"
 priv const METAL_PROFILE: str = "Library/Application Support/Hex Metal"
 
@@ -121,7 +121,7 @@ priv fn exe_path() -> str needs { std.os.Libc } {
 }
 
 /// Resolves the default state directory without creating it on disk.
-priv fn resolve_state_dir(hint_flag: str) -> Result<str, str> needs { std.sys.Env, std.os.Libc, hex_host.PasteHost } {
+priv fn resolve_state_dir(hint_flag: str) -> Result<str, str> needs { std.sys.Env, std.os.Libc, hex.host.PasteHost } {
     let env_home = env_or("BLOOD_HEX_HOME", "")
     if env_home.len() > 0 {
         return .Ok(env_home)
@@ -139,7 +139,7 @@ priv fn resolve_state_dir(hint_flag: str) -> Result<str, str> needs { std.sys.En
 
 /// Resolves the control-socket path for CLI client commands without creating any directory.
 priv fn resolve_ctl_socket_path(explicit_sock: Option<str>, explicit_db: Option<str>) -> Result<str, str>
-    needs { std.sys.Env, std.os.Libc, hex_host.PasteHost }
+    needs { std.sys.Env, std.os.Libc, hex.host.PasteHost }
 {
     if explicit_sock is .Some(s) { return .Ok(s.clone()) }
     let dir = match explicit_db {
@@ -150,7 +150,7 @@ priv fn resolve_ctl_socket_path(explicit_sock: Option<str>, explicit_db: Option<
 }
 
 /// Resolves and creates the default DB directory lazily (never runs for `--help` / `--version`).
-priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc, hex_host.StatusHost, hex_host.PasteHost } {
+priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc, hex.host.StatusHost, hex.host.PasteHost } {
     if explicit is .Some(p) {
         return .Ok(p.clone())
     }
@@ -446,7 +446,7 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
         } else if a == "--level" {
             let v = need_arg(args, mut i, a)?
             match parse_f32_checked(v) {
-                .Some(f) => o.level = hex_dsp.f32_clamp(f, 0.0, 1.0)
+                .Some(f) => o.level = hex.dsp.f32_clamp(f, 0.0, 1.0)
                 .None => return .Err("invalid --level '${v}' (expected float 0.0..1.0)")
             }
         } else if a == "--hotkey" {
@@ -502,8 +502,8 @@ pub fn run_main() -> u8
     needs {
         std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process,
         std.os.Libc, ui.WindowHost, ui.WaylandHost, CompanionResizeSym,
-        hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost,
-        hex_net.Ctl, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery,
+        hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost,
+        hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery,
     }
 {
     let opts = match parse_cli_args(std.os.args()) {

@@ -3,15 +3,15 @@
 ///   - Deterministic dual-track & single-file offline pipeline (`transcribe_dual_tracks_pipeline`)
 ///   - SQLite `MeetingSettings` persistence
 ///   - `LiveMeetingRuntime` tick loop with strict dictation preemption (`!dictation_active`)
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 pub struct MeetingResampler16k {
     priv src_rate: u32 = 0u32
-    priv dec48: hex_dsp.Decimator48To16 = hex_dsp.Decimator48To16.new()
-    priv rs441: hex_dsp.Resampler441To16 = hex_dsp.Resampler441To16.for_rate(48_000u32)
-    priv lpf: hex_dsp.BiquadLowpass = hex_dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32)
-    priv lin: hex_dsp.LinearResampler = hex_dsp.LinearResampler.new(48_000u32, 16_000u32)
+    priv dec48: hex.dsp.Decimator48To16 = hex.dsp.Decimator48To16.new()
+    priv rs441: hex.dsp.Resampler441To16 = hex.dsp.Resampler441To16.for_rate(48_000u32)
+    priv lpf: hex.dsp.BiquadLowpass = hex.dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32)
+    priv lin: hex.dsp.LinearResampler = hex.dsp.LinearResampler.new(48_000u32, 16_000u32)
 }
 
 pub fn MeetingResampler16k.new() -> MeetingResampler16k { MeetingResampler16k {} }
@@ -21,13 +21,13 @@ pub fn MeetingResampler16k.push(mut rs: MeetingResampler16k, input: [f32], src_r
     if rs.src_rate != src_rate {
         rs.src_rate = src_rate
         rs.dec48.reset()
-        rs.rs441 = hex_dsp.Resampler441To16.for_rate(src_rate)
-        rs.lpf = hex_dsp.BiquadLowpass.for_resample(src_rate, 16_000u32)
-        rs.lin = hex_dsp.LinearResampler.new(src_rate, 16_000u32)
+        rs.rs441 = hex.dsp.Resampler441To16.for_rate(src_rate)
+        rs.lpf = hex.dsp.BiquadLowpass.for_resample(src_rate, 16_000u32)
+        rs.lin = hex.dsp.LinearResampler.new(src_rate, 16_000u32)
     }
     if src_rate == 16_000u32 {
         let out = Vec.with_capacity<f32>(input.len())
-        for i in 0..input.len() { out.push(hex_dsp.f32_sanitize(input[i])) }
+        for i in 0..input.len() { out.push(hex.dsp.f32_sanitize(input[i])) }
         return out
     }
     if src_rate == 48_000u32 || src_rate == 44_100u32 {
@@ -44,7 +44,7 @@ pub fn MeetingResampler16k.push(mut rs: MeetingResampler16k, input: [f32], src_r
     let out: Vec<f32> = []
     provide { Arena } {
         let filtered: [f32] = std.slice.new<f32>(input.len(), 0.0)
-        for i in 0..input.len() { filtered[i] = hex_dsp.f32_sanitize(input[i]) }
+        for i in 0..input.len() { filtered[i] = hex.dsp.f32_sanitize(input[i]) }
         rs.lpf.process_in_place(mut filtered)
         let tmp: [f32] = std.slice.new<f32>(est, 0.0)
         let (_, wrote) = rs.lin.process(filtered, mut tmp)
@@ -57,8 +57,6 @@ pub fn MeetingResampler16k.push(mut rs: MeetingResampler16k, input: [f32], src_r
 
 priv fn default_meetings_root_for_db(db_path: str) -> str { path_join(path_dirname(db_path), "meetings") }
 priv fn default_meetings_export_for_db(db_path: str) -> str { path_join(path_dirname(db_path), "Hex Meetings") }
-
-priv fn bool_setting_str(b: bool) -> str { if b { "1" } else { "0" } }
 
 priv fn load_meeting_settings(mut db: bsqlite.Database, db_path: str) -> MeetingSettings needs { std.sys.Fs } {
     let enabled = load_bool_setting(mut db, "meetings_enabled", false)
@@ -76,6 +74,8 @@ priv fn load_meeting_settings(mut db: bsqlite.Database, db_path: str) -> Meeting
     let desc_fn = load_bool_setting(mut db, "meetings_descriptive_filenames", true)
     let out_dir = load_text_setting(mut db, "meetings_output_folder") ?? ""
     let resolved_out = if out_dir.trim().len() > 0 { out_dir.trim().clone() } else { default_meetings_export_for_db(db_path) }
+    let sync_raw = load_text_setting(mut db, "meetings_sync_dir") ?? ""
+    let sync_dir = match validate_meetings_sync_dir(sync_raw) { .Ok(d) => d, .Err(_) => "" }
     MeetingSettings {
         enabled,
         default_policy,
@@ -86,21 +86,23 @@ priv fn load_meeting_settings(mut db: bsqlite.Database, db_path: str) -> Meeting
         speaker_names: spk,
         descriptive_filenames: desc_fn,
         output_folder: resolved_out,
+        sync_dir,
     }
 }
 
 priv fn save_meeting_settings(mut db: bsqlite.Database, s: MeetingSettings) needs { std.sys.Fs } {
     let _ = match (try {
-        history_set_setting(mut db, "meetings_enabled", bool_setting_str(s.enabled))?
+        history_set_setting(mut db, "meetings_enabled", bool_setting_val(s.enabled))?
         history_set_setting(mut db, "meetings_policy", s.default_policy.slug())?
         history_set_setting(mut db, "meetings_providers", serialize_meeting_providers(s.providers.view_of()))?
         let ret_val = match s.retention { .Some(r) => r.slug(), .None => "" }
         history_set_setting(mut db, "meetings_retention", ret_val)?
-        history_set_setting(mut db, "meetings_indicator", bool_setting_str(s.show_recording_indicator))?
-        history_set_setting(mut db, "meetings_stop_on_end", bool_setting_str(s.stop_when_call_ends))?
-        history_set_setting(mut db, "meetings_speaker_names", bool_setting_str(s.speaker_names))?
-        history_set_setting(mut db, "meetings_descriptive_filenames", bool_setting_str(s.descriptive_filenames))?
+        history_set_setting(mut db, "meetings_indicator", bool_setting_val(s.show_recording_indicator))?
+        history_set_setting(mut db, "meetings_stop_on_end", bool_setting_val(s.stop_when_call_ends))?
+        history_set_setting(mut db, "meetings_speaker_names", bool_setting_val(s.speaker_names))?
+        history_set_setting(mut db, "meetings_descriptive_filenames", bool_setting_val(s.descriptive_filenames))?
         history_set_setting(mut db, "meetings_output_folder", s.output_folder.trim())?
+        history_set_setting(mut db, "meetings_sync_dir", s.sync_dir.trim())?
         true
     }) {
         .Ok(v) => v
@@ -294,7 +296,7 @@ priv fn transcribe_dual_tracks_pipeline(
 }
 
 priv fn decode_offline_meeting_chunk(asr: u64, ch: PendingMeetingChunk) -> Result<str, str>
-    needs { hex_host.AsrHost }
+    needs { hex.host.AsrHost }
 {
     if asr == 0 {
         let tag = if ch.source is .Microphone { "Local speech" } else { "Remote speech" }
@@ -317,7 +319,7 @@ priv fn decode_streamed_chunks(
     mut raw_lines: Vec<MeetingLine>,
     mut skipped: u64,
     mut last_err: str,
-) needs { hex_host.AsrHost } {
+) needs { hex.host.AsrHost } {
     for ch in chunks {
         match decode_offline_meeting_chunk(asr, ch) {
             .Ok(raw_txt) => {
@@ -341,7 +343,7 @@ priv fn transcribe_meeting_wav_files(
     mic_wav: Option<str>,
     asr: u64,
     rules: [Replacement],
-) -> Result<LoadedMeeting, str> needs { std.sys.Fs, hex_host.AsrHost } {
+) -> Result<LoadedMeeting, str> needs { std.sys.Fs, hex.host.AsrHost } {
     let sys_stream = MeetingWavTrackStream.open(.System, "system.wav", system_wav)?
     let mic_stream = MeetingWavTrackStream.open(.Microphone, "microphone.wav", mic_wav)?
     let meeting_dir = "${spec.meetings_root}/${spec.id}"
@@ -446,6 +448,7 @@ pub struct LiveMeetingRuntime {
     priv calendar_events: Vec<CalendarEvent> = []
     priv calendar_change_gen: u64 = 18_446_744_073_709_551_615u64
     priv next_calendar_poll_ns: u64 = 0
+    priv next_sync_poll_ns: u64 = 0
     priv calendar_last_fetch_ns: u64 = 0
     priv dismissed_reminders: Vec<str> = []
     priv active_reminder: Option<CalendarEvent> = Option<CalendarEvent>.None
@@ -491,7 +494,7 @@ priv fn start_live_meeting(
     provider_key: str,
     now_ms: u64,
     now_ns: u64,
-) -> Result<str, str> needs { std.sys.Fs, hex_host.AudioHost, hex_host.AsrHost } {
+) -> Result<str, str> needs { std.sys.Fs, hex.host.AudioHost, hex.host.AsrHost } {
     start_live_meeting_with_source(mut rt, title, TitleSource.User, app, provider_key, now_ms, now_ns)
 }
 
@@ -503,7 +506,7 @@ priv fn start_live_meeting_with_source(
     provider_key: str,
     now_ms: u64,
     now_ns: u64,
-) -> Result<str, str> needs { std.sys.Fs, hex_host.AudioHost, hex_host.AsrHost } {
+) -> Result<str, str> needs { std.sys.Fs, hex.host.AudioHost, hex.host.AsrHost } {
     if !(rt.menu_state is .Idle) {
         return .Err("meeting recorder is busy (${rt.menu_state.state_slug()})")
     }
@@ -584,7 +587,7 @@ pub fn LiveMeetingRuntime.release_writer(mut rt: LiveMeetingRuntime) needs { std
 
 
 priv fn stop_live_meeting(mut rt: LiveMeetingRuntime, now_ms: u64) -> Result<str, str>
-    needs { std.sys.Fs, hex_host.AudioHost }
+    needs { std.sys.Fs, hex.host.AudioHost }
 {
     let .Some(m) = rt.active_manifest.clone() else {
         return .Err("No meeting is recording")
@@ -645,7 +648,7 @@ priv fn step_live_meeting(
     mut generation: u64,
     now_ms: u64,
     now_ns: u64,
-) needs { std.sys.Fs, hex_host.AudioHost, hex_host.AsrHost } {
+) needs { std.sys.Fs, hex.host.AudioHost, hex.host.AsrHost } {
     let _ = meeting_expire_offer(mut rt, now_ms, now_ns)
     if rt.settings.enabled && (rt.last_detect_ms == 0 || now_ms >= rt.last_detect_ms + 1_000) {
         rt.last_detect_ms = now_ms
@@ -686,7 +689,7 @@ priv fn step_live_meeting(
 /// cutoffs are monotonic "through this ID", so all clients must use the
 /// same generation counter. The front chunk stays queued until a receipt.
 priv fn drive_meeting_asr(mut rt: LiveMeetingRuntime, asr: u64, dictation_active: bool, mut generation: u64,
-    now_ms: u64, now_ns: u64) needs { hex_host.AsrHost, std.sys.Fs }
+    now_ms: u64, now_ns: u64) needs { hex.host.AsrHost, std.sys.Fs }
 {
     if rt.in_flight is .Some(job) {
         if dictation_active || now_ns >= rt.decode_deadline {

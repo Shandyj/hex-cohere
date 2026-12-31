@@ -17,7 +17,7 @@ priv fn queue_model_restore(mut pool: WarmModelPool) -> bool {
     recover
 }
 
-priv fn fail_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn fail_exclusive_swap(mut app: LiveRuntime) needs { hex.host.AsrHost, std.sys.Fs } {
     if app.models.staging_handle != 0 { host_asr_free(app.models.staging_handle) }
     if queue_model_restore(mut app.models) {
         app.history.status_note = "Load failed. Restoring previous model…"
@@ -29,7 +29,7 @@ priv fn fail_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost, std.
     app.history.dirty = true
 }
 
-priv fn advance_exclusive_swap(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn advance_exclusive_swap(mut app: LiveRuntime) needs { hex.host.AsrHost, std.sys.Fs } {
     if !live_asr_idle_for_swap(app) { return }
     // A queued file needs an owner too. Do not wait on it after retirement.
     if app.models.active_handle != 0 && (!(app.meetings.menu_state is .Idle) ||

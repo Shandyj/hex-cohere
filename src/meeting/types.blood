@@ -1,7 +1,7 @@
 /// Pure-Blood Meetings domain types, sanitized speaker table, speaker-turn coalescing
 /// (3 s turn gap + < 500 ms seam repair + pagination budgets), canonical Markdown,
 /// SRT/WebVTT subtitles, and coding-agent prompt generation.
-/// Zero `hex_host` imports; cross-platform and deterministic.
+/// Zero `hex.host` imports; cross-platform and deterministic.
 namespace hex
 
 priv const MEETING_SAMPLE_RATE: u32 = 16_000u32
@@ -203,6 +203,7 @@ pub fn SpeakerId.parse(saved: str) -> Option<SpeakerId> {
 /// Where a speaker's name came from.
 @derive(Copy, Eq, Show)
 pub enum NameSource {
+    Voice
     CallApp
     Calendar
     User
@@ -210,6 +211,7 @@ pub enum NameSource {
 
 pub fn NameSource.slug(ns: NameSource) -> str {
     match ns {
+        NameSource.Voice => "voice"
         NameSource.CallApp => "call_app"
         NameSource.Calendar => "calendar"
         NameSource.User => "user"
@@ -218,7 +220,8 @@ pub fn NameSource.slug(ns: NameSource) -> str {
 
 pub fn NameSource.from_slug(raw: str) -> Option<NameSource> {
     let t = raw.trim()
-    if t == "call_app" { .Some(.CallApp) }
+    if t == "voice" { .Some(.Voice) }
+    else if t == "call_app" { .Some(.CallApp) }
     else if t == "calendar" { .Some(.Calendar) }
     else if t == "user" { .Some(.User) }
     else { .None }
@@ -246,28 +249,49 @@ priv fn utf8_seq_len(b0: u8) -> u64 {
     else { 1 }
 }
 
-/// Decodes one UTF-8 scalar at `i` (or `0xfffd` on malformed sequence) and returns `(cp, next_i)`.
+/// Decodes one UTF-8 scalar at `i` (or `0xfffd` on malformed, overlong, or surrogate sequence)
+/// and returns `(cp, next_i)`.
 @budget(max_heap_allocs: 0)
 priv fn decode_utf8_at(s: str, i: u64) -> (u32, u64) {
     let b0 = s.byte(i)
     if b0 < 0x80u8 { return (b0.to_u32(), i + 1) }
     let n = utf8_seq_len(b0)
-    if i + n > s.len() { return (0xfffdu32, i + 1) }
+    if n == 1 || i + n > s.len() { return (0xfffdu32, i + 1) }
     if n == 2 {
         let cp = ((b0 & 0x1fu8).to_u32() << 6) | (s.byte(i + 1) & 0x3fu8).to_u32()
-        return (cp, i + 2)
+        return (if cp < 0x80u32 { 0xfffdu32 } else { cp }, i + 2)
     }
     if n == 3 {
         let cp = ((b0 & 0x0fu8).to_u32() << 12)
             | ((s.byte(i + 1) & 0x3fu8).to_u32() << 6)
             | (s.byte(i + 2) & 0x3fu8).to_u32()
-        return (cp, i + 3)
+        let bad = cp < 0x800u32 || (cp >= 0xd800u32 && cp <= 0xdfffu32)
+        return (if bad { 0xfffdu32 } else { cp }, i + 3)
     }
     let cp = ((b0 & 0x07u8).to_u32() << 18)
         | ((s.byte(i + 1) & 0x3fu8).to_u32() << 12)
         | ((s.byte(i + 2) & 0x3fu8).to_u32() << 6)
         | (s.byte(i + 3) & 0x3fu8).to_u32()
-    (cp, i + 4)
+    (if cp < 0x10000u32 || cp > 0x10ffffu32 { 0xfffdu32 } else { cp }, i + 4)
+}
+
+/// Encodes one Unicode scalar into UTF-8 bytes appended to `out`.
+priv fn push_utf8_scalar(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80u32 {
+        out.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push((0xc0u32 | (cp >> 6u32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push((0xe0u32 | (cp >> 12u32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else {
+        out.push((0xf0u32 | (cp >> 18u32)).to_u8())
+        out.push((0x80u32 | ((cp >> 12u32) & 0x3fu32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -347,6 +371,7 @@ priv struct MeetingSpeaker {
     id: SpeakerId
     name: SpeakerName
     from: NameSource
+    voice: Option<u32> = Option<u32>.None
 }
 
 @derive(Eq, Show)
@@ -379,17 +404,22 @@ pub fn MeetingSpeakers.add(mut sp: MeetingSpeakers, name: SpeakerName, from: Nam
 }
 
 @budget(max_heap_allocs: 0)
-priv fn NameSource.rank(ns: NameSource) -> u8 {
+pub fn NameSource.rank(ns: NameSource) -> u8 {
     match ns {
-        NameSource.CallApp => 0u8
-        NameSource.Calendar => 1u8
-        NameSource.User => 2u8
+        NameSource.Voice => 0u8
+        NameSource.CallApp => 1u8
+        NameSource.Calendar => 2u8
+        NameSource.User => 3u8
     }
 }
 
 pub fn MeetingSpeakers.insert_saved(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource) -> bool {
+    sp.insert_saved_voice(id, name, from, .None)
+}
+
+pub fn MeetingSpeakers.insert_saved_voice(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource, voice: Option<u32>) -> bool {
     if sp.name_of(id) is .Some { return false }
-    sp.items.push(MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from })
+    sp.items.push(MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from, voice })
     true
 }
 
@@ -400,7 +430,8 @@ pub fn MeetingSpeakers.rename(mut sp: MeetingSpeakers, id: SpeakerId, name: Spea
             if from.rank() < item.from.rank() {
                 return false
             }
-            item = MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from }
+            let voice = item.voice
+            item = MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from, voice }
             return true
         }
     }
@@ -523,11 +554,19 @@ priv struct MeetingManifest {
     audio_removed_at_ms: Option<u64> = Option<u64>.None
     imported: bool = false
     speakers: MeetingSpeakers = MeetingSpeakers {}
+    diarizer_version: Option<u32> = Option<u32>.None
+    transcript_language: Option<str> = Option<str>.None
+    warnings: Vec<str> = []
 }
 
 /// Resolves the effective display label for `line` (`You`, named remote speaker, `Them`, or `Speaker`).
 priv fn meeting_label_for(m: MeetingManifest, line: MeetingLine) -> str {
-    if m.imported { return "Speaker" }
+    if m.imported {
+        if line.speaker is .Some(sid) && m.speakers.name_of(sid) is .Some(nm) {
+            return nm
+        }
+        return "Speaker"
+    }
     match line.source {
         MeetingSource.Microphone => "You"
         MeetingSource.System => {

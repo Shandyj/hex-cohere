@@ -9,7 +9,7 @@ priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts
     let t = LabsTexts {}
     for spec in labs_key_specs() {
         let raw = match spec.kind {
-            LabsKeyKind.Bool => labs_bool_str(load_bool_setting(mut db, spec.key, spec.default_val == "1"))
+            LabsKeyKind.Bool => bool_setting_val(load_bool_setting(mut db, spec.key, spec.default_val == "1"))
             LabsKeyKind.U32 | LabsKeyKind.Str => match load_text_setting(mut db, spec.key) {
                 .Some(v) => match labs_validate_extra_kv(spec.key, v) {
                     .Some(res) => match res {
@@ -34,7 +34,7 @@ priv fn labs_sync_hud_bottom_gap(mut app: LiveRuntime) {
     }
 }
 
-priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex.host.StatusHost } {
     sync_matcher_flags(mut app.settings)
     app.machine.cfg.toggle_stop_immediately = app.settings.labs.toggle_stop_immediately
     app.history.labs_ui.sync_from(app.settings.labs_texts)
@@ -46,7 +46,7 @@ priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
     app.menu.last_refresh_ns = 0
 }
 
-priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex_host.StatusHost, hex_host.AsrHost } {
+priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex.host.StatusHost, hex.host.AsrHost } {
     if !labs_set_setting(mut app.settings.labs, mut app.settings.labs_texts, key, canon) {
         return false
     }
@@ -69,7 +69,7 @@ priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> 
 }
 
 priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.sys.Fs } {
-    save_setting_quiet(mut db, key, labs_bool_str(val))
+    save_setting_quiet(mut db, key, bool_setting_val(val))
 }
 
 /// Flips a boolean `LabsSettings` entry by canonical key and persists the new wire value.
@@ -77,7 +77,7 @@ priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.
 priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: str) -> bool needs { std.sys.Fs } {
     let .Some(cur) = labs_get_setting(l, t, key) else { return false }
     let next = cur != "1"
-    if labs_set_setting(mut l, mut t, key, labs_bool_str(next)) {
+    if labs_set_setting(mut l, mut t, key, bool_setting_val(next)) {
         la_save_bool(mut db, key, next)
     }
     next
@@ -89,7 +89,7 @@ priv fn persist_metal_q(mut db: bsqlite.Database) needs { std.sys.Fs } fails { b
     let _ = db.exec("INSERT INTO settings(key, value) VALUES ('metal_pause_drafts','1'), ('metal_release_drafts','1'), ('metal_silero','1'), ('metal_prewarm','1') ON CONFLICT(key) DO UPDATE SET value = excluded.value")?
 }
 
-priv fn apply_metal_q(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs, hex_host.AsrHost } {
+priv fn apply_metal_q(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs, hex.host.AsrHost } {
     app.history.dirty = true
     if (try persist_metal_q(mut db)) is .Err {
         app.history.status_note = "Could not save the Metal preset."
@@ -115,8 +115,8 @@ priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsText
             let val = labs_get_setting(l, t, spec.key) ?? spec.default_val.clone()
             history_set_setting(mut db, spec.key, val)?
         }
-        history_set_setting(mut db, "spoken_symbols_enabled", labs_bool_str(spoken_sym))?
-        history_set_setting(mut db, "stop_phrase_enabled", labs_bool_str(stop_en))?
+        history_set_setting(mut db, "spoken_symbols_enabled", bool_setting_val(spoken_sym))?
+        history_set_setting(mut db, "stop_phrase_enabled", bool_setting_val(stop_en))?
         history_set_setting(mut db, "stop_phrase_text", stop_txt)?
         let _ = db.exec("COMMIT")?
     }) {
@@ -129,7 +129,7 @@ priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsText
 }
 
 priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     let haptic = true
     let toggle_key = ""
@@ -149,6 +149,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         LabsAction.ToggleMetalPrewarm => { toggle_key = "metal_prewarm" }
         LabsAction.ToggleLocalHistorySync => { toggle_key = "local_history_sync" }
         LabsAction.ToggleMetalDiagnostics => { toggle_key = "metal_diagnostics" }
+        LabsAction.ToggleSinglePassDictation => { toggle_key = "single_pass_dictation" }
         LabsAction.ToggleUnloadIdle => {
             let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "unload_idle")
             app.settings.last_activity_ns = now_ns
@@ -258,7 +259,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
     }
     if toggle_key.starts_with("metal_") {
         let cur = labs_get_setting(app.settings.labs, app.settings.labs_texts, toggle_key) ?? "0"
-        let canon = labs_bool_str(cur != "1")
+        let canon = bool_setting_val(cur != "1")
         if save_live_setting_checked(mut app, toggle_key, canon, mut db) is .None {
             let _ = labs_set_setting_runtime(mut app, toggle_key, canon)
         } else {
@@ -268,7 +269,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, toggle_key)
     }
     labs_sync_runtime(mut app)
-    let snap = companion_snap(app.hud, app.settings, app.models.active_handle, now_ns)
+    let snap = companion_snap(app.hud, app.settings, app.models, now_ns)
     clamp_scroll_bottom(mut app.history, labs_content_bottom(app.history.width, snap))
     app.history.dirty = true
     if haptic && app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
@@ -276,7 +277,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
 
 /// Runs idle-only housekeeping: Cleanup v3 startup polling, optional idle ASR unload, and menu sync.
 priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
-    needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     poll_cleanup_startup(mut app)
     if app.machine.cfg.metal_policy_pending { sync_metal_policy(mut app) }
@@ -316,23 +317,34 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
 }
 /// Restarts async model loading ONLY if the model was intentionally unloaded while idle
 /// (so `--no-model` launches never trigger an unexpected load). Returns true if a reload started.
-priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex.host.AsrHost, std.sys.Fs } {
     app.settings.last_activity_ns = now_ns
     if !app.models.unloaded_idle || app.models.active_handle != 0 || app.models.is_warming() || app.settings.model_path.len() == 0 { return false }
-    if validate_asr_model(app.settings.model_path) is .Err { return false }
+    if validate_asr_model(app.settings.model_path) is .Err {
+        app.models.unloaded_idle = false
+        app.menu.last_refresh_ns = 0
+        app.history.dirty = true
+        return false
+    }
     let ah = host_asr_load_async(app.settings.model_path, model_device(app.settings.model_path, app.settings.compute_device).use_gpu(), 0)
-    if ah == 0 { return false }
+    if ah == 0 {
+        app.models.unloaded_idle = false
+        app.menu.last_refresh_ns = 0
+        app.history.dirty = true
+        return false
+    }
     let _ = host_asr_set_language(ah, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
     app.models.finish_idle_reload(ah)
     sync_metal_policy(mut app)
     app.settings.last_model_state = AsrReadyState.Loading
     if app.settings.live_preview { app.hud.preview_sync_pending = true }
     app.menu.last_refresh_ns = 0
+    app.history.dirty = true
     true
 }
 
 /// Routes meeting track capture while optionally muting mic audio during active dictation.
-priv fn labs_capture_meeting_tracks(mut app: LiveRuntime, is_rec: bool, now_ns: u64) needs { std.sys.Fs, hex_host.AudioHost } {
+priv fn labs_capture_meeting_tracks(mut app: LiveRuntime, is_rec: bool, now_ns: u64) needs { std.sys.Fs, hex.host.AudioHost } {
     let n = app.audio.tap_16k.len()
     if is_rec && app.settings.labs.meeting_exclude_dictation && n > 0 {
         let silence: Vec<f32> = Vec.filled(n, 0.0f32)
@@ -350,7 +362,7 @@ priv fn labs_record_cancelled_if_enabled(
     started_ns: u64,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if !app.settings.labs.keep_cancelled_words || app.settings.retention.is_disabled() { return }
     let raw = partial.trim()
     if !live_text_has_word(raw) { return }
@@ -370,7 +382,7 @@ priv fn labs_record_cancelled_if_enabled(
 
 /// Returns the user's plain-text clipboard only when the clipboard phrase feature is enabled
 /// and the transcript actually mentions the trigger phrase.
-priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex_host.PasteHost } {
+priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex.host.PasteHost } {
     if !settings.labs.clipboard_phrase_enabled { return "" }
     if !labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
     host_paste_read_text()
@@ -386,7 +398,7 @@ priv enum ReturnToAppCheck {
 
 /// Ensures `start_bundle` is frontmost when `return_to_app` is enabled, waiting up to 500 ms
 /// after requesting activation before falling back to clipboard-only copy.
-priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: str, now_ns: u64) -> ReturnToAppCheck needs { hex_host.PasteHost } {
+priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: str, now_ns: u64) -> ReturnToAppCheck needs { hex.host.PasteHost } {
     if !settings.labs.return_to_app {
         settings.return_deadline_ns = 0
         return .Proceed

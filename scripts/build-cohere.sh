@@ -69,7 +69,7 @@ exec /usr/bin/clang "$@"
 LINK
 chmod 700 "$stage/link-desktop"
 BLOOD_CC="$stage/link-desktop" "$BLOOD" --db "$db" --store-branch "$branch" build hex_cmd.main --release -o "$stage/blood-hex"
-"$BLOOD" --db "$db" --store-branch "$branch" build hex_dsp.c --emit cdylib -o "$stage/libhex_dsp.dylib"
+"$BLOOD" --db "$db" --store-branch "$branch" build hex.dsp.c --emit cdylib -o "$stage/libhex_dsp.dylib"
 
 # The receipt moves last. Packaging refuses mixed generations and stale inputs.
 python3 -B scripts/metal_inputs.py finish "$stage" "$BLOOD"

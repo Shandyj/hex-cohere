@@ -55,10 +55,14 @@ test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & esc
     assert parse_ctl_command("state --json") is .StateJson
     assert parse_ctl_command("permissions") is .Permissions
     assert parse_ctl_command("bogus") is .Invalid { message } && message.contains("permissions")
-    assert ctl_hotkey_tap_tag(0, false) == "none"
-    assert ctl_hotkey_tap_tag(1, false) == "listen_only"
-    assert ctl_hotkey_tap_tag(1, true) == "active"
+    assert ctl_hotkey_tap_tag(0, false, false) == "none"
+    assert ctl_hotkey_tap_tag(0, true, true) == "none"
+    assert ctl_hotkey_tap_tag(1, false, true) == "listen_only"
+    assert ctl_hotkey_tap_tag(1, false, false) == "listen_only_no_keys"
+    assert ctl_hotkey_tap_tag(1, true, true) == "active"
+    assert ctl_hotkey_tap_tag(1, true, false) == "active_no_keys"
     assert ctl_render_permissions_line(.Authorized, true, false, true, "listen_only", false) == "mic=authorized ax=true listen=false screen=true hotkey_tap=listen_only secure_input=false\n"
+    assert ctl_render_permissions_line(.Authorized, true, false, true, "active_no_keys", false) == "mic=authorized ax=true listen=false screen=true hotkey_tap=active_no_keys secure_input=false\n"
     assert parse_ctl_command("settings --json") is .SettingsJson
     assert parse_ctl_command("get sfx_preset") is .GetSetting { key: "sfx_preset" }
     assert parse_ctl_command("set sfx_preset thock") is .SetSetting { key: "sfx_preset", val: "thock" }
@@ -498,16 +502,8 @@ test "Microphone row clamps long device names so the 3-bar meter clears the labe
     }
 }
 
-test "startup settings default live_words_rim to Sanguine and live_preview on for fresh installs" {
-    assert default_live_preview(false, "")
-    assert default_live_preview(false, "parakeet-unified-en-0.6b-Q8_0.gguf")
-    assert !default_live_preview(false, "cohere-transcribe-2.0-Q8_0.gguf")
-    assert !default_live_preview(false, "fluid-speech-pro-Q8_0.gguf")
-    assert !default_live_preview(false, "parakeet-tdt-0.6b-v3-Q8_0.gguf")
-    assert !default_live_preview(true, "")
-    assert !default_live_preview(true, "parakeet-unified-en-0.6b-Q8_0.gguf")
-
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+test "startup settings default live_words_rim to Sanguine and live_preview off for fresh installs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rim-cfg-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
@@ -516,18 +512,18 @@ test "startup settings default live_words_rim to Sanguine and live_preview on fo
         defer { bsqlite.Database.close(move db) }
 
         let fresh_flags = LiveStartupFlags { model_pinned: true, no_model: false, shader_pending: false, cleanup_available: false }
-        let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", fresh_flags)
+        let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
         assert ls_fresh.live_words_rim == .Sanguine && hs_fresh.live_words_rim == .Sanguine
-        assert ls_fresh.live_preview
+        assert !ls_fresh.live_preview
 
         let no_model_flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
         let (_, ls_nomod, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
         assert !ls_nomod.live_preview
 
-        history_set_setting(mut db, "live_preview", "0")?
+        history_set_setting(mut db, "live_preview", "1")?
         history_set_setting(mut db, "live_words_rim", "garnet")?
         let (_, ls_saved, hs_saved) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
-        assert !ls_saved.live_preview
+        assert ls_saved.live_preview
         assert ls_saved.live_words_rim == .Garnet && hs_saved.live_words_rim == .Garnet
 
         history_set_setting(mut db, "live_words_rim", "bogus")?
@@ -537,7 +533,7 @@ test "startup settings default live_words_rim to Sanguine and live_preview on fo
 }
 
 test "ctl get/set capture_timer_seconds validates, persists, and live-applies" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-timer-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -582,7 +578,7 @@ priv fn test_hk_mods(mask: u32, t_ms: u64) -> PolledHotkeyEvent {
 }
 
 test "drain_hotkeys cancels capture countdown on bare Esc without stealing dictation Esc" {
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
@@ -634,7 +630,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
 }
 
 test "drain_hotkeys suppresses only new bare-Option Start while capture picker is open" {
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
@@ -739,7 +735,7 @@ test "Linux ctl capture, onboarding keyboard, demo history copy, and header/foot
     // On Linux, interactive ctl capture/annotate return an honest unsupported error,
     // while paste-picker opens and closes via the pure-Blood pkg/ui picker.
     if std.os.linux() {
-        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
             let db = history_open_memory()?
             defer { bsqlite.Database.close(move db) }
             let app = guide_app(mut db)

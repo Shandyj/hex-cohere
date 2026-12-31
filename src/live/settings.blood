@@ -57,6 +57,12 @@ priv struct LiveSettings {
     perms: PermissionsSnap = PermissionsSnap {}
     perms_checked_ns: u64 = 0
     next_hotkey_retry_ns: u64 = 0
+    /// True when the running macOS hotkey tap's effective mask lacks keyDown or keyUp.
+    hk_missing_keys: bool = false
+    /// Raw Input Monitoring preflight observed when the current hotkey tap was opened.
+    hk_open_listen: bool = false
+    /// True after showing the one-time missing-key-events toast for the current outage.
+    hk_missing_keys_warned: bool = false
     /// Smoothed input peak for the Microphone row meter, and the bar count last drawn.
     mic_level: f32 = 0.0
     mic_bars_drawn: u64 = 0
@@ -69,7 +75,7 @@ priv struct LiveSettings {
     sfx: SfxSet = SfxSet { preset: SfxPreset.Off }
     sfx_volume: f32 = 0.65f32
     sounds_dir: str = ""
-    media_policy: MediaPolicy = MediaPolicy.DoNothing
+    media_policy: MediaPolicy = MediaPolicy.DuckOutput
     silent_gate: bool = false
     secure_input_active: bool = false
     model_lang: str = "auto"
@@ -158,7 +164,6 @@ priv fn load_text_setting(mut db: bsqlite.Database, key: str) -> Option<str> nee
     (try history_get_setting(mut db, key)).ok() ?? .None
 }
 
-/// Loads persisted auto-submit apps (defaults to OpenCode Rune ON when unset).
 priv fn load_hud_motion(mut db: bsqlite.Database) -> HudMotionPreset needs { std.sys.Fs } {
     match load_text_setting(mut db, "hud_motion") {
         .Some(s) => HudMotionPreset.from_slug(s) ?? HudMotionPreset.GlassSonar
@@ -173,21 +178,6 @@ priv fn load_live_words_rim(mut db: bsqlite.Database) -> LiveWordsRim needs { st
     }
 }
 
-/// Default `live_preview` when unset in SQLite: on for a fresh install (before a model is
-/// downloaded) and for streaming-capable models; off for `--no-model` or offline-only models.
-priv fn default_live_preview(no_model: bool, model_path: str) -> bool {
-    !no_model && (model_path.len() == 0 || model_name_streams(model_path))
-}
-
-/// Same as `default_live_preview`, consulting GGUF `stt.capability.streaming` when `model_path`
-/// exists on disk before falling back to `model_name_streams`.
-priv fn default_live_preview_for_file(no_model: bool, model_path: str) -> bool needs { std.sys.Fs } {
-    if is_cohere_metal_model(model_path) { return false }
-    if no_model { return false }
-    if model_path.len() == 0 { return true }
-    let meta = read_gguf_model_meta(model_path)
-    model_streams_from_meta(meta, model_path)
-}
 
 priv fn load_hud_height(mut db: bsqlite.Database) -> f32 needs { std.sys.Fs } {
     match load_text_setting(mut db, "hud_height") {
@@ -204,6 +194,7 @@ priv fn load_typing_wpm(mut db: bsqlite.Database) -> u32 needs { std.sys.Fs } {
     }
 }
 
+/// Loads persisted auto-submit apps (defaults to off when unset).
 priv fn load_auto_submit_apps(mut db: bsqlite.Database) -> (u32, Vec<str>) needs { std.sys.Fs } {
     match load_text_setting(mut db, "auto_submit_apps") {
         .Some(raw) => auto_submit_decode(raw)
@@ -212,7 +203,7 @@ priv fn load_auto_submit_apps(mut db: bsqlite.Database) -> (u32, Vec<str>) needs
 }
 
 /// Applies the saved retention window at startup, returning any formatted prune failure message.
-priv fn load_retention_checked(mut db: bsqlite.Database, recordings_dir: str) -> (HistoryRetention, Option<str>) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn load_retention_checked(mut db: bsqlite.Database, recordings_dir: str) -> (HistoryRetention, Option<str>) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     let r = HistoryRetention.from_slug(load_text_setting(mut db, "history_retention") ?? "forever")
     let err: Option<str> = match prune_history(mut db, r, recordings_dir) {
         .Some(msg) => .Some("${HISTORY_PRUNE_ERR_PREFIX}${msg}")
@@ -222,7 +213,7 @@ priv fn load_retention_checked(mut db: bsqlite.Database, recordings_dir: str) ->
 }
 
 /// Applies the saved retention window at startup.
-priv fn load_retention(mut db: bsqlite.Database, recordings_dir: str) -> HistoryRetention needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn load_retention(mut db: bsqlite.Database, recordings_dir: str) -> HistoryRetention needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     let (r, _) = load_retention_checked(mut db, recordings_dir)
     r
 }
@@ -267,7 +258,7 @@ priv fn load_live_startup_settings(
     cli_scope: Option<ScopeStyle>,
     resources: str,
     flags: LiveStartupFlags,
-) -> (str, LiveSettings, LiveHudState) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+) -> (str, LiveSettings, LiveHudState) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let model_pinned = flags.model_pinned
     let no_model = flags.no_model
     let shader_pending = flags.shader_pending
@@ -329,7 +320,7 @@ priv fn load_live_startup_settings(
         extra_hotkeys: ExtraHotkeyBank.from_bindings(extras.view_of()),
         recorder: HotkeyRecorder.new(),
         user_streaming: load_bool_setting(mut db, "streaming", false),
-        live_preview: load_bool_setting(mut db, "live_preview", default_live_preview_for_file(no_model, model_path)),
+        live_preview: load_bool_setting(mut db, "live_preview", false),
         hud_visible: load_bool_setting(mut db, "hud_visible", true),
         live_words_rim: load_live_words_rim(mut db),
         model_path: model_path.clone(),
@@ -352,8 +343,8 @@ priv fn load_live_startup_settings(
         sfx_volume: 0.65f32,
         sounds_dir: sfx_resolve_sounds_dir(resources),
         media_policy: match load_text_setting(mut db, "while_dictating_media") {
-            .Some(v) => MediaPolicy.from_slug(v) ?? MediaPolicy.DoNothing
-            .None => MediaPolicy.DoNothing
+            .Some(v) => MediaPolicy.from_slug(v) ?? MediaPolicy.DuckOutput
+            .None => MediaPolicy.DuckOutput
         },
         silent_gate: env_or("BLOOD_HEX_SILENT", "") == "1",
         model_lang: load_text_setting(mut db, "model_lang") ?? "auto",
@@ -493,7 +484,7 @@ priv fn live_mic_active(app: LiveRuntime) -> bool {
 }
 
 /// Updates `avoid_bt_hfp` in settings and audio pipeline, rebinding the default mic when idle.
-priv fn apply_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool) needs { hex_host.AudioHost, hex_host.AsrHost } {
+priv fn apply_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool) needs { hex.host.AudioHost, hex.host.AsrHost } {
     app.settings.avoid_bt_hfp = enabled
     app.audio.avoid_bt_hfp = enabled
     audio_on_avoid_bt_changed(mut app.audio, app.machine.is_active() || live_mic_active(app))
@@ -501,7 +492,7 @@ priv fn apply_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool) needs { hex
 
 /// Updates `keep_mic_open` in settings and audio pipeline, releasing an idle mic immediately
 /// when disabled (re-opening when enabled is handled by the live tick or next `StartRequested`).
-priv fn apply_live_keep_mic_open(mut app: LiveRuntime, enabled: bool) needs { hex_host.AudioHost } {
+priv fn apply_live_keep_mic_open(mut app: LiveRuntime, enabled: bool) needs { hex.host.AudioHost } {
     app.settings.keep_mic_open = enabled
     app.audio.keep_mic_open = enabled
     if !enabled && !live_mic_active(app) && app.audio.handle != 0 {
@@ -549,7 +540,7 @@ priv fn apply_live_show_dock_icon(mut app: LiveRuntime, enabled: bool) needs { u
 }
 
 /// Toggles Launch at Login, queueing the OS update and marking menu + companion dirty.
-priv fn toggle_live_login_item(mut app: LiveRuntime) needs { hex_host.PasteHost } {
+priv fn toggle_live_login_item(mut app: LiveRuntime) needs { hex.host.PasteHost } {
     let next = !app.settings.login_enabled
     let _ = host_login_item_set(next)
     app.settings.login_enabled = next
@@ -570,7 +561,7 @@ priv fn apply_live_sfx_preset(
     preset: SfxPreset,
     options: SfxApplyOptions,
     mut db: bsqlite.Database,
-) needs { hex_host.AudioHost, std.sys.Fs } {
+) needs { hex.host.AudioHost, std.sys.Fs } {
     let persist = options.persist
     let preview_cue = options.preview_cue
     app.settings.sfx = SfxSet.load(app.settings.sounds_dir, preset, app.settings.sfx_volume, app.settings.silent_gate)
@@ -582,7 +573,7 @@ priv fn apply_live_sfx_preset(
 
 /// Applies a `model_lang` setting to runtime state, companion UI, active/staging ASR handles
 /// (translated via `runtime_language_for_model`), and Live Words (deferred while a take is active).
-priv fn apply_live_model_lang(mut app: LiveRuntime, lang: str, asr: u64, persist: bool, mut db: bsqlite.Database) needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn apply_live_model_lang(mut app: LiveRuntime, lang: str, asr: u64, persist: bool, mut db: bsqlite.Database) needs { hex.host.AsrHost, std.sys.Fs } {
     let trimmed = std.text.lower(lang.trim())
     let canon = if trimmed.len() == 0 { "auto" } else { trimmed }
     if persist { save_setting_quiet(mut db, "model_lang", canon) }
@@ -620,7 +611,7 @@ priv fn refresh_live_mic_meta(mut ap: AudioPipeline, devices: [AudioDevice], mut
 
 /// Loads `mic_uid`, `mic_name`, `backup_mic_uid`, and `backup_mic_name` at startup and upgrades
 /// any Rust Hex display-name UIDs against currently connected inputs.
-priv fn load_live_mic_settings(mut ap: AudioPipeline, mut db: bsqlite.Database) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn load_live_mic_settings(mut ap: AudioPipeline, mut db: bsqlite.Database) needs { hex.host.AudioHost, std.sys.Fs } {
     ap.device_uid = load_text_setting(mut db, "mic_uid") ?? ""
     ap.backup.primary_name = load_text_setting(mut db, "mic_name") ?? ""
     ap.backup.uid = load_text_setting(mut db, "backup_mic_uid") ?? ""
@@ -646,7 +637,7 @@ priv fn reload_live_backup_mic_meta(mut ap: AudioPipeline, mut db: bsqlite.Datab
 
 /// Selects input device `uid` (`""` for System Default) while idle and marks menu + companion dirty.
 /// Also persists `mic_name` and clears `backup_mic_uid` when promoting the backup to primary.
-priv fn select_live_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+priv fn select_live_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex.host.AudioHost, hex.host.AsrHost, std.sys.Fs } {
     if app.machine.is_active() || live_mic_active(app) { return }
     let (resolved_uid, resolved_name) = if uid.len() == 0 {
         ("", "")
@@ -675,7 +666,7 @@ priv fn select_live_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database
 
 /// Selects backup input device `uid` (`""` = Off, `"__default__"` = System default, `<uid>` = specific)
 /// while idle. Refused while capturing or when `uid` equals the pinned primary microphone.
-priv fn select_live_backup_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+priv fn select_live_backup_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex.host.AudioHost, hex.host.AsrHost, std.sys.Fs } {
     if app.machine.is_active() || live_mic_active(app) { return }
     let (resolved_uid, resolved_name) = if uid.len() == 0 || uid == BACKUP_MIC_DEFAULT_UID {
         (uid.clone(), "")

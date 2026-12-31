@@ -25,7 +25,7 @@ priv struct UpdaterRuntime {
 }
 
 priv fn init_updater(mut app: LiveRuntime, mut _db: bsqlite.Database, db_path: str, now_ns: u64)
-    needs { hex_host.PasteHost, std.sys.Fs }
+    needs { hex.host.PasteHost, std.sys.Fs }
 {
     if !std.os.macos() || !metal_profile_dir(path_dirname(db_path)) { return }
     let bundle = host_bundle_path()
@@ -384,7 +384,7 @@ priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild
 
 /// EOF discards an unapplied download. Wait for any authorised swap already in flight.
 priv fn finish_updater_on_exit(mut app: LiveRuntime, move child: Option<std.sys.IoChild>)
-    needs { hex_host.PasteHost, std.sys.Process }
+    needs { hex.host.PasteHost, std.sys.Process }
 {
     if move child is .Some(ch) {
         if app.updater.staged || app.updater.applying {

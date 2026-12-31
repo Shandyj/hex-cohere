@@ -13,7 +13,7 @@ priv const ALLOWED_PYTHON_FILE: str = "scripts/onboarding-fonts.py"
 priv fn existing_python_file(path: str) -> bool {
     if path == ALLOWED_PYTHON_FILE { return true }
     let files = [
-        "libs/hex_host/mac/cohere_metal/stage_engine.py",
+        "libs/hex/host/mac/cohere_metal/stage_engine.py",
         "release/blood-publisher/candidate.py",
         "release/blood-publisher/channel.py",
         "release/blood-publisher/github.py",
@@ -475,7 +475,7 @@ test "repo_lint: inline python matcher" {
 test "repo_lint: is_doc_or_test, is_vendor, and strip_cr" {
     assert is_doc_or_test("docs/MEETINGS.md")
     assert is_doc_or_test("tests/foo.c")
-    assert is_doc_or_test("libs/hex_host/mac/tests/helper.h")
+    assert is_doc_or_test("libs/hex/host/mac/tests/helper.h")
     assert is_doc_or_test("libs/a_test.m")
     assert is_doc_or_test("libs/a_test.c")
     assert is_doc_or_test("evals/a_test.ts")
@@ -487,7 +487,7 @@ test "repo_lint: is_doc_or_test, is_vendor, and strip_cr" {
     assert !is_doc_or_test("src/my_tests/main.blood")
 
     assert is_vendor("vendor/release/main.blood")
-    assert is_vendor("libs/hex_host/vendor/transcribe/foo.c")
+    assert is_vendor("libs/hex/host/vendor/transcribe/foo.c")
     assert !is_vendor("src/vendor_info.blood")
     assert !is_vendor("myvendor/foo.blood")
 

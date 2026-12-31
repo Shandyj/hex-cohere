@@ -2,7 +2,7 @@
 /// grant is missing, one inset card (Speech model and Microphone rows with spring-disclosed inline
 /// pickers, then Clean up speech and Open Hex at login), and the Hotkey stage (`hotkey_stage.blood`):
 /// the active shortcut's keys as centered scissor keycaps, recorded live after one click anywhere
-/// on the stage. Exact shared geometry for drawing and hit-testing. Zero hex_host imports.
+/// on the stage. Exact shared geometry for drawing and hit-testing. Zero hex.host imports.
 namespace hex
 
 /// macOS privacy panes the banner can open.
@@ -102,6 +102,7 @@ priv struct SettingsSnap {
     preview_active: bool = false
     perms: PermissionsSnap = PermissionsSnap {}
     model_state: AsrReadyState = AsrReadyState.Ready
+    model_unloaded_idle: bool = false
     cleanup_available: bool = false
     download: ModelDownloadSnap = ModelDownloadSnap {}
     updater: UpdaterSnap = UpdaterSnap {}
@@ -139,7 +140,7 @@ priv struct SettingsSnap {
     live_words_max_width: u32 = LIVE_WORDS_DEFAULT_WIDTH
     live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     sfx_preset: SfxPreset = SfxPreset.Off
-    media_policy: MediaPolicy = MediaPolicy.DoNothing
+    media_policy: MediaPolicy = MediaPolicy.DuckOutput
     compute_device: ComputeDevice = ComputeDevice.Auto
     avoid_bt_hfp: bool = true
     keep_mic_open: bool = true
@@ -347,12 +348,12 @@ priv fn normalize_anchor_for_os(a: Option<HudAnchor>) -> Option<HudAnchor> {
 
 priv fn draw_sfx_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
     let rs = lay.sfx_row
-    let label_end = hex_dsp.f32_max(rs.w * 0.55, 120.0)
+    let label_end = hex.dsp.f32_max(rs.w * 0.55, 120.0)
     draw_row_icon_text(mut fb, mut tb, rs, label_end, clip, "speaker.wave.2", "Dictation sounds", "Play when dictation starts and stops", pal)
     let end = draw_disclosure(mut fb, mut tb, rs, open, clip, pal)
     let cy = rs.y + rs.h * 0.5
     let vx = rs.x + label_end + DS_SPACE_2
-    push_text(mut fb, mut tb, text_line(vx, cy, hex_dsp.f32_max(end - vx, 0.0), DS_FONT_BODY), clip, snap.sfx_preset.label(), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+    push_text(mut fb, mut tb, text_line(vx, cy, hex.dsp.f32_max(end - vx, 0.0), DS_FONT_BODY), clip, snap.sfx_preset.label(), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
 }
 
 priv fn media_labels() -> Vec<str> {
@@ -585,28 +586,40 @@ priv fn model_row_status_label(state: AsrReadyState, model_label: str, model_cou
     }
 }
 
-/// Speech model row: human name with a calm status dot (green ready, amber loading, red failed).
+@budget(max_heap_allocs: 0)
+priv fn model_row_is_idle_unloaded(snap: SettingsSnap, model_count: u64) -> bool {
+    snap.model_unloaded_idle && snap.model_state is .Failed && model_count > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn model_row_dot_color(snap: SettingsSnap, model_count: u64, pal: Palette) -> ui.Color {
+    if snap.download.is_speech_active() && (metal_pack_slot(snap.download.slot) || model_count == 0 || !(snap.model_state is .Ready)) {
+        return pal.warning
+    }
+    if model_row_is_idle_unloaded(snap, model_count) {
+        return pal.label_tertiary
+    }
+    match snap.model_state {
+        AsrReadyState.Ready => pal.status_ok
+        AsrReadyState.Loading => pal.warning
+        AsrReadyState.Failed => pal.danger
+    }
+}
+
+/// Speech model row: human name with a calm status dot (green ready, amber loading, neutral unloaded, red failed).
 priv fn draw_model_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: GeneralLayout, snap: SettingsSnap, open: f32, model_label: str, clip: ui.Rect, pal: Palette) {
     let rm = lay.model_row
     draw_row_icon_text(mut fb, mut tb, rm, 160.0, clip, "waveform", "Speech model", "", pal)
     let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
     let value = model_row_display_label_for(snap, model_label, st.models.view_of())
-    let dot = if snap.download.is_speech_active() && (metal_pack_slot(snap.download.slot) || st.models.len() == 0 || !(snap.model_state is .Ready)) {
-        pal.warning
-    } else {
-        match snap.model_state {
-            AsrReadyState.Ready => pal.status_ok
-            AsrReadyState.Loading => pal.warning
-            AsrReadyState.Failed => pal.danger
-        }
-    }
+    let dot = model_row_dot_color(snap, st.models.len(), pal)
     let val_x = rm.x + 160.0 + DS_SPACE_2 + 6.0
-    let max_val_w = hex_dsp.f32_max(end - val_x, 0.0)
+    let max_val_w = hex.dsp.f32_max(end - val_x, 0.0)
     let raw_w = if st.model_value_w > 0.0 { st.model_value_w * 1.04 } else { approx_text_w(value, DS_FONT_BODY) * 1.05 }
-    let val_w = hex_dsp.f32_clamp(raw_w, 0.0, max_val_w)
+    let val_w = hex.dsp.f32_clamp(raw_w, 0.0, max_val_w)
     let cy = rm.y + rm.h * 0.5
     push_text(mut fb, mut tb, text_line(val_x, cy, max_val_w, DS_FONT_BODY), clip, value, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
-    let dot_x = hex_dsp.f32_max(end - val_w - DS_SPACE_2 - 3.0, rm.x + 160.0 + 3.0)
+    let dot_x = hex.dsp.f32_max(end - val_w - DS_SPACE_2 - 3.0, rm.x + 160.0 + 3.0)
     draw_status_dot(mut fb, dot_x, cy, clip, dot)
 }
 

@@ -57,7 +57,7 @@ test "General cleanup button keeps the pinned archive available and exposes busy
 
 test "Cleanup launch and activation failures are visible and retryable without changing a saved opt-out" {
     if !std.os.macos() { return }
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.CleanupHost, hex.host.PasteHost, hex.host.StatusHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cleanup")

@@ -10,6 +10,7 @@ pub enum ModelFamily {
     Qwen3
     Whisper
     SenseVoice
+    TinyAsr
     Unknown
 }
 
@@ -49,6 +50,7 @@ pub fn ModelFamily.slug(f: ModelFamily) -> str {
         ModelFamily.Qwen3 => "qwen"
         ModelFamily.Whisper => "whisper"
         ModelFamily.SenseVoice => "sensevoice"
+        ModelFamily.TinyAsr => "tinyasr"
         ModelFamily.Unknown => "unknown"
     }
 }
@@ -75,6 +77,7 @@ priv fn model_family_from_arch(arch: str) -> ModelFamily {
 /// Classifies a GGUF model filename/path into its ASR architecture family (fallback when
 /// `general.architecture` is absent or unavailable).
 priv fn model_family_from_name(name_or_path: str) -> ModelFamily {
+    if is_tinyasr_file(name_or_path) { return .TinyAsr }
     let low = std.text.lower(path_basename(name_or_path))
     if low.contains("parakeet") || low.contains("nemotron") || low.contains("nemo")
         || low.contains("fluid-speech") || low.contains("fluid_speech")
@@ -111,6 +114,7 @@ priv fn model_default_chunk_ms(fam: ModelFamily) -> u64 {
         ModelFamily.SenseVoice => 28_000
         ModelFamily.Cohere => 32_000
         ModelFamily.Parakeet => 45_000
+        ModelFamily.TinyAsr => 45_000
         ModelFamily.Qwen3 => 45_000
         ModelFamily.Unknown => 30_000
     }
@@ -132,7 +136,7 @@ priv fn model_effective_chunk_samples(fam: ModelFamily, native_max_audio_ms: u64
 /// recognizer. Stock Cohere GGUF and other punctuated recognizers use Qwen3.
 @budget(max_heap_allocs: 0)
 priv fn model_cleanup_asr(fam: ModelFamily, cohere_metal: bool) -> hex.core.CleanupAsr {
-    if cohere_metal || fam is .Parakeet { .Parakeet } else { .Qwen3 }
+    if cohere_metal || fam is .Parakeet || fam is .TinyAsr { .Parakeet } else { .Qwen3 }
 }
 
 /// Conservative filename-only fallback for streaming capability when GGUF
@@ -140,6 +144,7 @@ priv fn model_cleanup_asr(fam: ModelFamily, cohere_metal: bool) -> hex.core.Clea
 /// Offline Parakeet TDT (v2/v3), Fluid Speech Pro, custom Parakeet, and unknown models return false.
 priv fn model_name_streams(name_or_path: str) -> bool {
     let low = std.text.lower(path_basename(name_or_path))
+    if is_tinyasr_file(low) { return true }
     if !(model_family_from_name(low) is .Parakeet) { return false }
     low.contains("unified") || low.contains("streaming") || low.contains("realtime") || low.contains("cache-aware")
 }
@@ -244,7 +249,7 @@ priv fn discover_stock_catalog_models_in(hex_models_dir: str, blood_hex_home: st
     out
 }
 
-priv fn discover_catalog_models_in(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn discover_catalog_models_in(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { hex.host.AsrHost, std.sys.Fs } {
     let out = discover_stock_catalog_models_in(hex_models_dir, blood_hex_home, active_path)
     for pack in verified_metal_packs(hex_models_dir, blood_hex_home, active_path) {
         out.push(pack.clone())

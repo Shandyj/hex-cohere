@@ -654,5 +654,6 @@ priv fn cleanup_post_finish_with_itn(text: str, use_itn: bool) -> str {
     let clocked = if use_itn { cpost_clock_format_text(text) } else { text.clone() }
     let emails = cpost_normalize_mixed_dot_emails(clocked)
     let aligned = cpost_align_email_handles(emails)
-    normalize_number_lists(cpost_normalize_developer_tokens(aligned))
+    let tokens = cpost_normalize_developer_tokens(aligned)
+    if use_itn { normalize_number_lists(tokens) } else { move tokens }
 }

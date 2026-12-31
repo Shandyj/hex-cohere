@@ -29,12 +29,13 @@ for kernel in Alignment Compact Draft Kernels; do
 done
 ln -s "$bin/libHexCohereMetal.dylib" "$out/"
 ln -s "$kernels" "$out/"
-mac=libs/hex_host/mac
-vendor=libs/hex_host/vendor/transcribe
-clang -fobjc-arc -O2 -Wall -Wextra -Werror -I"$mac" -I"$vendor/include" \
+mac=libs/hex/host/mac
+vendor=libs/hex/host/vendor/transcribe
+tiny=libs/hex/host/vendor/tinyasr
+clang -fobjc-arc -O2 -Wall -Wextra -Werror -I"$mac" -I"$vendor/include" -I"$tiny/include" \
   "$mac"/tests/cohere_metal_tests.c "$mac"/transcribe_parakeet_hooks.m \
   "$mac"/blood_parakeet_{dec,sme2}.c "$vendor"/lib/lib{transcribe,ggml,ggml-cpu,ggml-metal,ggml-base}.a \
-  -lc++ -framework Accelerate -framework Foundation -framework Metal -framework CoreML -o "$out/cohere-test"
+  libs/hex/host/asr_tiny.c "$tiny/lib/libtinyasr.a" -lz -lc++ -framework Accelerate -framework Foundation -framework Metal -framework CoreML -o "$out/cohere-test"
 python3 - "$out" "$@" <<'PY'
 import hashlib
 from pathlib import Path

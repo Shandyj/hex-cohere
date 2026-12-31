@@ -12,7 +12,7 @@ priv struct LocalLibrarySync {
 }
 
 priv fn configured_library_helper(profile: str, db_path: str) -> str
-    needs { hex_host.PasteHost, std.sys.Fs }
+    needs { hex.host.PasteHost, std.sys.Fs }
 {
     if !std.os.macos() || !metal_profile_dir(profile) || db_path != path_join(profile, "history.sqlite") { return "" }
     if host_bundle_id() != METAL_BUNDLE_ID || !hex_import_file_exists(path_join(profile, "library-sources.json")) { return "" }
@@ -42,7 +42,7 @@ priv fn library_problem(mut app: LiveRuntime, mut state: LocalLibrarySync) {
 
 priv fn step_local_library(mut app: LiveRuntime, mut db: bsqlite.Database, mut state: LocalLibrarySync,
     move child: Option<std.sys.IoChild>, idle: bool, now_ns: u64) -> Option<std.sys.IoChild>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, hex_host.AsrHost }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, hex.host.AsrHost }
 {
     let enabled = library_allowed(!app.settings.library_helper.is_empty(), app.settings.labs.local_history_sync, app.settings.retention)
     let audio = app.settings.save_audio_enabled

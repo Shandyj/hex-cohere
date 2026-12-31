@@ -1,25 +1,25 @@
 namespace hex
 
-priv fn host_probe_open(path: str) -> bool needs { hex_host.AsrHost } {
-    hex_host.AsrHost.probe_open(path) == 1
+priv fn host_probe_open(path: str) -> bool needs { hex.host.AsrHost } {
+    hex.host.AsrHost.probe_open(path) == 1
 }
 
-priv fn host_probe_close() needs { hex_host.AsrHost } {
-    hex_host.AsrHost.probe_close()
+priv fn host_probe_close() needs { hex.host.AsrHost } {
+    hex.host.AsrHost.probe_close()
 }
 
-priv fn host_probe_cancel(ticket: u64) needs { hex_host.AsrHost } {
-    if ticket != 0 { hex_host.AsrHost.probe_cancel(ticket) }
+priv fn host_probe_cancel(ticket: u64) needs { hex.host.AsrHost } {
+    if ticket != 0 { hex.host.AsrHost.probe_cancel(ticket) }
 }
 
-priv fn host_probe_submit(pcm: [f32], sizes: [u64], minimum: [u64]) -> u64 needs { hex_host.AsrHost } {
-    hex_host.AsrHost.probe_submit(pcm, sizes, minimum, 400)
+priv fn host_probe_submit(pcm: [f32], sizes: [u64], minimum: [u64]) -> u64 needs { hex.host.AsrHost } {
+    hex.host.AsrHost.probe_submit(pcm, sizes, minimum, 400)
 }
 
-priv fn host_probe_poll(ticket: u64, mut scores: [f32], mut segments: [u64]) -> u64 needs { hex_host.AsrHost } {
-    hex_host.AsrHost.probe_poll(ticket, mut scores, mut segments)
+priv fn host_probe_poll(ticket: u64, mut scores: [f32], mut segments: [u64]) -> u64 needs { hex.host.AsrHost } {
+    hex.host.AsrHost.probe_poll(ticket, mut scores, mut segments)
 }
 
-priv fn host_asr_retire_pending() -> bool needs { hex_host.AsrHost } {
-    hex_host.AsrHost.retire_pending() != 0
+priv fn host_asr_retire_pending() -> bool needs { hex.host.AsrHost } {
+    hex.host.AsrHost.retire_pending() != 0
 }

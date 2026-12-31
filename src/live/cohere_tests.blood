@@ -118,7 +118,7 @@ test "Cohere 35 s boundary, earliest quiet cut, full pause and no reordered or o
 }
 
 test "Cohere draft remains private until verified, stale arrivals and dropped audio cannot finish" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cohere")

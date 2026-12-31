@@ -19,7 +19,7 @@ priv fn execute_save_history(
     armed_paste: bool,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio } {
+) needs { hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, std.sys.Fs, std.sys.Stdio } {
     // The machine formats Cleanup's output. History's Raw and Diff need the input.
     let saved: bool = if app.settings.retention.is_disabled() || onboarding_should_capture_paste(app) {
         false
@@ -79,7 +79,7 @@ priv fn execute_save_history(
 }
 
 priv fn flush_pending_history_save(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
-    needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
     let .Some(ph) = Option.take(mut app.pending_history) else { return }
     execute_save_history(mut app, ph.final_text, ph.app_bundle, ph.duration_ms, ph.armed_paste, now_ns, mut db)

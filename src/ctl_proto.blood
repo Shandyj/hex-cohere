@@ -53,6 +53,7 @@ priv enum CtlCommand {
     MeetingStart { title: Option<str> }
     MeetingStop { expected_id: Option<str> }
     MeetingCopyLast
+    MeetingSync
     MeetingList { json: bool }
     MeetingShow { target: str, json: bool }
     MeetingSearch { query: str, json: bool }
@@ -145,7 +146,7 @@ priv fn parse_f32_checked(s: str) -> Option<f32> {
     }
     if digits == 0 { return .None }
     let val = (if neg { -(int_part + frac_part / frac_div) } else { int_part + frac_part / frac_div }).to_f32()
-    if hex_dsp.f32_is_finite(val) { .Some(val) } else { .None }
+    if hex.dsp.f32_is_finite(val) { .Some(val) } else { .None }
 }
 
 /// Parses a companion window tab slug strictly (returns `.None` on unrecognized strings).
@@ -260,6 +261,7 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
         return .MeetingStop { expected_id: if id.len() > 0 { .Some(id.clone()) } else { .None } }
     }
     if req == "meeting copy-last" { return .MeetingCopyLast }
+    if req == "meeting sync" { return .MeetingSync }
     if req == "meeting list" { return .MeetingList { json: false } }
     if req == "meeting list --json" { return .MeetingList { json: true } }
     if req == "meeting show" { return .MeetingShow { target: "latest", json: false } }
@@ -361,7 +363,7 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
     }
     if req.starts_with("level ") {
         return match parse_f32_checked(req[6..req.len()]) {
-            .Some(v) => .SetLevel { level: hex_dsp.f32_clamp(v, 0.0, 1.0) }
+            .Some(v) => .SetLevel { level: hex.dsp.f32_clamp(v, 0.0, 1.0) }
             .None => .Invalid { message: "err invalid level (expected float 0.0..1.0)\n" }
         }
     }

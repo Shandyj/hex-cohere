@@ -40,7 +40,7 @@ priv struct CohereProbe {
 
 /// Never silently drop down to energy-only checks if verification was
 /// requested and the packaged detector failed its integrity or CPU check.
-priv fn cohere_probe_configure(mut cfg: DictationConfig, requested: bool) needs { hex_host.AsrHost } {
+priv fn cohere_probe_configure(mut cfg: DictationConfig, requested: bool) needs { hex.host.AsrHost } {
     if cfg.silero_drafts == requested { return }
     if cfg.silero_ready { host_probe_close() }
     cfg.silero_drafts = requested
@@ -50,7 +50,7 @@ priv fn cohere_probe_configure(mut cfg: DictationConfig, requested: bool) needs 
 /// Model promotion, settings updates and cold reloads share this boundary.
 /// Reserve the next generation immediately. Keep the detector for the
 /// current take untouched until idle or the next fresh capture.
-priv fn sync_metal_policy(mut app: LiveRuntime) needs { hex_host.AsrHost } {
+priv fn sync_metal_policy(mut app: LiveRuntime) needs { hex.host.AsrHost } {
     let l = app.settings.labs
     let metal = is_cohere_metal_model(app.models.active_path)
     if !metal || !l.metal_diagnostics {
@@ -115,18 +115,18 @@ priv fn probe_word_gain(pcm: [f32]) -> f32 {
     let peak: f32 = 0.0
     let energy: f32 = 0.0
     for x in pcm {
-        peak = hex_dsp.f32_max(peak, std.f32.abs(x))
+        peak = hex.dsp.f32_max(peak, std.f32.abs(x))
         energy += x * x
     }
     if peak < 0.0003 { return 1.0 }
     let rms = std.f32.sqrt(energy / pcm.len().to_f32())
     let a = 0.035f32 / rms
     let b = 0.85f32 / peak
-    hex_dsp.f32_clamp(if a < b { a } else { b }, 1.0, 32.0)
+    hex.dsp.f32_clamp(if a < b { a } else { b }, 1.0, 32.0)
 }
 
 priv fn probe_append(mut dst: Vec<f32>, pcm: [f32], gain: f32) {
-    for x in pcm { dst.push(hex_dsp.f32_clamp(x * gain, -1.0, 1.0)) }
+    for x in pcm { dst.push(hex.dsp.f32_clamp(x * gain, -1.0, 1.0)) }
 }
 
 priv fn probe_tail_needs_plain(tail_len: u64) -> bool {
@@ -136,7 +136,7 @@ priv fn probe_tail_needs_plain(tail_len: u64) -> bool {
 /// One serial CPU batch with independent recurrent state for each run.
 /// Retain the actual suffix from a pause, even if it predates key-up.
 /// Skip the 160 ms min-speech segment run when `tail` is shorter than 160 ms.
-priv fn probe_tail_submit(c: CohereCapture, pcm: [f32]) -> (u64, bool) needs { hex_host.AsrHost } {
+priv fn probe_tail_submit(c: CohereCapture, pcm: [f32]) -> (u64, bool) needs { hex.host.AsrHost } {
     let room = pcm[(c.released - VAD_ROOM)..pcm.len()]
     let tail = pcm[c.cut..pcm.len()]
     let context = pcm[(c.released - VAD_ONSET)..pcm.len()]
@@ -160,7 +160,7 @@ priv fn probe_tail_submit(c: CohereCapture, pcm: [f32]) -> (u64, bool) needs { h
 
 /// Lightweight incremental Silero batch after a full `CheckingTail` verdict passes
 /// and a quiet 5.33 ms HAL packet arrives while Silero was running on CPU.
-priv fn probe_delta_submit(c: CohereCapture, pcm: [f32]) -> (u64, u64, u64) needs { hex_host.AsrHost } {
+priv fn probe_delta_submit(c: CohereCapture, pcm: [f32]) -> (u64, u64, u64) needs { hex.host.AsrHost } {
     let new_n = pcm.len() - c.probe.snapshot
     let room_avail = pcm.len() - (c.released - VAD_ROOM)
     let room_len = if VAD_DELTA_ROOM + new_n < room_avail { VAD_DELTA_ROOM + new_n } else { room_avail }
@@ -204,7 +204,7 @@ priv fn probe_tail_decision(room: [f32], segments: u64, tail: [f32], onset: [f32
     1
 }
 
-priv fn probe_verdict(c: CohereCapture) -> u64 needs { hex_host.AsrHost } {
+priv fn probe_verdict(c: CohereCapture) -> u64 needs { hex.host.AsrHost } {
     let q = c.probe
     let pre = q.phase is .CheckingRoom
     let delta = q.phase is .CheckingDelta
@@ -253,11 +253,11 @@ priv fn probe_verdict(c: CohereCapture) -> u64 needs { hex_host.AsrHost } {
     }
 }
 
-priv fn probe_note(mut c: CohereCapture, code: u64) needs { hex_host.AsrHost } {
+priv fn probe_note(mut c: CohereCapture, code: u64) needs { hex.host.AsrHost } {
     c.probe.code = code
 }
 
-priv fn probe_reject(mut app: LiveRuntime, code: u64) needs { hex_host.AsrHost } {
+priv fn probe_reject(mut app: LiveRuntime, code: u64) needs { hex.host.AsrHost } {
     probe_note(mut app.pauses.metal, code)
     let m = app.machine.cfg
     // A last pair sustains capture to Blood's existing maximum. Earlier word
@@ -272,7 +272,7 @@ priv fn probe_reject(mut app: LiveRuntime, code: u64) needs { hex_host.AsrHost }
 
 /// Called once on key-up. A positive preflight admits the *frozen* prefix
 /// later, without letting the worker see any of the post-release samples.
-priv fn probe_begin(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHost } {
+priv fn probe_begin(mut app: LiveRuntime, now_ns: u64) needs { hex.host.AsrHost } {
     let pcm = app.audio.captured_16k.view_of()
     let end = pcm.len()
     let pause = app.pauses.metal.cut != 0
@@ -327,7 +327,7 @@ priv fn probe_exact(c: CohereCapture, n: u64) -> bool {
 /// Only active candidates get a bounded wait. The 24 ms budget covers a
 /// single late packet plus a CPU result. Additional PCM invalidates the
 /// verdict and permits at most one fresh batch, never an unbounded recheck.
-priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHost } {
+priv fn probe_progress(mut app: LiveRuntime, now_ns: u64) needs { hex.host.AsrHost } {
     let pcm = app.audio.captured_16k.view_of()
     let n = pcm.len()
     let q = app.pauses.metal.probe

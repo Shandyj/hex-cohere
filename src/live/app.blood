@@ -164,7 +164,7 @@ priv fn router_deliver_pending(rt: RouterRuntime) -> bool {
 
 /// Runs the live menu-bar dictation application until `Quit`.
 priv fn run_live_app(launch: LiveLaunchOptions) -> u8
-    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, hex_net.Ctl, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
 {
     let db_path = launch.db_path
     let sock_path = launch.sock_path
@@ -232,6 +232,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     hs.layer_conn = move init_wl_conn
     if init_layer_shell { hs.caption_above = !hs.layer_top }
 
+    let hk_init_listen = std.os.macos() && host_hotkey_listen_access()
     let hk = host_hotkey_start()
     if hk == 0 {
         let hk_hint = if std.os.macos() {
@@ -389,6 +390,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     let loop_st = LiveLoopState.new(mut app.panel)
     let last_t_ns = host_now_ns()
     let last_hk_active = false
+    app.settings.hk_open_listen = hk != 0 && hk_init_listen
     let _ = refresh_perms(mut app.settings, 1)
     let first_launch = is_first_launch(mut db)
     if app.settings.release_notes_available {
@@ -415,6 +417,13 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         hk = hts.handle
         app.hotkey_handle = hk
         last_hk_active = hts.swallow_active
+        if std.os.macos() {
+            let (warn_hk, next_warned) = step_hotkey_missing_keys_warn(hk, app.settings.hk_missing_keys, app.settings.hk_missing_keys_warned, app.history.onboarding.active || !(app.annot.phase is .Idle))
+            app.settings.hk_missing_keys_warned = next_warned
+            if warn_hk {
+                host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: "Key shortcuts need Input Monitoring in System Settings." })
+            }
+        }
         if app.hud.preview_sync_pending && !is_act {
             app.hud.preview_sync_pending = false
             sync_live_preview_mode(mut app)
@@ -433,7 +442,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         let hud_vsync = false
         let hud_tick_ns: u64 = 0
         let comp_open = app.history_open && app.companion.is_open()
-        let snap = if comp_open { companion_snap(app.hud, app.settings, app.models.active_handle, pre_ns) } else { SettingsSnap {} }
+        let snap = if comp_open { companion_snap(app.hud, app.settings, app.models, pre_ns) } else { SettingsSnap {} }
         provide { Arena } {
             let hud_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
             let comp_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(if comp_open { 32 } else { 0 }, zero_host_event())

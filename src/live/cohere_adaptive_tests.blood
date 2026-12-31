@@ -42,7 +42,7 @@ priv fn adaptive_accept(mut app: LiveRuntime, release: bool) {
     assert cohere_candidate(app.pauses.metal, pcm, true) is .None
 }
 
-priv fn adaptive_stop(mut app: LiveRuntime) needs { hex_host.AsrHost } {
+priv fn adaptive_stop(mut app: LiveRuntime) needs { hex.host.AsrHost } {
     let t = app.audio.last_audio_ns
     let _ = app.machine.step(.StopRequested { t_ns: t })
     cohere_transition(mut app, .StopRequested { t_ns: t }, t)
@@ -51,7 +51,7 @@ priv fn adaptive_stop(mut app: LiveRuntime) needs { hex_host.AsrHost } {
     assert app.machine.next_deadline_ns() == .Some(t + 80 * NS_PER_MS)
 }
 
-priv fn adaptive_packet(mut app: LiveRuntime, ms: u64, db: f32) needs { hex_host.AsrHost } {
+priv fn adaptive_packet(mut app: LiveRuntime, ms: u64, db: f32) needs { hex.host.AsrHost } {
     pp_noise(mut app.audio.captured_16k, ms, db, 93)
     app.audio.last_audio_ns += ms * NS_PER_MS
     let out: Vec<AudioChunkSpan> = []
@@ -87,7 +87,7 @@ test "adaptive drafts require 15 consecutive quiet frames and reserve the releas
 }
 
 test "adaptive pause stays private, survives key-up and delivers once under the capture id" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
@@ -114,7 +114,7 @@ test "adaptive pause stays private, survives key-up and delivers once under the 
 }
 
 test "adaptive key-up retries a vetoed pause with every new word and ignores stale pause results" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
@@ -146,7 +146,7 @@ test "adaptive key-up retries a vetoed pause with every new word and ignores sta
 }
 
 test "adaptive draft veto retires only its wait and keeps sustained final speech" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
@@ -175,7 +175,7 @@ test "adaptive draft veto retires only its wait and keeps sustained final speech
 }
 
 test "adaptive faults, re-press and cancellation forbid stale reuse and reset the wait" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
@@ -219,7 +219,7 @@ test "adaptive faults, re-press and cancellation forbid stale reuse and reset th
 }
 
 test "adaptive delayed result must match the exact end and failed drafts still request the full clip" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cohere")
@@ -246,7 +246,7 @@ test "adaptive delayed result must match the exact end and failed drafts still r
 }
 
 test "adaptive key-up receives the first submission opportunity on a queued stop" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, "/nonexistent/cohere")

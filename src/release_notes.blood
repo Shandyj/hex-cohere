@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.39.13"
-priv const RELEASE_NOTES_BUILD: u64 = 13
-priv const RELEASE_NOTES_BODY: str = "Capture settings now flag shortcut conflicts and ask before shortening how long you keep your history.\nChoose a recording microphone in Capture settings or in the recording controls. Both show the same choice.\nA new audio filter reduces distortion when converting 44.1 or 48 kHz audio for transcription.\nStock GPU models can now reload and retry a transcription once after a backend error."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.41.14"
+priv const RELEASE_NOTES_BUILD: u64 = 14
+priv const RELEASE_NOTES_BODY: str = "Choose from eight TinyASR language packs alongside the existing Metal and stock models.\nIn Labs, turn on Transcribe in one pass to wait until you finish speaking before splitting long dictations.\nCleanup now keeps spoken numbers as words when number formatting is disabled.\nNew profiles start with Live Words and auto-submit off. Your saved choices still apply."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 
@@ -44,7 +44,7 @@ priv fn finish_release_notes(mut db: bsqlite.Database, build: u64, visible: bool
     }
 }
 
-priv fn present_release_notes(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn present_release_notes(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex.host.StatusHost, std.sys.Fs } {
     if !app.settings.release_notes_available { return }
     let visible = host_show_release_notes(RELEASE_NOTES_VERSION, RELEASE_NOTES_BODY)
     finish_release_notes(mut db, RELEASE_NOTES_BUILD, visible)
