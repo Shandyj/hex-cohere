@@ -8,7 +8,7 @@
 ///   blood-hex --version | --help
 namespace hex
 
-priv const HEX_VERSION: str = "4.0.0-beta.37.11"
+priv const HEX_VERSION: str = "4.0.0-beta.38.12"
 priv const METAL_BUNDLE_ID: str = "com.shandyj.hex-metal.blood"
 priv const METAL_PROFILE: str = "Library/Application Support/Hex Metal"
 
@@ -120,26 +120,41 @@ priv fn exe_path() -> str needs { std.os.Libc } {
     std.os.self_path() ?? ""
 }
 
+/// Resolves the default state directory without creating it on disk.
+priv fn resolve_state_dir(hint_flag: str) -> Result<str, str> needs { std.sys.Env, std.os.Libc, hex_host.PasteHost } {
+    let env_home = env_or("BLOOD_HEX_HOME", "")
+    if env_home.len() > 0 {
+        return .Ok(env_home)
+    }
+    let home = std.sys.home_dir() ?? ""
+    if home.len() == 0 {
+        return .Err("home directory (HOME/USERPROFILE) and BLOOD_HEX_HOME are unset; pass ${hint_flag} PATH explicitly")
+    }
+    // A Finder copy may have a numeric suffix. Keep its history and control socket with the same bundle ID.
+    if std.os.macos() && host_bundle_id() == METAL_BUNDLE_ID {
+        return .Ok(std.path.join_in(.Posix, home, METAL_PROFILE))
+    }
+    .Ok(default_home_dir_for_exe_channel(home, exe_path(), env_or("BLOOD_HEX_CHANNEL", "")))
+}
+
+/// Resolves the control-socket path for CLI client commands without creating any directory.
+priv fn resolve_ctl_socket_path(explicit_sock: Option<str>, explicit_db: Option<str>) -> Result<str, str>
+    needs { std.sys.Env, std.os.Libc, hex_host.PasteHost }
+{
+    if explicit_sock is .Some(s) { return .Ok(s.clone()) }
+    let dir = match explicit_db {
+        .Some(db) => path_dirname(db)
+        .None => resolve_state_dir("--socket")?
+    }
+    .Ok(live_socket_path(dir, std.sys.home_dir() ?? ""))
+}
+
 /// Resolves and creates the default DB directory lazily (never runs for `--help` / `--version`).
 priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc, hex_host.StatusHost, hex_host.PasteHost } {
     if explicit is .Some(p) {
         return .Ok(p.clone())
     }
-    let env_home = env_or("BLOOD_HEX_HOME", "")
-    let dir = if env_home.len() > 0 {
-        env_home
-    } else {
-        let home = std.sys.home_dir() ?? ""
-        if home.len() == 0 {
-            return .Err("home directory (HOME/USERPROFILE) and BLOOD_HEX_HOME are unset; pass --db PATH explicitly")
-        }
-        // A Finder copy may have a numeric suffix. Keep its history with the same bundle ID.
-        if std.os.macos() && host_bundle_id() == METAL_BUNDLE_ID {
-            std.path.join_in(.Posix, home, METAL_PROFILE)
-        } else {
-            default_home_dir_for_exe_channel(home, exe_path(), env_or("BLOOD_HEX_CHANNEL", ""))
-        }
-    }
+    let dir = resolve_state_dir("--db")?
     try {
         std.sys.Fs.make_dir_all(dir)?
     } catch {
@@ -207,6 +222,7 @@ priv struct CliOptions {
     router_args: Vec<str> = []
     run_vocab_cli: u8 = 0
     vocab_args: Vec<str> = []
+    compat_cmd: Option<CompatCommand> = Option<CompatCommand>.None
 }
 
 priv fn need_arg(args: Vec<str>, mut i: u64, flag: str) -> Result<str, str> {
@@ -344,7 +360,13 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
                 k += 1
             }
             return .Ok(o)
-        } else if a == "--meetings" {
+        } else if a == "dictation" {
+            o.compat_cmd = .Some(parse_dictation_cli(args, i + 1, o.sock_path)?)
+            return .Ok(o)
+        } else if a == "meetings" && (i + 1 >= args.len() || !is_meetings_offline_subcmd(args[i + 1])) {
+            o.compat_cmd = .Some(parse_meetings_compat_cli(args, i + 1, o.sock_path)?)
+            return .Ok(o)
+        } else if a == "--meetings" || a == "meetings" {
             o.run_meetings_cli = true
             let k = i + 1
             while k < args.len() {
@@ -514,6 +536,17 @@ pub fn run_main() -> u8
     if opts.show_version {
         println("blood-hex ${host_app_version()}")
         return 0u8
+    }
+
+    if opts.compat_cmd is .Some(cc) {
+        let sp = match resolve_ctl_socket_path(cc.sock_path, opts.explicit_db) {
+            .Ok(p) => p
+            .Err(msg) => {
+                eprintln("error: ${msg}")
+                return 1u8
+            }
+        }
+        return cmd_cli_compat(cc, sp)
     }
 
     let model_pinned = opts.model_path is .Some || env_or("BLOOD_HEX_MODEL", "").len() > 0

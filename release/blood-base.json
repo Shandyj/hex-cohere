@@ -1,9 +1,9 @@
 {
-  "version": "4.0.0-beta.37",
-  "sequence": 37,
-  "published_at": "2026-12-30T22:44:14Z",
-  "source": "22a71be92748ad8c9404d1af93b4fa2ac9bb486b",
-  "run_id": 52844958625,
-  "macos_arm64_sha256": "7f8e892f6bb651b16c2aa5a587cc04b88d8dd4fec4936cc44689d7ce7f7804d8",
-  "macos_arm64_size": 14083182
+  "version": "4.0.0-beta.38",
+  "sequence": 38,
+  "published_at": "2026-12-31T02:23:49Z",
+  "source": "1dd55170c61be4644f8d6ec08b9790af54552d43",
+  "run_id": 52866489481,
+  "macos_arm64_sha256": "ec93e716ff5130425a7553e82de5263fc0af13e3e184d3393cfcf22581e91fb9",
+  "macos_arm64_size": 14094831
 }

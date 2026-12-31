@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.37.11"
-priv const RELEASE_NOTES_BUILD: u64 = 11
-priv const RELEASE_NOTES_BODY: str = "Capture History now opens in its own window. Search screenshots and play screen recordings without leaving the list.\nCopy text from a screenshot on demand. You can also turn on local text indexing for quicker searches.\nUse Command-Plus and Command-Minus to zoom the companion window, or Command-0 to reset. Your zoom level is saved.\nUpdated icons are easier to distinguish in light and dark mode."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.38.12"
+priv const RELEASE_NOTES_BUILD: u64 = 12
+priv const RELEASE_NOTES_BODY: str = "From Terminal, you can now toggle dictation, start or stop a meeting, and copy the latest meeting transcript.\nPressing Option on its own no longer starts dictation while Annotate is recording.\nAnnotate keeps the progress indicator compact while it checks for a quick handoff to OpenCode.\nReopening the screenshot editor no longer restores an old window size from another display."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

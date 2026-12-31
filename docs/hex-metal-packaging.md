@@ -1,8 +1,15 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.37.11 (build 11) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.38.12 (build 12) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
+
+To control the running app from Terminal, set
+`hex="/Applications/Hex Metal.app/Contents/MacOS/blood-hex"` and use
+`"$hex" dictation toggle`, `"$hex" meetings record`, `"$hex" meetings stop`
+or `"$hex" meetings copy-last`. The last command copies the latest available
+meeting transcript as Markdown to the clipboard. These commands use the
+running app’s control socket and accept `--json`.
 
 Choose a backup in Microphone settings after selecting a primary input.
 When Hex Metal switches to the backup during dictation, it transcribes the
@@ -139,8 +146,8 @@ for `RELEASE_NOTES_BUILD`. The build validates these notes against the bundle
 metadata. Packaging checks the signed executable and both archived copies for
 the exact text.
 
-The base is the published Blood desktop beta 37
-(`22a71be92748ad8c9404d1af93b4fa2ac9bb486b`) with the fork’s source changes.
+The base is the published Blood desktop beta 38
+(`1dd55170c61be4644f8d6ec08b9790af54552d43`) with the fork’s source changes.
 The macOS toolchain uses Blood 0.0.26, packages from
 `c816a996a088017dea12f3ccbfe1c4534d9037bd`, and the arm64 transcribe.cpp
 0.6.0 prebuilt SDK `7547c1c`. Use the repository installer and bootstrap
