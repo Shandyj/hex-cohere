@@ -11,7 +11,7 @@ priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts
         let raw = match spec.kind {
             LabsKeyKind.Bool => bool_setting_val(load_bool_setting(mut db, spec.key, spec.default_val == "1"))
             LabsKeyKind.U32 | LabsKeyKind.Str => match load_text_setting(mut db, spec.key) {
-                .Some(v) => match labs_validate_extra_kv(spec.key, v) {
+                .Some(v) => match labs_validate_extra_key(spec.id, v) {
                     .Some(res) => match res {
                         .Ok(c) => c
                         .Err(_) => spec.default_val.clone()
@@ -21,7 +21,7 @@ priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts
                 .None => spec.default_val.clone()
             }
         }
-        let _ = labs_set_setting(mut l, mut t, spec.key, raw)
+        labs_set_key(mut l, mut t, spec.id, raw)
     }
     (l, t)
 }
@@ -47,23 +47,24 @@ priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex.host.StatusHost } {
 }
 
 priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex.host.StatusHost, hex.host.AsrHost } {
-    if !labs_set_setting(mut app.settings.labs, mut app.settings.labs_texts, key, canon) {
-        return false
-    }
-    if key.starts_with("metal_") {
-        sync_metal_policy(mut app)
-    } else if key == "toggle_stop_immediately"
-        || key == "cancel_any_mode"
-        || key == "hide_meeting_menu_bar_timer"
-        || key == "hide_menu_bar_icon"
-        || key == "labs_hud_height"
-        || key == "labs_hud_bottom_gap"
-        || key == "share_dictation_shortcut"
-        || key == "confirm_quick_access_delete"
-    {
-        labs_sync_runtime(mut app)
-    } else if key == "signature_text" || key == "clipboard_phrase_text" {
-        app.history.labs_ui.sync_from(app.settings.labs_texts)
+    let .Some(id) = LabsKey.from_key(key) else { return false }
+    labs_set_key(mut app.settings.labs, mut app.settings.labs_texts, id, canon)
+    match id {
+        .LocalHistorySync => {}
+        .MetalPauseDrafts | .MetalReleaseDrafts | .MetalSilero | .MetalPrewarm | .MetalDiagnostics => sync_metal_policy(mut app)
+        .ToggleStopImmediately | .CancelAnyMode | .HideMeetingMenuBarTimer
+        | .HideMenuBarIcon | .HudHeight | .HudBottomGap
+        | .ShareDictationShortcut | .ConfirmQuickAccessDelete => {
+            labs_sync_runtime(mut app)
+        }
+        .SignatureText | .ClipboardPhraseText => {
+            app.history.labs_ui.sync_from(app.settings.labs_texts)
+        }
+        .KeepOnClipboard | .CopyOnly | .ReturnToApp | .KeepCancelledWords
+        | .UnloadIdle | .UnloadIdleMinutes | .SpokenFormattingEnabled
+        | .FillerWordsEnabled | .TechWordsEnabled | .StripTrailingPeriod
+        | .SignatureEnabled | .SignatureSameLine | .ClipboardPhraseEnabled
+        | .HistoryStatsStrip | .MeetingExcludeDictation | .SinglePassDictation => {}
     }
     true
 }
@@ -72,17 +73,25 @@ priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.
     save_setting_quiet(mut db, key, bool_setting_val(val))
 }
 
-/// Flips a boolean `LabsSettings` entry by canonical key and persists the new wire value.
-/// Returns the new value, or `false` if `key` is not in `labs_key_specs()`.
-priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: str) -> bool needs { std.sys.Fs } {
-    let .Some(cur) = labs_get_setting(l, t, key) else { return false }
-    let next = cur != "1"
-    if labs_set_setting(mut l, mut t, key, bool_setting_val(next)) {
-        la_save_bool(mut db, key, next)
-    }
+/// Flips a boolean `LabsSettings` entry by `LabsKey` and persists the new wire value.
+/// Returns the new value, or `false` without writing if `key` is not a boolean key.
+priv fn la_toggle_bool_key(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: LabsKey) -> bool needs { std.sys.Fs } {
+    let spec = key.spec()
+    if !(spec.kind is LabsKeyKind.Bool) { return false }
+    let next = labs_get_key(l, t, key) != "1"
+    labs_set_key(mut l, mut t, key, bool_setting_val(next))
+    la_save_bool(mut db, spec.key, next)
     next
 }
 
+/// Flips a boolean `LabsSettings` entry by canonical key string and persists the new wire value.
+/// Returns the new value, or `false` if `key` is not a boolean `LabsKey`.
+priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(id) = LabsKey.from_key(key) else { return false }
+    la_toggle_bool_key(mut l, mut t, mut db, id)
+}
+
+/// The three `LiveSettings` keys rendered in the Labs tab alongside `labs_key_specs()`.
 /// Apply Q as one atomic SQLite statement. There is no stored preset flag
 /// that could mask a subsequent change to an individual preference.
 priv fn persist_metal_q(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -103,21 +112,26 @@ priv fn apply_metal_q(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool ne
     true
 }
 
-/// Persists all `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
+priv struct LabsLiveExtras {
+    spoken_symbols: bool = false
+    stop_phrase_enabled: bool = false
+    stop_phrase_text: str = ""
+}
+
+/// Persists all 26 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
-priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, spoken_sym: bool, stop_en: bool, stop_txt: str) -> bool needs { std.sys.Fs } {
+priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, extras: LabsLiveExtras) -> bool needs { std.sys.Fs } {
     if !history_try_exec(mut db, "BEGIN IMMEDIATE") {
         return false
     }
     match (try {
         for spec in labs_key_specs() {
-            let val = labs_get_setting(l, t, spec.key) ?? spec.default_val.clone()
-            history_set_setting(mut db, spec.key, val)?
+            history_set_setting(mut db, spec.key, labs_get_key(l, t, spec.id))?
         }
-        history_set_setting(mut db, "spoken_symbols_enabled", bool_setting_val(spoken_sym))?
-        history_set_setting(mut db, "stop_phrase_enabled", bool_setting_val(stop_en))?
-        history_set_setting(mut db, "stop_phrase_text", stop_txt)?
+        history_set_setting(mut db, "spoken_symbols_enabled", bool_setting_val(extras.spoken_symbols))?
+        history_set_setting(mut db, "stop_phrase_enabled", bool_setting_val(extras.stop_phrase_enabled))?
+        history_set_setting(mut db, "stop_phrase_text", extras.stop_phrase_text)?
         let _ = db.exec("COMMIT")?
     }) {
         .Ok(_) => true
@@ -132,33 +146,33 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
     needs { ui.WindowHost, hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     let haptic = true
-    let toggle_key = ""
+    let toggle_key: Option<LabsKey> = .None
     app.history.status_note = ""
     app.history.labs_ui.reset_confirm = false
     match act {
-        LabsAction.ToggleKeepOnClipboard => { toggle_key = "keep_on_clipboard" }
-        LabsAction.ToggleCopyOnly => { toggle_key = "copy_only" }
-        LabsAction.ToggleReturnToApp => { toggle_key = "return_to_app" }
-        LabsAction.ToggleStopImmediately => { toggle_key = "toggle_stop_immediately" }
-        LabsAction.ToggleCancelAnyMode => { toggle_key = "cancel_any_mode" }
-        LabsAction.ToggleKeepCancelledWords => { toggle_key = "keep_cancelled_words" }
         LabsAction.ApplyMetalQ => { haptic = apply_metal_q(mut app, mut db) }
-        LabsAction.ToggleMetalPauseDrafts => { toggle_key = "metal_pause_drafts" }
-        LabsAction.ToggleMetalReleaseDrafts => { toggle_key = "metal_release_drafts" }
-        LabsAction.ToggleMetalSilero => { toggle_key = "metal_silero" }
-        LabsAction.ToggleMetalPrewarm => { toggle_key = "metal_prewarm" }
-        LabsAction.ToggleLocalHistorySync => { toggle_key = "local_history_sync" }
-        LabsAction.ToggleMetalDiagnostics => { toggle_key = "metal_diagnostics" }
-        LabsAction.ToggleSinglePassDictation => { toggle_key = "single_pass_dictation" }
+        LabsAction.ToggleMetalPauseDrafts => { toggle_key = .Some(.MetalPauseDrafts) }
+        LabsAction.ToggleMetalReleaseDrafts => { toggle_key = .Some(.MetalReleaseDrafts) }
+        LabsAction.ToggleMetalSilero => { toggle_key = .Some(.MetalSilero) }
+        LabsAction.ToggleMetalPrewarm => { toggle_key = .Some(.MetalPrewarm) }
+        LabsAction.ToggleLocalHistorySync => { toggle_key = .Some(.LocalHistorySync) }
+        LabsAction.ToggleMetalDiagnostics => { toggle_key = .Some(.MetalDiagnostics) }
+        LabsAction.ToggleKeepOnClipboard => { toggle_key = .Some(.KeepOnClipboard) }
+        LabsAction.ToggleCopyOnly => { toggle_key = .Some(.CopyOnly) }
+        LabsAction.ToggleReturnToApp => { toggle_key = .Some(.ReturnToApp) }
+        LabsAction.ToggleStopImmediately => { toggle_key = .Some(.ToggleStopImmediately) }
+        LabsAction.ToggleCancelAnyMode => { toggle_key = .Some(.CancelAnyMode) }
+        LabsAction.ToggleKeepCancelledWords => { toggle_key = .Some(.KeepCancelledWords) }
+        LabsAction.ToggleSinglePassDictation => { toggle_key = .Some(.SinglePassDictation) }
         LabsAction.ToggleUnloadIdle => {
-            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "unload_idle")
+            let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .UnloadIdle)
             app.settings.last_activity_ns = now_ns
         }
         LabsAction.SetUnloadMinutes { minutes } => {
             app.settings.labs.unload_idle_minutes = minutes
-            save_setting_quiet(mut db, "unload_idle_minutes", "${minutes}")
+            save_setting_quiet(mut db, LabsKey.UnloadIdleMinutes.key(), "${minutes}")
         }
-        LabsAction.ToggleSpokenFormatting => { toggle_key = "spoken_formatting_enabled" }
+        LabsAction.ToggleSpokenFormatting => { toggle_key = .Some(.SpokenFormattingEnabled) }
         LabsAction.ToggleSpokenSymbols => {
             app.settings.spoken_symbols_enabled = !app.settings.spoken_symbols_enabled
             la_save_bool(mut db, "spoken_symbols_enabled", app.settings.spoken_symbols_enabled)
@@ -175,30 +189,30 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             app.settings.stop_detector.reset()
             save_setting_quiet(mut db, "stop_phrase_text", next)
         }
-        LabsAction.ToggleFillerWords => { toggle_key = "filler_words_enabled" }
-        LabsAction.ToggleTechWords => { toggle_key = "tech_words_enabled" }
-        LabsAction.ToggleStripTrailingPeriod => { toggle_key = "strip_trailing_period" }
+        LabsAction.ToggleFillerWords => { toggle_key = .Some(.FillerWordsEnabled) }
+        LabsAction.ToggleTechWords => { toggle_key = .Some(.TechWordsEnabled) }
+        LabsAction.ToggleStripTrailingPeriod => { toggle_key = .Some(.StripTrailingPeriod) }
         LabsAction.ToggleSignature => {
-            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "signature_enabled")
+            let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .SignatureEnabled)
             app.history.labs_ui.sync_from(app.settings.labs_texts)
         }
-        LabsAction.ToggleSignatureSameLine => { toggle_key = "signature_same_line" }
+        LabsAction.ToggleSignatureSameLine => { toggle_key = .Some(.SignatureSameLine) }
         LabsAction.ToggleClipboardPhrase => {
-            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "clipboard_phrase_enabled")
+            let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .ClipboardPhraseEnabled)
             app.history.labs_ui.sync_from(app.settings.labs_texts)
         }
         LabsAction.SaveTexts => {
             haptic = false
-            let sig = labs_validate_signature(app.history.labs_ui.sig_field.value)
+            let sig = hex.core.labs_validate_signature(app.history.labs_ui.sig_field.value)
             if sig != app.settings.labs_texts.signature_text {
                 app.settings.labs_texts.signature_text = sig.clone()
-                save_setting_quiet(mut db, "signature_text", sig)
+                save_setting_quiet(mut db, LabsKey.SignatureText.key(), sig)
             }
             match labs_validate_clip_phrase(app.history.labs_ui.clip_field.value) {
                 .Ok(cp) => {
                     if cp != app.settings.labs_texts.clipboard_phrase_text {
                         app.settings.labs_texts.clipboard_phrase_text = cp.clone()
-                        save_setting_quiet(mut db, "clipboard_phrase_text", cp)
+                        save_setting_quiet(mut db, LabsKey.ClipboardPhraseText.key(), cp)
                     }
                 }
                 .Err(msg) => {
@@ -208,11 +222,11 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
                 }
             }
         }
-        LabsAction.ToggleHistoryStatsStrip => { toggle_key = "history_stats_strip" }
-        LabsAction.ToggleMeetingExcludeDictation => { toggle_key = "meeting_exclude_dictation" }
-        LabsAction.ToggleHideMenuBarIcon => { toggle_key = "hide_menu_bar_icon" }
+        LabsAction.ToggleHistoryStatsStrip => { toggle_key = .Some(.HistoryStatsStrip) }
+        LabsAction.ToggleMeetingExcludeDictation => { toggle_key = .Some(.MeetingExcludeDictation) }
+        LabsAction.ToggleHideMenuBarIcon => { toggle_key = .Some(.HideMenuBarIcon) }
         LabsAction.ToggleHudHeight => {
-            if !la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "labs_hud_height") {
+            if !la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, .HudHeight) {
                 app.history.labs_ui.dragging_hud_gap = false
             }
         }
@@ -221,32 +235,32 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             let clamped = clamp_hud_bottom_gap(gap)
             if clamped != app.settings.labs.hud_bottom_gap {
                 app.settings.labs.hud_bottom_gap = clamped
-                save_setting_quiet(mut db, "labs_hud_bottom_gap", "${clamped}")
+                save_setting_quiet(mut db, LabsKey.HudBottomGap.key(), "${clamped}")
             }
         }
         LabsAction.NudgeHudBottomGap { up } => {
             let next = labs_nudge_hud_bottom_gap(app.settings.labs.hud_bottom_gap, up)
             if next != app.settings.labs.hud_bottom_gap {
                 app.settings.labs.hud_bottom_gap = next
-                save_setting_quiet(mut db, "labs_hud_bottom_gap", "${next}")
+                save_setting_quiet(mut db, LabsKey.HudBottomGap.key(), "${next}")
             } else {
                 haptic = false
             }
         }
-        LabsAction.ToggleShareDictationShortcut => { toggle_key = "share_dictation_shortcut" }
-        LabsAction.ToggleHideMeetingMenuBarTimer => { toggle_key = "hide_meeting_menu_bar_timer" }
-        LabsAction.ToggleConfirmQuickAccessDelete => { toggle_key = "confirm_quick_access_delete" }
+        LabsAction.ToggleShareDictationShortcut => { toggle_key = .Some(.ShareDictationShortcut) }
+        LabsAction.ToggleHideMeetingMenuBarTimer => { toggle_key = .Some(.HideMeetingMenuBarTimer) }
+        LabsAction.ToggleConfirmQuickAccessDelete => { toggle_key = .Some(.ConfirmQuickAccessDelete) }
         LabsAction.ResetDefaults => {
             let (def_l, def_t) = labs_default_state()
             def_l.confirm_quick_access_delete = app.settings.labs.confirm_quick_access_delete
-            if la_persist_all_tx(mut db, def_l, def_t, false, false, DEFAULT_STOP_PHRASE) {
+            if la_persist_all_tx(mut db, def_l, def_t, LabsLiveExtras { stop_phrase_text: hex.core.DEFAULT_STOP_PHRASE }) {
                 app.settings.labs = def_l
-                app.settings.labs_texts = def_t
                 sync_metal_policy(mut app)
+                app.settings.labs_texts = def_t
                 app.settings.spoken_symbols_enabled = false
                 app.settings.stop_phrase_enabled = false
-                app.settings.stop_phrase_text = DEFAULT_STOP_PHRASE.clone()
-                app.history.stop_phrase_text = DEFAULT_STOP_PHRASE.clone()
+                app.settings.stop_phrase_text = hex.core.DEFAULT_STOP_PHRASE.clone()
+                app.history.stop_phrase_text = hex.core.DEFAULT_STOP_PHRASE.clone()
                 app.settings.stop_detector.reset()
                 app.history.labs_ui.focus_slot = 0u8
                 app.history.labs_ui.dragging_hud_gap = false
@@ -257,16 +271,18 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             }
         }
     }
-    if toggle_key.starts_with("metal_") {
-        let cur = labs_get_setting(app.settings.labs, app.settings.labs_texts, toggle_key) ?? "0"
-        let canon = bool_setting_val(cur != "1")
-        if save_live_setting_checked(mut app, toggle_key, canon, mut db) is .None {
-            let _ = labs_set_setting_runtime(mut app, toggle_key, canon)
+    if toggle_key is .Some(tk) {
+        let key = tk.key()
+        if key.starts_with("metal_") {
+            let canon = bool_setting_val(labs_get_key(app.settings.labs, app.settings.labs_texts, tk) != "1")
+            if save_live_setting_checked(mut app, key, canon, mut db) is .None {
+                let _ = labs_set_setting_runtime(mut app, key, canon)
+            } else {
+                haptic = false
+            }
         } else {
-            haptic = false
+            let _ = la_toggle_bool_key(mut app.settings.labs, mut app.settings.labs_texts, mut db, tk)
         }
-    } else if toggle_key.len() > 0 {
-        let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, toggle_key)
     }
     labs_sync_runtime(mut app)
     let snap = companion_snap(app.hud, app.settings, app.models, now_ns)
@@ -279,8 +295,8 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
 priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
     needs { hex.host.AsrHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
-    poll_cleanup_startup(mut app)
     if app.machine.cfg.metal_policy_pending { sync_metal_policy(mut app) }
+    poll_cleanup_startup(mut app)
     reconcile_login_item(mut app.settings, mut app.menu, mut app.history, now_ns)
     let cur_ms = host_asr_ready_state(app.models.active_handle)
     if cur_ms != app.settings.last_model_state {
@@ -313,7 +329,7 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
     let rec_screen = live_recording_screen(app)
     let rec_paused = app.capture.phase is .Paused
     let rec_can_pause = app.capture.phase is .Recording || app.capture.phase is .Paused
-    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.audio, app.meetings, app.capture.settings, app.capture.last_area is .Some, rec_screen, rec_paused, rec_can_pause, mut app.menu, mut db)
+    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.meetings, app.capture.settings, StatusMenuCaptureFlags { has_last_area: app.capture.last_area is .Some, recording_screen: rec_screen, recording_screen_paused: rec_paused, recording_screen_can_pause: rec_can_pause }, mut app.menu, mut db)
 }
 /// Restarts async model loading ONLY if the model was intentionally unloaded while idle
 /// (so `--no-model` launches never trigger an unexpected load). Returns true if a reload started.
@@ -384,7 +400,7 @@ priv fn labs_record_cancelled_if_enabled(
 /// and the transcript actually mentions the trigger phrase.
 priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex.host.PasteHost } {
     if !settings.labs.clipboard_phrase_enabled { return "" }
-    if !labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
+    if !hex.core.labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
     host_paste_read_text()
 }
 

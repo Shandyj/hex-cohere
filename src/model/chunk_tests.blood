@@ -182,7 +182,8 @@ test "offline watchdog counts from the latest window and still cancels a stalled
 
 test "a spoken snippet commits its expansion once; scratch leaves paste-last and continuation intact" {
     let m = DictationMachine.new(DictationConfig { streaming_enabled: false, release_tail_ms: 0 })
-    let snippets: Vec<VoiceSnippet> = [VoiceSnippet { trigger: "signature", expansion: "Best regards" }]
+    let snippets: Vec<hex.core.VoiceSnippet> = [hex.core.VoiceSnippet { trigger: "signature", expansion: "Best regards" }]
+    let expected = hex.core.ContinuationState.new()
     for phrase in ["Signature.", "Scratch that."] {
         let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "editor", t_ns: NS_PER_MS })
         m.heard_signal = true
@@ -194,10 +195,11 @@ test "a spoken snippet commits its expansion once; scratch leaves paste-last and
             assert false
             return
         }
-        let action = apply_voice_commands_and_snippets(p.text, snippets.view_of(), true)
+        let action = hex.core.apply_voice_commands_and_snippets(p.text, snippets.view_of(), true)
         m.commit_transcript(p, action, mut cmds)
         assert m.phase is .Idle && m.last_pasted == "Best regards"
-        assert m.continuation.last_text == "Best regards"
+        if phrase == "Signature." { expected.record("Best regards", m.activity_rev, "editor") }
+        assert m.continuation == expected
         let pasted = false
         let saved = false
         for cmd in cmds {
@@ -238,7 +240,7 @@ test "Live Words queues the first take while Parakeet warms without blocking Coh
 
 test "Paste Last falls back to the newest saved transcript when none is in memory" {
     // Fresh launch, or the last transcript never reached this session's memory.
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let cmds = m.step(.PasteLastRequested { app_bundle: "com.test.editor", t_ns: 0 })
     assert cmds.len() == 1
     assert cmds[0] == Command.PasteSaved { gen: m.gen, app_bundle: "com.test.editor" }
@@ -262,7 +264,7 @@ test "Paste Last falls back to the newest saved transcript when none is in memor
     assert again[0] == Command.Paste { gen: m.gen, text: "Newest note.", app_bundle: "com.test.editor", remember_last: false }
 
     // Never paste over an active dictation.
-    let busy = DictationMachine.new(DictationConfig.default())
+    let busy = DictationMachine.new(DictationConfig {})
     let _ = busy.step(.StartRequested { is_tap_mode: true, app_bundle: "notes", t_ns: NS_PER_MS })
     assert busy.step(.PasteLastRequested { app_bundle: "notes", t_ns: 2 * NS_PER_MS }).len() == 0
 }

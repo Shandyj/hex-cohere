@@ -32,22 +32,70 @@ priv fn resolve_scope_colors(style: ScopeStyle, u: HudUniforms, pal: Palette) ->
     )
 }
 
+/// Resolved phosphor base, hot core, and halo glow colors for one HUD scope frame.
+@derive(Copy)
+priv struct HudScopeTone {
+    base: ui.Color
+    core: ui.Color
+    glow: ui.Color
+}
+
+/// Center, scale, and opacity shared across capsule plate, dot-matrix, and ribbon passes.
+@derive(Copy)
+priv struct HudScopeFrame {
+    cx: f32
+    cy: f32
+    scale_x: f32
+    scale_y: f32
+    scale: f32
+    op: f32
+}
+
+/// Stroke or halo look for one oscilloscope ribbon pass (`size_pt` is glow radius or half-width).
+@derive(Copy)
+priv struct HudTraceStyle {
+    col: ui.Color
+    size_pt: f32
+    base_alpha: f32
+    amp_scale: f32
+    end_power: f32
+    feather_pt: f32
+}
+
+/// Placement, clip, and glass-backing options for rendering one floating HUD pill.
+@derive(Copy)
+priv struct HudPillSpec {
+    cx: f32
+    cy: f32
+    scale_mul: f32 = 1.0
+    backing_scale: f32 = 2.0
+    clip: ui.Rect
+    native_glass: bool = false
+    extra_w: f32 = 0.0
+}
+
+/// Canvas geometry and backing options for a standalone single-pill HUD frame.
+@derive(Copy)
+priv struct HudPillFrameSpec {
+    w_pt: f32
+    h_pt: f32
+    backing_scale: f32
+    surface: PillSurface
+    native_glass: bool = false
+    extra_w: f32 = 0.0
+    bottom_inset_pt: f32 = HUD_PILL_EDGE_INSET_PT
+}
+
 /// Draws the calm single-tone Liquid Glass smoked capsule matching Hex's `rune_hud.wgsl` look.
 priv fn draw_capsule_plate(
-    mut fb: ui.engine.FrameBuffers,
-    u: HudUniforms,
-    pal: Palette,
-    cx: f32,
-    cy: f32,
-    scale_x: f32,
-    scale_y: f32,
-    pose: HudMotionPose,
-    clip: ui.Rect,
-    glow_col: ui.Color,
-    op: f32,
-    native_glass: bool,
-    extra_w: f32,
+    mut fb: ui.engine.FrameBuffers, u: HudUniforms, pal: Palette, frame: HudScopeFrame,
+    pose: HudMotionPose, clip: ui.Rect, glow_col: ui.Color, native_glass: bool, extra_w: f32,
 ) {
+    let cx = frame.cx
+    let cy = frame.cy
+    let scale_x = frame.scale_x
+    let scale_y = frame.scale_y
+    let op = frame.op
     let w = (u.width_pt + extra_w) * scale_x
     let h = u.height_pt * scale_y
     let r = (if w < h { w } else { h }) * 0.5
@@ -95,21 +143,14 @@ priv fn draw_capsule_plate(
 /// Uses exact `rune_hud.wgsl` SDF masking (`smoothstep(1.4, 4.6, -rounded_box)`) so dots curve
 /// smoothly inside the pill semicircles and dissolve cleanly without any hard left/right stop.
 priv fn draw_dot_matrix_dots(
-    mut fb: ui.engine.FrameBuffers,
-    scope: DotScope,
-    style: ScopeStyle,
-    u: HudUniforms,
-    cx: f32,
-    cy: f32,
-    scale_x: f32,
-    scale_y: f32,
-    pose: HudMotionPose,
-    fill_glass: bool,
-    base_col: ui.Color,
-    core_col: ui.Color,
-    op: f32,
-    dots: [CachedDot],
+    mut fb: ui.engine.FrameBuffers, scope: DotScope, style: ScopeStyle, u: HudUniforms,
+    frame: HudScopeFrame, pose: HudMotionPose, fill_glass: bool, tone: HudScopeTone, dots: [CachedDot],
 ) {
+    let cx = frame.cx
+    let cy = frame.cy
+    let scale_x = frame.scale_x
+    let scale_y = frame.scale_y
+    let op = frame.op
     let pitch = u.spacing_pt
     let hx = u.width_pt * 0.5
     let hy = u.height_pt * 0.5
@@ -168,7 +209,7 @@ priv fn draw_dot_matrix_dots(
         let fresh_mul = 1.0 + ((0.82 + 0.18 * fresh) - 1.0) * smoothstep_f32(0.03, 0.20, power)
         let dr = (0.24 + 0.17 * r_pow) * fresh_mul * pitch * dot_scale
         let core_k = hex.dsp.f32_clamp(power * power * 1.15, 0.0, 0.92) * (0.30 + 0.70 * fresh)
-        let col = color_lerp(base_col, core_col, core_k)
+        let col = color_lerp(tone.base, tone.core, core_k)
         let dx = cx + d.local_x * scale_x
         let dy = cy + d.local_y * scale_y
 
@@ -189,19 +230,18 @@ priv fn draw_dot_matrix_dots(
 
 priv fn draw_dot_matrix(
     mut fb: ui.engine.FrameBuffers, scope: DotScope, style: ScopeStyle, u: HudUniforms,
-    cx: f32, cy: f32, scale_x: f32, scale_y: f32, pose: HudMotionPose, fill_glass: bool,
-    base_col: ui.Color, core_col: ui.Color, op: f32,
+    frame: HudScopeFrame, pose: HudMotionPose, fill_glass: bool, tone: HudScopeTone,
 ) {
-    if u.cols == 0 || u.rows == 0 || scale_y < 0.12 { return }
+    if u.cols == 0 || u.rows == 0 || frame.scale_y < 0.12 { return }
     let key = dot_lattice_key(style, u, fill_glass)
     match scope.lattice.find(key) {
-        .Some(idx) => draw_dot_matrix_dots(mut fb, scope, style, u, cx, cy, scale_x, scale_y, pose, fill_glass, base_col, core_col, op, scope.lattice.slots[idx].dots.view_of())
+        .Some(idx) => draw_dot_matrix_dots(mut fb, scope, style, u, frame, pose, fill_glass, tone, scope.lattice.slots[idx].dots.view_of())
         .None => {
             let rows = if fill_glass { 13u64 } else { u.rows.to_u64() }
             provide { Arena } {
                 let tmp: [CachedDot] = std.slice.new<CachedDot>(u.cols.to_u64() * rows, zero_cached_dot())
                 let n = fill_dot_lattice(style, u, fill_glass, mut tmp)
-                draw_dot_matrix_dots(mut fb, scope, style, u, cx, cy, scale_x, scale_y, pose, fill_glass, base_col, core_col, op, tmp[0..n])
+                draw_dot_matrix_dots(mut fb, scope, style, u, frame, pose, fill_glass, tone, tmp[0..n])
             }
         }
     }
@@ -210,43 +250,31 @@ priv fn draw_dot_matrix(
 /// Pushes a velvety Gaussian phosphor halo along an oscilloscope ribbon using radial `ui.glow_quad`s
 /// (zero hard disc seams or overlapping round-cap beads).
 priv fn draw_ribbon_glow(
-    mut fb: ui.engine.FrameBuffers,
-    scope: DotScope,
-    trace_idx: u64,
-    cx: f32,
-    cy: f32,
-    width_pt: f32,
-    height_pt: f32,
-    scale_mul: f32,
-    col: ui.Color,
-    radius_pt: f32,
-    base_alpha: f32,
-    amp_scale: f32,
-    end_power: f32,
-    feather_pt: f32,
-    op: f32,
+    mut fb: ui.engine.FrameBuffers, scope: DotScope, trace_idx: u64,
+    frame: HudScopeFrame, width_pt: f32, height_pt: f32, st: HudTraceStyle,
 ) {
+    let scale_mul = frame.scale
     let taps: u64 = 24
     let margin: f32 = 5.0
     let span = hex.dsp.f32_max(width_pt - margin * 2.0, 12.0)
     let half_span = span * 0.5
     let dx = span / (taps - 1).to_f32()
     let pill_clip = ui.Rect.new(
-        cx - width_pt * 0.5 * scale_mul,
-        cy - height_pt * 0.5 * scale_mul,
+        frame.cx - width_pt * 0.5 * scale_mul,
+        frame.cy - height_pt * 0.5 * scale_mul,
         width_pt * scale_mul,
         height_pt * scale_mul,
     )
     for i in 0..taps {
         let x = 0.0 - half_span + i.to_f32() * dx
-        let (yr, br) = scope.sample_ribbon(trace_idx, x, feather_pt)
+        let (yr, br) = scope.sample_ribbon(trace_idx, x, st.feather_pt)
         let u_pos = std.f32.abs(x) / hex.dsp.f32_max(half_span, 1.0)
         let edge_raw = hex.dsp.f32_clamp(1.0 - smoothstep_f32(0.55, 1.0, u_pos), 0.0, 1.0)
-        let edge = std.f32.pow(edge_raw, end_power)
-        let a = base_alpha * (0.40 + 0.60 * hex.dsp.f32_clamp(br * 1.45, 0.0, 1.0)) * edge * op
+        let edge = std.f32.pow(edge_raw, st.end_power)
+        let a = st.base_alpha * (0.40 + 0.60 * hex.dsp.f32_clamp(br * 1.45, 0.0, 1.0)) * edge * frame.op
         if a <= 0.004 { continue }
-        let r = radius_pt * (0.55 + 0.45 * edge_raw) * scale_mul
-        fb.quads.push(ui.engine.glow_quad(cx + x * scale_mul, cy + yr * amp_scale * scale_mul, r * 1.45, r, pill_clip, 0u32, col, 0.42, a))
+        let r = st.size_pt * (0.55 + 0.45 * edge_raw) * scale_mul
+        fb.quads.push(ui.engine.glow_quad(frame.cx + x * scale_mul, frame.cy + yr * st.amp_scale * scale_mul, r * 1.45, r, pill_clip, 0u32, st.col, 0.42, a))
     }
 }
 
@@ -255,21 +283,10 @@ priv fn draw_ribbon_glow(
 /// Uses `s0 = 0.002, s1 = 0.998` with `caps = 0u32` so clamped `bezier_t` cuts crisp perpendicular
 /// joins without round-cap double-blending at interior segment junctions.
 priv fn draw_bezier_trace(
-    mut fb: ui.engine.FrameBuffers,
-    scope: DotScope,
-    trace_idx: u64,
-    cx: f32,
-    cy: f32,
-    width_pt: f32,
-    scale_mul: f32,
-    col: ui.Color,
-    base_half_w: f32,
-    base_alpha: f32,
-    amp_scale: f32,
-    end_power: f32,
-    feather_pt: f32,
-    op: f32,
+    mut fb: ui.engine.FrameBuffers, scope: DotScope, trace_idx: u64,
+    frame: HudScopeFrame, width_pt: f32, st: HudTraceStyle,
 ) {
+    let scale_mul = frame.scale
     let segs: u64 = 36
     let margin: f32 = 5.0
     let span = hex.dsp.f32_max(width_pt - margin * 2.0, 12.0)
@@ -281,33 +298,33 @@ priv fn draw_bezier_trace(
         let xa = x_start + i.to_f32() * dx
         let xm = xa + dx * 0.5
         let xb = xa + dx
-        let (ya_r, ba) = scope.sample_ribbon(trace_idx, xa, feather_pt)
-        let (ym_r, bm) = scope.sample_ribbon(trace_idx, xm, feather_pt)
-        let (yb_r, bb) = scope.sample_ribbon(trace_idx, xb, feather_pt)
-        let ya = cy + ya_r * amp_scale * scale_mul
-        let yb = cy + yb_r * amp_scale * scale_mul
+        let (ya_r, ba) = scope.sample_ribbon(trace_idx, xa, st.feather_pt)
+        let (ym_r, bm) = scope.sample_ribbon(trace_idx, xm, st.feather_pt)
+        let (yb_r, bb) = scope.sample_ribbon(trace_idx, xb, st.feather_pt)
+        let ya = frame.cy + ya_r * st.amp_scale * scale_mul
+        let yb = frame.cy + yb_r * st.amp_scale * scale_mul
         // Convert quadratic midpoint ym into exact Bezier control point: P1 = 2*M - 0.5*(P0 + P2).
-        let ym = cy + ym_r * amp_scale * scale_mul
+        let ym = frame.cy + ym_r * st.amp_scale * scale_mul
         let yc = 2.0 * ym - 0.5 * (ya + yb)
 
         let u_mid = std.f32.abs(xm) / hex.dsp.f32_max(half_span, 1.0)
         let edge_raw = hex.dsp.f32_clamp(1.0 - smoothstep_f32(0.55, 1.0, u_mid), 0.0, 1.0)
-        let edge = std.f32.pow(edge_raw, end_power)
+        let edge = std.f32.pow(edge_raw, st.end_power)
         let avg_b = (ba + 2.0 * bm + bb) * 0.25
-        let seg_a = base_alpha * (0.42 + 0.58 * hex.dsp.f32_clamp(avg_b * 1.45, 0.0, 1.0)) * edge * op
+        let seg_a = st.base_alpha * (0.42 + 0.58 * hex.dsp.f32_clamp(avg_b * 1.45, 0.0, 1.0)) * edge * frame.op
         if seg_a <= 0.005 { continue }
 
-        let p0x = cx + xa * scale_mul
-        let p1x = cx + xm * scale_mul
-        let p2x = cx + xb * scale_mul
+        let p0x = frame.cx + xa * scale_mul
+        let p1x = frame.cx + xm * scale_mul
+        let p2x = frame.cx + xb * scale_mul
         let dxs = p2x - p0x
         let dys = yb - ya
         let approx_len = std.f32.sqrt(dxs * dxs + dys * dys)
-        let hw = base_half_w * (0.35 + 0.65 * edge_raw) * scale_mul
+        let hw = st.size_pt * (0.35 + 0.65 * edge_raw) * scale_mul
         fb.strokes.push(ui.engine.stroke_inst(
             p0x, ya, p1x, yc, p2x, yb,
             hw, approx_len, 0.002, 0.998, 0.0, 0.0, 0u32,
-            ui.engine.STROKE_BEZIER, 0u32, col, seg_a, ui.engine.NO_CLIP,
+            ui.engine.STROKE_BEZIER, 0u32, st.col, seg_a, ui.engine.NO_CLIP,
         ))
     }
 }
@@ -325,24 +342,18 @@ priv fn draw_hud_pill_live(
     backing_scale: f32,
     clip: ui.Rect,
 ) {
-    draw_hud_pill_ex(mut fb, scope, style, pal, cx, cy, scale_mul, pose, backing_scale, clip, false, 0.0)
+    draw_hud_pill_ex(mut fb, scope, style, pal, pose, HudPillSpec { cx, cy, scale_mul, backing_scale, clip })
 }
 
 priv fn draw_hud_pill_ex(
-    mut fb: ui.engine.FrameBuffers,
-    scope: DotScope,
-    style: ScopeStyle,
-    pal: Palette,
-    cx: f32,
-    cy: f32,
-    scale_mul: f32,
-    pose: HudMotionPose,
-    backing_scale: f32,
-    clip: ui.Rect,
-    native_glass: bool,
-    extra_w: f32,
+    mut fb: ui.engine.FrameBuffers, scope: DotScope, style: ScopeStyle, pal: Palette,
+    pose: HudMotionPose, spec: HudPillSpec,
 ) {
-    let u = scope.uniforms(backing_scale)
+    let cx = spec.cx
+    let cy = spec.cy
+    let scale_mul = spec.scale_mul
+    let clip = spec.clip
+    let u = scope.uniforms(spec.backing_scale)
     let op = hex.dsp.f32_clamp(pose.op, 0.0, 1.0)
     let after = hex.dsp.f32_clamp(pose.afterglow, 0.0, 1.0)
     if op <= 0.004 && after <= 0.004 { return }
@@ -350,15 +361,18 @@ priv fn draw_hud_pill_ex(
     let eff_sx = scale_mul * pose.sx
     let eff_sy = scale_mul * pose.sy
     let eff_scale = scale_mul * (if pose.sx < pose.sy { pose.sx } else { pose.sy })
+    let frame = HudScopeFrame { cx, cy, scale_x: eff_sx, scale_y: eff_sy, scale: eff_scale, op }
     let (base_col, core_col, glow_col) = resolve_scope_colors(style, u, pal)
-    let pw = (u.width_pt + extra_w) * eff_sx
+    let tone = HudScopeTone { base: base_col, core: core_col, glow: glow_col }
+    let pw = (u.width_pt + spec.extra_w) * eff_sx
     let ph = u.height_pt * eff_sy
     let pr = (if pw < ph { pw } else { ph }) * 0.5
     if op > 0.004 {
-        draw_capsule_plate(mut fb, u, pal, cx, cy, eff_sx, eff_sy, pose, clip, glow_col, op, native_glass, extra_w)
+        draw_capsule_plate(mut fb, u, pal, frame, pose, clip, glow_col, spec.native_glass, spec.extra_w)
         // Perimeter rim comet riding the exact capsule glass edge (Comet & Prism).
         if pose.comet_alpha > 0.01 {
-            draw_rim_comet(mut fb, cx, cy, pw, ph, pr, scale_mul, pose.comet_phase, pose.comet_alpha * op, core_col, glow_col, clip)
+            let cap = HudCapsuleGeom { cx, cy, w: pw, h: ph, r: pr }
+            draw_rim_comet(mut fb, cap, scale_mul, pose.comet_phase, pose.comet_alpha * op, tone, clip)
         }
         // Symmetric horizontal glints strictly inside the pill inner span (Heartbeat / Prism / Aperture).
         if pose.twin_alpha > 0.01 && ph > 6.0 {
@@ -396,15 +410,15 @@ priv fn draw_hud_pill_ex(
 
     match style {
         ScopeStyle.HexPearl | ScopeStyle.HexEmber | ScopeStyle.GhostMatrix => {
-            draw_dot_matrix(mut fb, scope, style, u, cx, cy, eff_sx, eff_sy, pose, false, base_col, core_col, op)
+            draw_dot_matrix(mut fb, scope, style, u, frame, pose, false, tone)
         }
         ScopeStyle.SilkBraid => {
             // Velvety Gaussian phosphor halo + braided counter-trace + luminous ivory core.
             let counter = color_lerp(color_lerp(pal.silk_counter, pal.agent_base, u.cool), pal.coral_base, u.fail)
-            draw_ribbon_glow(mut fb, scope, 1, cx, cy, u.width_pt, u.height_pt, eff_scale, glow_col, 5.2, 0.09, 0.92, 1.4, 14.0, op)
-            draw_ribbon_glow(mut fb, scope, 0, cx, cy, u.width_pt, u.height_pt, eff_scale, glow_col, 6.0, 0.14, 1.00, 1.3, 14.0, op)
-            draw_bezier_trace(mut fb, scope, 1, cx, cy, u.width_pt, eff_scale, counter, 0.62, 0.62, 0.92, 1.4, 14.0, op)
-            draw_bezier_trace(mut fb, scope, 0, cx, cy, u.width_pt, eff_scale, core_col, 0.78, 0.98, 1.00, 1.3, 14.0, op)
+            draw_ribbon_glow(mut fb, scope, 1, frame, u.width_pt, u.height_pt, HudTraceStyle { col: glow_col, size_pt: 5.2, base_alpha: 0.09, amp_scale: 0.92, end_power: 1.4, feather_pt: 14.0 })
+            draw_ribbon_glow(mut fb, scope, 0, frame, u.width_pt, u.height_pt, HudTraceStyle { col: glow_col, size_pt: 6.0, base_alpha: 0.14, amp_scale: 1.00, end_power: 1.3, feather_pt: 14.0 })
+            draw_bezier_trace(mut fb, scope, 1, frame, u.width_pt, HudTraceStyle { col: counter, size_pt: 0.62, base_alpha: 0.62, amp_scale: 0.92, end_power: 1.4, feather_pt: 14.0 })
+            draw_bezier_trace(mut fb, scope, 0, frame, u.width_pt, HudTraceStyle { col: core_col, size_pt: 0.78, base_alpha: 0.98, amp_scale: 1.00, end_power: 1.3, feather_pt: 14.0 })
         }
         ScopeStyle.HorizonLine => {
             // Whisper-faint dissolved center horizon axis + velvety Gaussian halo + single crisp CRT filament.
@@ -424,9 +438,9 @@ priv fn draw_hud_pill_ex(
                     ))
                 }
             }
-            draw_ribbon_glow(mut fb, scope, 0, cx, cy, u.width_pt, u.height_pt, eff_scale, glow_col, 7.2, 0.16, 1.06, 1.6, 15.0, op)
-            draw_ribbon_glow(mut fb, scope, 0, cx, cy, u.width_pt, u.height_pt, eff_scale, base_col, 3.2, 0.18, 1.06, 1.6, 15.0, op)
-            draw_bezier_trace(mut fb, scope, 0, cx, cy, u.width_pt, eff_scale, core_col, 0.68, 0.99, 1.06, 1.6, 15.0, op)
+            draw_ribbon_glow(mut fb, scope, 0, frame, u.width_pt, u.height_pt, HudTraceStyle { col: glow_col, size_pt: 7.2, base_alpha: 0.16, amp_scale: 1.06, end_power: 1.6, feather_pt: 15.0 })
+            draw_ribbon_glow(mut fb, scope, 0, frame, u.width_pt, u.height_pt, HudTraceStyle { col: base_col, size_pt: 3.2, base_alpha: 0.18, amp_scale: 1.06, end_power: 1.6, feather_pt: 15.0 })
+            draw_bezier_trace(mut fb, scope, 0, frame, u.width_pt, HudTraceStyle { col: core_col, size_pt: 0.68, base_alpha: 0.99, amp_scale: 1.06, end_power: 1.6, feather_pt: 15.0 })
         }
     }
 }
@@ -520,29 +534,22 @@ priv fn build_single_pill_frame(
     surface: PillSurface,
     live_text: str,
 ) {
-    build_single_pill_frame_ex(mut fb, mut tb, scope, style, w_pt, h_pt, backing_scale, surface, live_text, false, 0.0, HUD_PILL_EDGE_INSET_PT)
+    build_single_pill_frame_ex(mut fb, mut tb, scope, style, live_text, HudPillFrameSpec { w_pt, h_pt, backing_scale, surface })
 }
 
 priv fn build_single_pill_frame_ex(
-    mut fb: ui.engine.FrameBuffers,
-    mut tb: Vec<u8>,
-    scope: DotScope,
-    style: ScopeStyle,
-    w_pt: f32,
-    h_pt: f32,
-    backing_scale: f32,
-    surface: PillSurface,
-    live_text: str,
-    native_glass: bool,
-    extra_w: f32,
-    bottom_inset_pt: f32,
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, scope: DotScope, style: ScopeStyle,
+    live_text: str, spec: HudPillFrameSpec,
 ) {
+    let w_pt = spec.w_pt
+    let h_pt = spec.h_pt
+    let backing_scale = spec.backing_scale
     fb.clear()
     tb.clear()
     let pal = Palette.dark()
     let full = ui.Rect.new(0.0, 0.0, w_pt, h_pt)
-    let opaque_backdrop = surface is .MattePreview
-    let caption_above = !(surface is .OverlayCaptionBelow)
+    let opaque_backdrop = spec.surface is .MattePreview
+    let caption_above = !(spec.surface is .OverlayCaptionBelow)
     if opaque_backdrop {
         fb.quads.push(ui.engine.quad(full, full, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, pal.window_bg, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
     }
@@ -553,7 +560,7 @@ priv fn build_single_pill_frame_ex(
     let base_cy: f32 = if opaque_backdrop && live_text.len() == 0 {
         h_pt * 0.50
     } else if caption_above {
-        h_pt - bottom_inset_pt - pill_half_h
+        h_pt - spec.bottom_inset_pt - pill_half_h
     } else {
         HUD_PILL_EDGE_INSET_PT + pill_half_h
     }
@@ -579,7 +586,10 @@ priv fn build_single_pill_frame_ex(
     } else {
         pose
     }
-    draw_hud_pill_ex(mut fb, scope, style, pal, w_pt * 0.5, cy, scale_mul, draw_pose, backing_scale, full, native_glass, extra_w)
+    draw_hud_pill_ex(mut fb, scope, style, pal, draw_pose, HudPillSpec {
+        cx: w_pt * 0.5, cy, scale_mul, backing_scale, clip: full,
+        native_glass: spec.native_glass, extra_w: spec.extra_w,
+    })
 
     let cap_a = if opaque_backdrop && live_text.len() > 0 {
         scope.opacity
@@ -593,7 +603,7 @@ priv fn build_single_pill_frame_ex(
     let show_toast = scope.mode is .Error || opaque_backdrop
     if show_toast && live_text.len() > 0 && cap_a > 0.01 && h_pt >= 68.0 {
         let u = scope.uniforms(backing_scale)
-        let caption = if scope.mode is .Error { format_single_line(live_text, 48) } else { format_live_line(live_text, 56) }
+        let caption = if scope.mode is .Error { hex.core.format_single_line(live_text, 48) } else { hex.core.format_live_line(live_text, 56) }
         let slide = (1.0 - hex.dsp.f32_clamp(cap_a, 0.0, 1.0)) * 5.0
         let toast_h: f32 = 28.0
         let gap: f32 = 10.0
@@ -617,149 +627,4 @@ priv fn build_single_pill_frame_ex(
             toast_r, caption, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, color_with_alpha(text_col, cap_a),
         )
     }
-}
-
-/// Renders a 4-state studio contact sheet (`640x408 pt @ 2x`) for the selected `ScopeStyle`.
-priv fn build_hud_showcase_frame(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, style: ScopeStyle, w_pt: f32, h_pt: f32) {
-    fb.clear()
-    tb.clear()
-    let pal = Palette.dark()
-    let full = ui.Rect.new(0.0, 0.0, w_pt, h_pt)
-
-    fb.quads.push(ui.engine.gradient_quad(full, full, 0u32, 0.0, pal.canvas_top, pal.canvas_bottom, true, 0.0, 0.0, 1.0))
-    fb.quads.push(ui.engine.glow_quad(w_pt * 0.18, 0.0, 260.0, 130.0, full, 0u32, pal.pearl_base, 0.5, 0.06))
-    fb.quads.push(ui.engine.glow_quad(w_pt * 0.85, h_pt, 260.0, 140.0, full, 0u32, pal.agent_glow, 0.5, 0.08))
-
-    push_symbol(mut fb, mut tb, ui.Rect.new(28.0, 26.0, 20.0, 20.0), full, "waveform", 16.0, ICON_WEIGHT_MEDIUM, pal.pearl_core)
-    push_text(mut fb, mut tb, ui.Rect.new(54.0, 22.0, 320.0, 22.0), full, "Blood Hex · HUD States", 15.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.ink_primary)
-    push_text(mut fb, mut tb, ui.Rect.new(54.0, 43.0, 440.0, 16.0), full, style.subtitle(), 10.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.ink_muted)
-
-    let badge = ui.Rect.new(w_pt - 154.0, 25.0, 126.0, 22.0)
-    fb.quads.push(ui.engine.quad(badge, full, ui.engine.QUAD_RECT, 0u32, 11.0, 0.75, pal.chip_bg, pal.chip_border, 0.0, 0.0, 0.0, 1.0))
-    push_text(mut fb, mut tb, ui.Rect.new(badge.x, badge.y + 5.0, badge.w, 13.0), full, style.slug(), 8.6, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, pal.ink_secondary)
-
-    let gap = 14.0
-    let pad = 28.0
-    let cw = (w_pt - pad * 2.0 - gap) * 0.5
-    let ch = 128.0
-    let top_y = 76.0
-
-    let titles: Vec<str> = ["LISTENING · REST", "LISTENING · VOICE", "PROCESSING · FLOW", "ERROR · MIC"]
-    let subs: Vec<str> = [
-        "112×26 pt  ·  soft capsule mask",
-        "112×26 pt  ·  center-out history",
-        "76×26 pt  ·  luminous flow band",
-        "112×26 pt  ·  permission required",
-    ]
-    let tag_cols: Vec<ui.Color> = [pal.ink_secondary, pal.pearl_core, pal.agent_base, pal.coral_base]
-
-    for i in 0..4u64 {
-        let col_i = i % 2
-        let row_i = i / 2
-        let tx = pad + col_i.to_f32() * (cw + gap)
-        let ty = top_y + row_i.to_f32() * (ch + gap)
-        let tile = ui.Rect.new(tx, ty, cw, ch)
-        fb.quads.push(ui.engine.quad(tile, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, 14.0, 0.75, pal.card_bg, pal.card_border, 12.0, 4.0, 0.28, 1.0))
-
-        let sc = if i == 0 {
-            seed_demo_scope(.Listening, false)
-        } else if i == 1 {
-            seed_demo_scope(.Listening, true)
-        } else if i == 2 {
-            seed_demo_scope(.Processing, false)
-        } else {
-            seed_demo_scope(.Error, false)
-        }
-        draw_hud_pill(mut fb, sc, style, pal, tx + cw * 0.5, ty + 46.0, 1.52, 2.0, tile)
-
-        let dot_r = 3.0
-        fb.quads.push(ui.engine.quad(
-            ui.Rect.new(tx + 14.0, ty + ch - 38.0, dot_r * 2.0, dot_r * 2.0),
-            tile, ui.engine.QUAD_RECT, 0u32, dot_r, 0.0, tag_cols[i], ui.Color.clear(), 0.0, 0.0, 0.0, 1.0,
-        ))
-        push_text(mut fb, mut tb, ui.Rect.new(tx + 25.0, ty + ch - 42.0, cw - 38.0, 14.0), tile, titles[i], 9.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.ink_primary)
-        push_text(mut fb, mut tb, ui.Rect.new(tx + 25.0, ty + ch - 27.0, cw - 38.0, 13.0), tile, subs[i], 9.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.ink_muted)
-    }
-
-    let fy = h_pt - 25.0
-    fb.quads.push(ui.engine.quad(ui.Rect.new(pad, fy - 11.0, w_pt - pad * 2.0, 0.75), full, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, pal.divider, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
-    let right_w: f32 = 136.0
-    let left_w = hex.dsp.f32_max(min_f32(520.0, w_pt - pad * 2.0 - right_w - 4.0), 0.0)
-    push_text(mut fb, mut tb, ui.Rect.new(pad, fy, left_w, 14.0), full, "blood-hex --setting scope hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line", 8.6, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.ink_muted)
-    let gpu_lbl = if std.os.windows() { "D3D12" } else if std.os.linux() { "wgpu" } else { "Metal" }
-    push_text(mut fb, mut tb, ui.Rect.new(w_pt - pad - right_w, fy, right_w, 14.0), full, "240 Hz sim · 120 Hz ${gpu_lbl}", 8.6, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.ink_muted)
-}
-
-/// Renders all 5 oscilloscope options side-by-side (`820x612 pt @ 2x` Display-P3 Metal) across
-/// `REST`, `VOICE`, and `PROCESSING` so left/right edge fade and wave feel can be compared directly.
-priv fn build_scope_options_frame(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, w_pt: f32, h_pt: f32) {
-    fb.clear()
-    tb.clear()
-    let pal = Palette.dark()
-    let full = ui.Rect.new(0.0, 0.0, w_pt, h_pt)
-    fb.quads.push(ui.engine.gradient_quad(full, full, 0u32, 0.0, pal.canvas_top, pal.canvas_bottom, true, 0.0, 0.0, 1.0))
-    fb.quads.push(ui.engine.glow_quad(w_pt * 0.16, 0.0, 320.0, 140.0, full, 0u32, pal.pearl_base, 0.5, 0.055))
-    fb.quads.push(ui.engine.glow_quad(w_pt * 0.88, h_pt, 320.0, 140.0, full, 0u32, pal.agent_glow, 0.5, 0.07))
-
-    let pad = 26.0
-    push_symbol(mut fb, mut tb, ui.Rect.new(pad, 24.0, 20.0, 20.0), full, "waveform", 16.0, ICON_WEIGHT_MEDIUM, pal.pearl_core)
-    push_text(mut fb, mut tb, ui.Rect.new(pad + 26.0, 20.0, 420.0, 22.0), full, "Blood Hex · 5 Oscilloscope Options", 15.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.ink_primary)
-    let backend_lbl = if std.os.windows() { "Live D3D12" } else if std.os.linux() { "Live wgpu" } else { "Live Display-P3 Metal" }
-    push_text(mut fb, mut tb, ui.Rect.new(pad + 26.0, 41.0, 560.0, 15.0), full, "Soft capsule SDF & edge dissolve (zero hard left/right stops) · ${backend_lbl}", 9.8, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.ink_muted)
-
-    // Column headers above the 3 pill states
-    let label_w: f32 = 216.0
-    let col_x0 = pad + label_w
-    let rem_w = w_pt - pad - col_x0
-    let c_rest = col_x0 + rem_w * 0.18
-    let c_voice = col_x0 + rem_w * 0.53
-    let c_proc = col_x0 + rem_w * 0.85
-    push_text(mut fb, mut tb, ui.Rect.new(c_rest - 60.0, 65.0, 120.0, 12.0), full, "REST", 8.2, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, pal.ink_muted)
-    push_text(mut fb, mut tb, ui.Rect.new(c_voice - 60.0, 65.0, 120.0, 12.0), full, "LISTENING · VOICE", 8.2, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, pal.ink_muted)
-    push_text(mut fb, mut tb, ui.Rect.new(c_proc - 60.0, 65.0, 120.0, 12.0), full, "PROCESSING", 8.2, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, pal.ink_muted)
-
-    // Compute exact deterministic states once so all 5 options render the identical moment of speech.
-    let sc_rest = seed_demo_scope(.Listening, false)
-    let sc_voice = seed_demo_scope(.Listening, true)
-    let sc_proc = seed_demo_scope(.Processing, false)
-
-    let styles: Vec<ScopeStyle> = [
-        ScopeStyle.HexPearl,
-        ScopeStyle.HexEmber,
-        ScopeStyle.GhostMatrix,
-        ScopeStyle.SilkBraid,
-        ScopeStyle.HorizonLine,
-    ]
-    let row_y0: f32 = 82.0
-    let row_h: f32 = 90.0
-    let row_gap: f32 = 10.0
-
-    for i in 0..5u64 {
-        let st = styles[i]
-        let ry = row_y0 + i.to_f32() * (row_h + row_gap)
-        let card = ui.Rect.new(pad, ry, w_pt - pad * 2.0, row_h)
-        let bd = if i == 0 { pal.card_border_selected } else { pal.card_border }
-        fb.quads.push(ui.engine.quad(card, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, 13.0, if i == 0 { 0.9 } else { 0.7 }, pal.card_bg, bd, 10.0, 3.0, 0.24, 1.0))
-
-        push_text(mut fb, mut tb, ui.Rect.new(pad + 16.0, ry + 24.0, label_w - 20.0, 16.0), card, st.title(), 9.4, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.ink_primary)
-        push_text(mut fb, mut tb, ui.Rect.new(pad + 16.0, ry + 43.0, label_w - 24.0, 14.0), card, st.slug(), 8.8, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.accent_warm)
-        let tag = match st {
-            ScopeStyle.HexPearl => "43×9 · warm pearl · Hex match"
-            ScopeStyle.HexEmber => "43×9 · amber · soft ends"
-            ScopeStyle.GhostMatrix => "43×9 · no dot box · horizon"
-            ScopeStyle.SilkBraid => "dual Bezier GPU lines"
-            ScopeStyle.HorizonLine => "single CRT hairline"
-        }
-        push_text(mut fb, mut tb, ui.Rect.new(pad + 16.0, ry + 59.0, label_w - 24.0, 13.0), card, tag, 8.6, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.ink_muted)
-
-        let pcy = ry + row_h * 0.5
-        draw_hud_pill(mut fb, sc_rest, st, pal, c_rest, pcy, 1.38, 2.0, card)
-        draw_hud_pill(mut fb, sc_voice, st, pal, c_voice, pcy, 1.38, 2.0, card)
-        draw_hud_pill(mut fb, sc_proc, st, pal, c_proc, pcy, 1.38, 2.0, card)
-    }
-
-    let fy = h_pt - 22.0
-    fb.quads.push(ui.engine.quad(ui.Rect.new(pad, fy - 9.0, w_pt - pad * 2.0, 0.75), full, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, pal.divider, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
-    push_text(mut fb, mut tb, ui.Rect.new(pad, fy, 520.0, 13.0), full, "Select live:  ./scripts/ctl.sh scope <name>   or   blood-hex --setting scope <name>", 8.6, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.ink_muted)
-    push_text(mut fb, mut tb, ui.Rect.new(w_pt - pad - 180.0, fy, 180.0, 13.0), full, "240 Hz sim · shared pkg/ui", 8.6, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.ink_muted)
 }

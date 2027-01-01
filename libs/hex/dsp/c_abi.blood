@@ -1,9 +1,9 @@
-/// Standalone pure-Blood C11 ABI for `hex.dsp` (`caps: []`, 0 `unsafe`).
+/// Standalone pure-Blood C11 ABI for `hex.dsp` (`caps: [.Scheduler]` solely for parallel Mel, 0 `unsafe`).
 ///
 /// Build a shared library usable from Rust `Hex`, C/C++, Swift, or Bun FFI:
 ///   ./scripts/build.sh --cdylib
 ///   # or directly:
-///   blood build hex.dsp.c.cdylib_root --cdylib -o .build/libhex_dsp.dylib
+///   blood build hex.dsp.c --emit cdylib -o .build/libhex_dsp.dylib
 ///
 /// See `libs/hex/dsp/hex_dsp.h` for the matching C11 header and error codes.
 /// Handles may move between threads. Serialize access, including close: each call
@@ -192,7 +192,7 @@ pub fn c_mel_open_from_gguf(buf: [u8]) -> u64 {
     let .Some(sp) = hex.dsp.gguf_read_mel_spec(buf) else { return 0 }
     let empty: Vec<f32> = []
     let .Some(fe) = hex.dsp.MelFrontend.new_with_options(
-        sp.cfg, sp.global_log_mel_max, sp.log_clamp_min, sp.top_db, empty.view_of(), empty.view_of(),
+        sp.config, sp.global_log_mel_max, sp.log_clamp_min, sp.top_db, empty.view_of(), empty.view_of(),
     ) else { return 0 }
     let scratch = hex.dsp.MelScratch.for_frontend_capped(fe, 480_000, hex.dsp.MEL_SCRATCH_INIT_MAX_TILE_ELEMS)
     std.hot.box_new_shared<MelHandle>(MelHandle { fe, scratch })
@@ -314,7 +314,7 @@ pub fn c_mel_compute_parallel(handle: u64, pcm: [f32], mut out: [f32]) -> i64 {
     res
 }
 
-/// Multi-threaded log-Mel via Blood `std.tasks.PoolTasks` (short alias for `hex_dsp_mel_compute_parallel`).
+/// Compatibility alias for `hex_dsp_mel_compute_parallel` (kept exported for C-ABI stability).
 @export("hex_dsp_mel_compute_par")
 pub fn c_mel_compute_par(handle: u64, pcm: [f32], mut out: [f32]) -> i64 {
     c_mel_compute_parallel(handle, pcm, mut out)
@@ -589,25 +589,25 @@ pub fn c_vad_segments(
 /// Zero-alloc transcript whitespace normalizer (trims edges, collapses spaces/tabs, keeps `\n`).
 @export("hex_dsp_text_normalize_ws")
 pub fn c_text_normalize_ws(src: [u8], mut out: [u8]) -> u64 {
-    hex.dsp.text_normalize_ws(src, mut out)
+    hex.core.text_normalize_ws(src, mut out)
 }
 
 /// Zero-alloc single-line whitespace flattener (collapses all whitespace including `\n`).
 @export("hex_dsp_text_flatten_line")
 pub fn c_text_flatten_line(src: [u8], mut out: [u8]) -> u64 {
-    hex.dsp.text_flatten_line(src, mut out)
+    hex.core.text_flatten_line(src, mut out)
 }
 
 /// Zero-alloc UTF-8-safe truncation with Unicode ellipsis `…` (U+2026).
 @export("hex_dsp_text_truncate_ellipsis")
 pub fn c_text_truncate_ellipsis(src: [u8], max_bytes: u64, mut out: [u8]) -> u64 {
-    hex.dsp.text_truncate_ellipsis(src, max_bytes, mut out)
+    hex.core.text_truncate_ellipsis(src, max_bytes, mut out)
 }
 
 /// Zero-alloc smart back-to-back dictation spacing & capitalization (`Hex/src/continuation.rs`).
 @export("hex_dsp_text_continuation_join")
 pub fn c_text_continuation_join(prev: [u8], next: [u8], mut out: [u8]) -> i64 {
-    hex.dsp.text_continuation_join(prev, next, mut out)
+    hex.core.text_continuation_join(prev, next, mut out)
 }
 
 /// Zero-alloc case-insensitive ASCII literal replacement with optional UTF-8 word boundaries.
@@ -619,7 +619,7 @@ pub fn c_text_replace_literal(
     whole_word: u32,
     mut out: [u8],
 ) -> i64 {
-    hex.dsp.text_replace_literal(src, find, replace, whole_word != 0u32, mut out)
+    hex.core.text_replace_literal(src, find, replace, whole_word != 0u32, mut out)
 }
 
 /// PyTorch `[i, f, g, o]` LSTM cell step over `hidden` units (`gates` = `4 * hidden` pre-activated floats).
@@ -644,7 +644,7 @@ pub fn c_joint_activate_add(enc_proj: [f32], pred_proj: [f32], dim: u64, activat
 /// Returns emitted token count (`>= 0`), `-2` (`ERR_BUFFER`), or `-3` (`ERR_INPUT`).
 @export("hex_dsp_rnnt_decode_flat")
 pub fn c_rnnt_decode_flat(
-    cfg: hex.dsp.RnntConfig,
+    config: hex.dsp.RnntConfig,
     embed_w: [f32], lstm_wx: [f32], lstm_wh: [f32], lstm_b: [f32],
     enc_w: [f32], enc_b: [f32], pred_w: [f32], pred_b: [f32], out_w: [f32], out_b: [f32],
     tdt_durations: [i32], enc_out: [f32], t_enc: u64,
@@ -652,11 +652,13 @@ pub fn c_rnnt_decode_flat(
     mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
     mut out_tokens: [hex.dsp.RnntToken],
 ) -> i64 {
-    if !cfg.is_valid() { return ERR_INPUT }
+    if !config.is_valid() { return ERR_INPUT }
     let sc = hex.dsp.RnntScratch.new()
+    let weights = hex.dsp.RnntWeights {
+        embed_w, lstm_wx, lstm_wh, lstm_b, enc_w, enc_b, pred_w, pred_b, out_w, out_b, tdt_durations,
+    }
     hex.dsp.rnnt_decode_greedy(
-        cfg, embed_w, lstm_wx, lstm_wh, lstm_b, enc_w, enc_b, pred_w, pred_b, out_w, out_b,
-        tdt_durations, enc_out, t_enc, streaming != 0u32, frame_offset,
+        config, weights, enc_out, t_enc, streaming != 0u32, frame_offset,
         mut io_h, mut io_c, mut io_last_token, mut sc, mut out_tokens,
     )
 }

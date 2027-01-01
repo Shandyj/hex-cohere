@@ -151,12 +151,12 @@ test "first-run Metal choice defaults to Full only for a fresh supported profile
     let s = OnboardingState {}
     s.begin(.Welcome, fresh, none, "", false)
     assert s.choosing && s.selected_slot == MODEL_SLOT_METAL_FULL && !s.fetches(fresh)
-    assert s.apply(.Continue, fresh, none) == .None && s.fetches(fresh)
+    assert s.apply(.Continue, fresh, none) == .Idle && s.fetches(fresh)
     s.begin(.ModelWait, fresh, none, "", false)
     assert s.page() == .Models && !s.fetches(fresh)
     s.begin(.Welcome, fresh, models, "", false)
     assert s.choosing && s.selected_slot == MODEL_SLOT_METAL_FULL
-    assert s.apply(.PickSlot { slot: MODEL_SLOT_METAL_NANO }, fresh, models) == .None
+    assert s.apply(.PickSlot { slot: MODEL_SLOT_METAL_NANO }, fresh, models) == .Idle
     assert onboarding_chosen_installed_path(s, models) == .Some(model.path.clone())
     s.begin(.Welcome, fresh, models, model.path, false)
     assert !s.choosing && s.selected_slot == MODEL_SLOT_METAL_NANO && s.had_model
@@ -176,6 +176,6 @@ test "first-run Metal choice defaults to Full only for a fresh supported profile
     let stock = OnboardingEnv {}
     s.begin(.Welcome, stock, none, "", false)
     assert s.selected_slot == MODEL_SLOT_PARAKEET
-    assert s.apply(.PickSlot { slot: MODEL_SLOT_METAL_NANO }, stock, none) == .None
+    assert s.apply(.PickSlot { slot: MODEL_SLOT_METAL_NANO }, stock, none) == .Idle
     assert s.selected_slot == MODEL_SLOT_PARAKEET
 }

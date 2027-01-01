@@ -40,13 +40,13 @@ priv struct RecState {
     double_free: bool
     abort_on_freed: bool
     /// Scripted per-call errors (consumed in FIFO order via `*_idx`; `.None` = succeed).
-    load_errs: Vec<Option<str>>
+    load_errs: Vec<Option<Error>>
     load_idx: u64
-    offline_errs: Vec<Option<str>>
+    offline_errs: Vec<Option<Error>>
     offline_idx: u64
-    feed_errs: Vec<Option<str>>
+    feed_errs: Vec<Option<Error>>
     feed_idx: u64
-    finish_errs: Vec<Option<str>>
+    finish_errs: Vec<Option<Error>>
     finish_idx: u64
     stream_active: bool
     loaded_threads: Vec<u64>
@@ -54,7 +54,7 @@ priv struct RecState {
     logs: Vec<str>
 }
 
-priv fn new_rec_state(backend: AsrBackend) -> RecState {
+priv fn new_rec_state(backend: Backend) -> RecState {
     RecState {
         next_handle: 1,
         caps: ModelCaps {
@@ -83,13 +83,17 @@ priv fn new_rec_state(backend: AsrBackend) -> RecState {
     }
 }
 
-priv fn pop_scripted(items: Vec<Option<str>>, mut idx: u64) -> Option<str> {
+priv fn pop_scripted(items: Vec<Option<Error>>, mut idx: u64) -> Option<Error> {
     if idx >= items.len() {
         return .None
     }
     let cur = idx
     idx += 1
-    items.get_cloned(cur) ?? .None
+    if items[cur] is .Some(err) {
+        .Some(Error.with_kind(err.kind, err.message.clone()))
+    } else {
+        .None
+    }
 }
 
 priv fn vec_has_u64(xs: [u64], target: u64) -> bool {
@@ -112,20 +116,20 @@ priv fn release_rec_gates(move g: std.sync.Shared<RecGates>) {
 priv layer RecEngine(
     move st: std.sync.Shared<std.sync.Mutex<RecState>>,
     move gates: std.sync.Shared<RecGates>,
-): AsrEngine {
+): Engine {
     defer release_rec_state(move st)
     defer release_rec_gates(move gates)
 
     fn set_worker_qos(_qos: WorkerQos) {}
 
-    fn load_model(_path: str, use_gpu: bool, n_threads: u64) -> Result<LoadedModel, str> {
+    fn load_model(_path: str, use_gpu: bool, n_threads: u64) -> Result<LoadedModel, Error> {
         std.sync.Shared.with_mutex(st) { mut f =>
             f.loaded_gpu.push(use_gpu)
             f.loaded_threads.push(n_threads)
             let err = pop_scripted(f.load_errs, mut f.load_idx)
-            if err is .Some(msg) {
+            if err is .Some(e) {
                 f.events.push("load:err")
-                .Err(msg.clone())
+                .Err(Error.with_kind(e.kind, e.message.clone()))
             } else {
                 let h = f.next_handle
                 f.next_handle += 1
@@ -178,15 +182,15 @@ priv layer RecEngine(
         }
         std.sync.Shared.with_mutex(st) { mut f =>
             let err = pop_scripted(f.offline_errs, mut f.offline_idx)
-            if err is .Some(msg) {
-                .Err(msg.clone())
+            if err is .Some(e) {
+                .Err(Error.with_kind(e.kind, e.message.clone()))
             } else {
                 .Ok(OfflineOutput { text: "ok:$handle:${pcm.len()}", language_code: 0x6E65 })
             }
         }
     }
 
-    fn stream_begin(handle: u64, _params: RunParams, _policy: StreamPolicy) -> Result<(), str> {
+    fn stream_begin(handle: u64, _params: RunParams, _policy: StreamPolicy) -> Result<(), Error> {
         std.sync.Shared.with_mutex(st) { mut f =>
             f.events.push("begin:$handle")
             f.stream_active = true
@@ -194,7 +198,7 @@ priv layer RecEngine(
         }
     }
 
-    fn stream_feed(handle: u64, _pcm: [f32]) -> Result<StreamFeedOutput, str> {
+    fn stream_feed(handle: u64, _pcm: [f32]) -> Result<StreamFeedOutput, Error> {
         std.sync.Shared.with_mutex(st) { mut f =>
             f.events.push("feed:$handle")
         }
@@ -207,20 +211,20 @@ priv layer RecEngine(
         }
         std.sync.Shared.with_mutex(st) { mut f =>
             let err = pop_scripted(f.feed_errs, mut f.feed_idx)
-            if err is .Some(msg) {
-                .Err(msg.clone())
+            if err is .Some(e) {
+                .Err(Error.with_kind(e.kind, e.message.clone()))
             } else {
                 .Ok(StreamFeedOutput { result_changed: true, text: .Some("partial:$handle") })
             }
         }
     }
 
-    fn stream_finish(handle: u64) -> Result<StreamFinalOutput, str> {
+    fn stream_finish(handle: u64) -> Result<StreamFinalOutput, Error> {
         std.sync.Shared.with_mutex(st) { mut f =>
             f.events.push("finish:$handle")
             let err = pop_scripted(f.finish_errs, mut f.finish_idx)
-            if err is .Some(msg) {
-                .Err(msg.clone())
+            if err is .Some(e) {
+                .Err(Error.with_kind(e.kind, e.message.clone()))
             } else {
                 .Ok(StreamFinalOutput { text: "final:$handle" })
             }
@@ -263,8 +267,8 @@ priv fn open_rec_worker(
     gates: std.sync.Shared<RecGates>,
     move cfg: ModelConfig,
     async_load: bool,
-) -> Result<AsrWorker, str> needs { std.sys.Threads, AsrEngine, std.sys.Clock } {
-    AsrWorker.open_with_spawner(move cfg, async_load) { move wl, opts =>
+) -> Result<Worker, Error> needs { std.sys.Threads, Engine, std.sys.Clock } {
+    Worker.open_with_spawner(move cfg, async_load) { move wl, opts =>
         let arg = RecWorkerArg { st: st.share(), gates: gates.share(), wl: move wl }
         match std.sys.Thread.spawn(move arg, opts, { move a => run_rec_worker(move a) }) {
             .Ok(th) => .Ok(move th)
@@ -280,7 +284,7 @@ priv fn open_rec_worker(
     }
 }
 
-priv fn rec_wait_poll(w: AsrWorker, gates: std.sync.Shared<RecGates>) -> Option<AsrResult> needs { std.sys.Clock } {
+priv fn rec_wait_poll(w: Worker, gates: std.sync.Shared<RecGates>) -> Option<AsrResult> needs { std.sys.Clock } {
     for _ in 0..200u64 {
         if w.poll() is .Some(r) {
             return .Some(move r)
@@ -300,20 +304,63 @@ priv fn rec_assert_clean(st: std.sync.Shared<std.sync.Mutex<RecState>>) {
     assert !aof
 }
 
-test "recover: is_backend_error matches exact TRANSCRIBE_ERR_BACKEND formatting" {
-    assert is_backend_error("backend error (8)")
-    assert is_backend_error("transcribe_run: backend error (8)")
-    assert is_backend_error("transcribe_stream_feed: backend error (8)")
-    assert !is_backend_error("")
-    assert !is_backend_error("invalid arg (1)")
-    assert !is_backend_error("backend error (80)")
-    assert !is_backend_error("other backend error (8)")
-    assert !is_backend_error("backend error (8): trailing")
+test "recover: recovery checks ErrorKind.Backend, not message text, and async errors set last_error" {
+    assert Error.backend("backend error (8)").kind is .Backend
+    assert Error.new("backend error (8)").kind is .Runtime
+    assert Error.with_kind(.Cancelled, "aborted").kind is .Cancelled
+    assert Error.with_kind(.NotLoaded, "model not ready").kind is .NotLoaded
+    assert Error.with_kind(.InvalidInput, "invalid pcm").kind is .InvalidInput
+    assert ResultKind.StreamError.is_error()
+    assert ResultKind.OfflineError.is_error()
+    assert ResultKind.ModelError.is_error()
+    assert !ResultKind.OfflineFinal.is_error()
+    assert !ResultKind.StreamFinal.is_error()
+    assert !ResultKind.StreamPartial.is_error()
+    assert !ResultKind.ModelReady.is_error()
+
+    // An ErrorKind.Runtime carrying the exact "backend error (8)" text must NOT reload,
+    // and both async OfflineError and StreamError must populate Worker.last_error().
+    let init = new_rec_state(.Metal)
+    init.offline_errs = [.Some(Error.new("backend error (8)"))]
+    init.feed_errs = [.Some(Error.new("stream glitch"))]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w.last_error() == ""
+        assert w.submit_offline(1, [0.1f32])
+        let .Some(r1) = rec_wait_poll(w, gates) else {
+            Worker.close(move w)
+            assert false
+            return
+        }
+        assert r1.kind is .OfflineError && r1.text == "backend error (8)"
+        assert w.last_error() == "backend error (8)"
+
+        assert w.submit_stream_begin(2)
+        assert w.submit_stream_feed(2, [0.2f32])
+        let .Some(r2) = rec_wait_poll(w, gates) else {
+            Worker.close(move w)
+            assert false
+            return
+        }
+        assert r2.kind is .StreamError && r2.text == "stream glitch"
+        assert w.last_error() == "stream glitch"
+        assert rec_events_joined(st) == "load:1,transcribe:1,begin:1,feed:1"
+        Worker.close(move w)
+    }
+    rec_assert_clean(st)
 }
 
 test "recover: Metal offline backend error frees before load with active_handle cleared and retries once" {
     let init = new_rec_state(.Metal)
-    init.offline_errs = [.Some("backend error (8)"), .None, .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .None, .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -340,7 +387,7 @@ test "recover: Metal offline backend error frees before load with active_handle 
         }
 
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -351,7 +398,7 @@ test "recover: Metal offline backend error frees before load with active_handle 
         // Subsequent job reuses handle 2 with no extra reload.
         assert w.submit_offline(2, [0.4f32, 0.5])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -364,14 +411,14 @@ test "recover: Metal offline backend error frees before load with active_handle 
             (tok, lok)
         }
         assert threads_ok && logged_ok
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 test "recover: concurrent cancel during free_model never calls set_abort on freed handle" {
     let init = new_rec_state(.Metal)
-    init.offline_errs = [.Some("backend error (8)"), .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -393,20 +440,20 @@ test "recover: concurrent cancel during free_model never calls set_abort on free
         // Next job runs directly on the freshly reloaded handle 2; job 1 never publishes.
         assert w.submit_offline(2, [0.2f32, 0.3])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:2:2"
         assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 test "recover: GPU StreamFeed backend error poisons without mid-stream reload; next Offline reloads first" {
     let init = new_rec_state(.Metal)
-    init.feed_errs = [.Some("backend error (8)")]
+    init.feed_errs = [.Some(Error.backend("backend error (8)"))]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -420,7 +467,7 @@ test "recover: GPU StreamFeed backend error poisons without mid-stream reload; n
         assert w.submit_stream_begin(1)
         assert w.submit_stream_feed(1, [0.1f32, 0.2])
         let .Some(se) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -430,20 +477,20 @@ test "recover: GPU StreamFeed backend error poisons without mid-stream reload; n
         // Offline fallback reloads BEFORE transcribing; handle 1 is never transcribed.
         assert w.submit_offline(1, [0.1f32, 0.2, 0.3, 0.4])
         let .Some(rf) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert rf.job_id == 1 && rf.kind is .OfflineFinal && rf.text == "ok:2:4"
         assert rec_events_joined(st) == "load:1,begin:1,feed:1,free:1,load:2,transcribe:2"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 test "recover: cancelled StreamFeed hitting backend error still poisons for next StreamBegin" {
     let init = new_rec_state(.Metal)
-    init.feed_errs = [.Some("backend error (8)"), .None]
+    init.feed_errs = [.Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -464,20 +511,20 @@ test "recover: cancelled StreamFeed hitting backend error still poisons for next
         assert w.submit_stream_begin(2)
         assert w.submit_stream_feed(2, [0.2f32])
         let .Some(p) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert p.job_id == 2 && p.kind is .StreamPartial && p.text == "partial:2"
         assert rec_events_joined(st) == "load:1,begin:1,feed:1,free:1,load:2,begin:2,feed:2"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 test "recover: repeated GPU offline backend error stops after 1 reload and stays poisoned" {
     let init = new_rec_state(.Metal)
-    init.offline_errs = [.Some("backend error (8)"), .Some("backend error (8)"), .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -490,7 +537,7 @@ test "recover: repeated GPU offline backend error stops after 1 reload and stays
         }
         assert w.submit_offline(1, [0.1f32])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -500,13 +547,13 @@ test "recover: repeated GPU offline backend error stops after 1 reload and stays
         // Next job gets a fresh reload onto handle 3 and succeeds.
         assert w.submit_offline(2, [0.2f32])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:3:1"
         assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2,free:2,load:3,transcribe:3"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
@@ -514,7 +561,7 @@ test "recover: repeated GPU offline backend error stops after 1 reload and stays
 test "recover: CPU backend and non-backend GPU errors never trigger reload" {
     // 1. CPU backend with backend error (8).
     let cpu_init = new_rec_state(.Cpu)
-    cpu_init.offline_errs = [.Some("backend error (8)"), .None]
+    cpu_init.offline_errs = [.Some(Error.backend("backend error (8)")), .None]
     let cst = std.sync.Shared.new_mutex(move cpu_init)
     let cg = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move cst)
@@ -527,19 +574,19 @@ test "recover: CPU backend and non-backend GPU errors never trigger reload" {
         }
         assert w.submit_offline(1, [0.1f32])
         let .Some(r1) = rec_wait_poll(w, cg) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r1.kind is .OfflineError && r1.text == "backend error (8)"
         assert rec_events_joined(cst) == "load:1,transcribe:1"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(cst)
 
     // 2. GPU backend with non-backend errors ("invalid arg (1)" and "").
     let gpu_init = new_rec_state(.Metal)
-    gpu_init.offline_errs = [.Some("invalid arg (1)"), .Some("")]
+    gpu_init.offline_errs = [.Some(Error.with_kind(.InvalidInput, "invalid arg (1)")), .Some(Error.new(""))]
     let gst = std.sync.Shared.new_mutex(move gpu_init)
     let gg = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move gst)
@@ -552,7 +599,7 @@ test "recover: CPU backend and non-backend GPU errors never trigger reload" {
         }
         assert w.submit_offline(1, [0.1f32])
         let .Some(r1) = rec_wait_poll(w, gg) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -560,21 +607,21 @@ test "recover: CPU backend and non-backend GPU errors never trigger reload" {
 
         assert w.submit_offline(2, [0.1f32])
         let .Some(r2) = rec_wait_poll(w, gg) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r2.kind is .OfflineError && r2.text == "offline failed"
         assert rec_events_joined(gst) == "load:1,transcribe:1,transcribe:1"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(gst)
 }
 
 test "recover: failed reload emits OfflineError with no double-free and later job can recover" {
     let init = new_rec_state(.Metal)
-    init.load_errs = [.None, .Some("out of memory"), .None]
-    init.offline_errs = [.Some("backend error (8)"), .None]
+    init.load_errs = [.None, .Some(Error.new("out of memory")), .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -587,7 +634,7 @@ test "recover: failed reload emits OfflineError with no double-free and later jo
         }
         assert w.submit_offline(1, [0.1f32])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -598,21 +645,21 @@ test "recover: failed reload emits OfflineError with no double-free and later jo
         // A later job while slot.handle == 0 && backend_poisoned retries the reload cleanly.
         assert w.submit_offline(2, [0.2f32])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:2:1"
         assert w.last_error() == ""
         assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:err,load:2,transcribe:2"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 test "recover: cancelled offline job hitting backend error skips retry and leaves slot poisoned" {
     let init = new_rec_state(.Metal)
-    init.offline_errs = [.Some("backend error (8)"), .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -636,20 +683,20 @@ test "recover: cancelled offline job hitting backend error skips retry and leave
         // Next job sees the poisoned slot and reloads before transcribing.
         assert w.submit_offline(2, [0.2f32, 0.3])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:2:2"
         assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 test "recover: Vulkan prewarm hitting backend error marks poisoned so first real job reloads" {
     let init = new_rec_state(.Vulkan)
-    init.offline_errs = [.Some("backend error (8)"), .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -661,7 +708,7 @@ test "recover: Vulkan prewarm hitting backend error marks poisoned so first real
             return
         }
         let .Some(ready) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -671,20 +718,20 @@ test "recover: Vulkan prewarm hitting backend error marks poisoned so first real
 
         assert w.submit_offline(1, [0.5f32])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r1.job_id == 1 && r1.kind is .OfflineFinal && r1.text == "ok:2:1"
         assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 test "Swift drafts keep their cancellation domain and never trigger stock GPU reloads" {
     let init = new_rec_state(.CohereMetal)
-    init.offline_errs = [.Some("backend error (8)"), .Some("backend error (8)"), .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -694,7 +741,7 @@ test "Swift drafts keep their cancellation domain and never trigger stock GPU re
             assert false
             return
         }
-        defer AsrWorker.close(move w)
+        defer Worker.close(move w)
         assert w.submit_draft(1, [0.1f32])
         let draft = rec_wait_poll(w, gates)
         assert draft is .Some(d) && d.kind is .DraftError

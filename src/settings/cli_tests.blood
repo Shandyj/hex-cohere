@@ -55,14 +55,14 @@ test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & esc
     assert parse_ctl_command("state --json") is .StateJson
     assert parse_ctl_command("permissions") is .Permissions
     assert parse_ctl_command("bogus") is .Invalid { message } && message.contains("permissions")
-    assert ctl_hotkey_tap_tag(0, false, false) == "none"
-    assert ctl_hotkey_tap_tag(0, true, true) == "none"
-    assert ctl_hotkey_tap_tag(1, false, true) == "listen_only"
-    assert ctl_hotkey_tap_tag(1, false, false) == "listen_only_no_keys"
-    assert ctl_hotkey_tap_tag(1, true, true) == "active"
-    assert ctl_hotkey_tap_tag(1, true, false) == "active_no_keys"
-    assert ctl_render_permissions_line(.Authorized, true, false, true, "listen_only", false) == "mic=authorized ax=true listen=false screen=true hotkey_tap=listen_only secure_input=false\n"
-    assert ctl_render_permissions_line(.Authorized, true, false, true, "active_no_keys", false) == "mic=authorized ax=true listen=false screen=true hotkey_tap=active_no_keys secure_input=false\n"
+    assert ctl_hotkey_tap_tag(0, HotkeyTapFlags {}) == "none"
+    assert ctl_hotkey_tap_tag(0, HotkeyTapFlags { active: true, has_keys: true }) == "none"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags { has_keys: true }) == "listen_only"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags {}) == "listen_only_no_keys"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags { active: true, has_keys: true }) == "active"
+    assert ctl_hotkey_tap_tag(1, HotkeyTapFlags { active: true }) == "active_no_keys"
+    assert ctl_render_permissions_line(.Authorized, CtlPermissionFlags { ax: true, screen: true }, "listen_only") == "mic=authorized ax=true listen=false screen=true hotkey_tap=listen_only secure_input=false\n"
+    assert ctl_render_permissions_line(.Authorized, CtlPermissionFlags { ax: true, screen: true }, "active_no_keys") == "mic=authorized ax=true listen=false screen=true hotkey_tap=active_no_keys secure_input=false\n"
     assert parse_ctl_command("settings --json") is .SettingsJson
     assert parse_ctl_command("get sfx_preset") is .GetSetting { key: "sfx_preset" }
     assert parse_ctl_command("set sfx_preset thock") is .SetSetting { key: "sfx_preset", val: "thock" }
@@ -142,7 +142,7 @@ test "companion UI parity: General SFX/Media, History ViewMode/Play/Undo & Vocab
     st.vocab_mode = .Snippets
     let vlay = vocab_layout(st)
     assert vocab_click(mut st, vlay.add_btn.x + 10.0, vlay.add_btn.y + 10.0) == .AddSnippet
-    st.snippets = [VoiceSnippet { trigger: "my email", expansion: "a@b.com" }]
+    st.snippets = [hex.core.VoiceSnippet { trigger: "my email", expansion: "a@b.com" }]
     let vlay2 = vocab_layout(st)
     let tr = vocab_trash_rect(group_row_rect(vlay2.list, 0, DS_ROW_H))
     assert vocab_click(mut st, tr.x + 10.0, tr.y + 10.0) == .DeleteSnippet { index: 0 }
@@ -587,7 +587,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
 
         // Bare non-repeat Esc during countdown sets capture_cancel; modified/repeat Esc do not.
         let ls = test_hk_settings(opt_auto)
-        let idle_m = DictationMachine.new(DictationConfig.default())
+        let idle_m = DictationMachine.new(DictationConfig {})
         for (ev, want) in [(test_hk_esc(MOD_L_OPT, false, 500), false), (test_hk_esc(0, true, 500), false), (test_hk_esc(0, false, 500), true)] {
             let tr = HotkeyTriggers {}
             let evs: Vec<Event> = []
@@ -604,7 +604,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
         assert !tr_rk.capture_cancel && (rr is RecorderResult.Cancelled)
 
         // While hands-free dictation is active and NOT counting down, Esc still cancels dictation.
-        let rec_m = DictationMachine.new(DictationConfig.default())
+        let rec_m = DictationMachine.new(DictationConfig {})
         let _ = rec_m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.example.app", t_ns: 10 * NS_PER_MS })
         assert rec_m.phase is .Recording
         let ls_rec = test_hk_settings(opt_auto)
@@ -635,7 +635,7 @@ test "drain_hotkeys suppresses only new bare-Option Start while capture picker i
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
         let pg = PasteLastGesture {}
-        let idle_m = DictationMachine.new(DictationConfig.default())
+        let idle_m = DictationMachine.new(DictationConfig {})
         let picking = HotkeyActiveModes { capture_picking: true }
 
         // Quick tap of bare Option during .Picking: no Start, modifier state stays tracked,
@@ -651,7 +651,7 @@ test "drain_hotkeys suppresses only new bare-Option Start while capture picker i
         assert evs.len() == 1 && (evs[0] is Event.StartRequested) && !ls.matcher.locked_hands_free
 
         // Active bare-Option hold started before .Picking still emits Stop on release while .Picking.
-        let rec_m = DictationMachine.new(DictationConfig.default())
+        let rec_m = DictationMachine.new(DictationConfig {})
         let _ = rec_m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.example.app", t_ns: 240 * NS_PER_MS })
         let evs_stop: Vec<Event> = []
         let _ = drain_hotkeys_with(0, [test_hk_mods(0, 900)], mut ls, rec_m, 900 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs_stop, picking)
@@ -752,4 +752,11 @@ test "Linux ctl capture, onboarding keyboard, demo history copy, and header/foot
             assert !ctl_capture_trigger(mut app, "annotate-status", mut db).starts_with("err ")
         }
     }
+}
+
+test "settings registry accepts spoken_symbols_enabled and stop_phrase settings" {
+    assert validate_setting_kv("spoken_symbols_enabled", "true") == .Ok("1")
+    assert validate_setting_kv("stop_phrase_enabled", "false") == .Ok("0")
+    assert validate_setting_kv("stop_phrase_text", "nope") is .Err
+    assert validate_setting_kv("stop_phrase_text", "stop now please") == .Ok("stop now please")
 }

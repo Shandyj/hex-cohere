@@ -149,6 +149,11 @@ priv fn async_worker_main(move arg: AsyncWorkerArg) -> u64
                 }
             }
             .Some((tok, run)) => {
+                let options = LoopbackExecOptions {
+                    timeout_ms: run.timeout_ms,
+                    resp_cap: LOOPBACK_ASYNC_RESP_CAP,
+                    check_stop: true,
+                }
                 let res = lb_exec_with_poller(
                     mut p,
                     mut evs,
@@ -158,9 +163,7 @@ priv fn async_worker_main(move arg: AsyncWorkerArg) -> u64
                     run.path,
                     run.auth.view_of(),
                     run.body.view_of(),
-                    run.timeout_ms,
-                    LOOPBACK_ASYNC_RESP_CAP,
-                    true,
+                    options,
                     stop_flag,
                 )
                 async_free_req(move run, owned)
@@ -196,19 +199,12 @@ priv fn async_spawn_worker(
 ) -> std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, Wake }
 {
-    let p_res = try std.sys.Poll.open()
-    let p = match move p_res {
-        .Ok(poller) => poller
-        .Err(_) => return std.sync.Shared.new_mutex(.None)
+    let pw_opt = open_poll_with_waker()
+    let pw = match move pw_opt {
+        .Some(pair) => pair
+        .None => return std.sync.Shared.new_mutex(.None)
     }
-    let w_res = try std.sys.Poller.waker(mut p, std.sys.Token { raw: WAKE_TOKEN_RAW })
-    let waker = match move w_res {
-        .Ok(w) => w
-        .Err(_) => {
-            close_poller_quiet(mut p)
-            return std.sync.Shared.new_mutex(.None)
-        }
-    }
+    let (p, waker) = move pw
     let prev = std.sync.Shared.with_mutex(state, { mut s =>
         s.worker_alive = true
         std.mem.replace(mut s.waker, .Some(waker.share()))

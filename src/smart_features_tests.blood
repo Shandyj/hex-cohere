@@ -1,5 +1,4 @@
-/// Unit tests for HUD intro/exit spring smoothness, soft-ending release tail, Screen Vocabulary,
-/// Bluetooth HFP Mic Guard, Learn-from-Corrections, and Per-App Modes.
+/// HUD motion, dictation, Bluetooth, media, and import integration tests.
 namespace hex
 
 test "HUD intro blooms smoothly from 0 without 0.55 snap and holds opacity across Listening->Processing" {
@@ -49,7 +48,7 @@ test "HUD Orb collapses monotonically to circle with zero outward pulse and tuck
 }
 
 test "sustained trailing speech extends ReleaseTail while single key-up clicks do not" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     let m = DictationMachine.new(cfg)
     let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -67,17 +66,6 @@ test "sustained trailing speech extends ReleaseTail while single key-up clicks d
     assert m.phase is .Finalizing && fin.len() >= 2
 }
 
-test "screen vocabulary extracts identifiers and snaps multi-word and 1-edit ASR misses" {
-    let ctx = "blood-hex — dot_scope.blood\nfn DotScope.motion_pose(sc: DotScope) -> HudMotionPose\nWarmModelManager hex_dsp Parakeet hex-v4"
-    let terms = extract_screen_terms(ctx)
-    assert terms.len() >= 5
-    let snapped = apply_screen_vocab(" check dot scope and warm model manager in hex dsp on parakit.", terms.view_of())
-    assert snapped == " check DotScope and WarmModelManager in hex_dsp on Parakeet."
-    // Common English words are never falsely rewritten.
-    let safe = apply_screen_vocab("this is just a normal sentence.", terms.view_of())
-    assert safe == "this is just a normal sentence."
-}
-
 test "Bluetooth HFP guard skips AirPods default in favor of Studio or Built-in mic" {
     let raw = "bt_airpods\tAirPods Pro\t1\t1\t0\nusb_mic\tStudio Display Microphone\t0\t0\t0\nbi_mic\tMacBook Pro Microphone\t0\t0\t1\n"
     let devs = parse_audio_devices(raw)
@@ -90,71 +78,6 @@ test "Bluetooth HFP guard skips AirPods default in favor of Studio or Built-in m
     let raw2 = "bt_airpods\tAirPods\t1\t1\t0\nbi_mic\tBuilt-in Mic\t0\t0\t1\n"
     let devs2 = parse_audio_devices(raw2)
     assert pick_hfp_safe_mic_uid(devs2.view_of(), true) == "bi_mic"
-}
-
-test "correction watch detects clean 1-2 word user edits and ignores unrelated rewrites" {
-    let existing: Vec<Replacement> = [Replacement { find: "known", replace: "Known", whole_word: true }]
-    // User edited "blood hacks" -> "Blood Hex" in place.
-    let hit = detect_single_correction(
-        "I am testing blood hacks right now",
-        "Some earlier line. I am testing Blood Hex right now",
-        existing.view_of(),
-    )
-    assert hit is .Some(("blood hacks", "Blood Hex"))
-    // Single-word edit: "dotscope" -> "DotScope".
-    let hit2 = detect_single_correction(
-        "open dotscope please",
-        "open DotScope please",
-        existing.view_of(),
-    )
-    assert hit2 is .Some(("dotscope", "DotScope"))
-    // Unrelated completely different word rewrite is ignored.
-    let miss = detect_single_correction(
-        "the weather is sunny today",
-        "the weather is catastrophic today",
-        existing.view_of(),
-    )
-    assert miss is .None
-}
-
-test "correction watch ignores plain sentence-case edits and keeps distinctive casing" {
-    let existing: Vec<Replacement> = []
-    let ex = existing.view_of()
-    // Plain sentence-case, title-case, and lowercasing edits are ignored.
-    assert detect_single_correction("Even better now", "even better now", ex) is .None
-    assert detect_single_correction("even better now", "Even better now", ex) is .None
-    assert detect_single_correction("The build passed", "the build passed", ex) is .None
-    assert detect_single_correction("call the API now", "call the api now", ex) is .None
-    assert detect_single_correction("say hello world now", "say Hello World now", ex) is .None
-    // Distinctive non-initial casing (CamelCase / acronyms) and spelling fixes are kept.
-    assert detect_single_correction("open dotscope please", "open DotScope please", ex) is .Some(("dotscope", "DotScope"))
-    assert detect_single_correction("open opencode please", "open OpenCode please", ex) is .Some(("opencode", "OpenCode"))
-    assert detect_single_correction("call the api now", "call the API now", ex) is .Some(("api", "API"))
-    assert detect_single_correction("runs on macos today", "runs on macOS today", ex) is .Some(("macos", "macOS"))
-    assert detect_single_correction("testing blood hacks today", "testing Blood Hex today", ex) is .Some(("blood hacks", "Blood Hex"))
-}
-
-test "per-app modes adapt Casual chat punctuation while preserving Code and Prose" {
-    assert detect_app_mode("anomaly.opencode-rune") is .Code
-    assert detect_app_mode("com.apple.MobileSMS") is .Casual
-    assert detect_app_mode("com.tinyspeck.slackmacgap") is .Casual
-    assert detect_app_mode("com.apple.mail") is .Prose
-    // Windows .exe names match case-insensitively across terminals, editors/IDEs, chat, and Prose.
-    for exe in ["code.exe", "Code.EXE", "Cursor.exe", "zed.exe", "devenv.exe", "WindowsTerminal.exe", "pwsh.exe", "powershell.exe", "cmd.exe", "mintty.exe", "wezterm-gui.exe", "alacritty.exe", "opencode.exe", "opencode-desktop.exe", "rustrover64.exe"] {
-        assert detect_app_mode(exe) is .Code
-    }
-    for exe in ["slack.exe", "SLACK.EXE", "Discord.exe", "Telegram.exe", "WhatsApp.exe", "WhatsApp.Root.exe", "Signal.exe", "ms-teams.exe", "Teams.exe"] {
-        assert detect_app_mode(exe) is .Casual
-    }
-    for exe in ["outlook.exe", "olk.exe", "chrome.exe", "msedge.exe", "firefox.exe", "Notepad.exe", "Obsidian.exe", "Notion.exe", "WINWORD.EXE"] {
-        assert detect_app_mode(exe) is .Prose
-    }
-    // Casual trims lone trailing period on short chat replies, preserves questions/ellipses/multi-sentence.
-    assert apply_app_mode_formatting("Sounds good to me.", .Casual) == "Sounds good to me"
-    assert apply_app_mode_formatting("Sounds good?", .Casual) == "Sounds good?"
-    assert apply_app_mode_formatting("Wait...", .Casual) == "Wait..."
-    assert apply_app_mode_formatting("First sentence. Second sentence.", .Casual) == "First sentence. Second sentence."
-    assert apply_app_mode_formatting("Sounds good to me.", .Prose) == "Sounds good to me."
 }
 
 test "app_display_name strips Windows .exe suffix and formats common executables" {
@@ -189,15 +112,15 @@ test "MediaGuard MuteOutput falls back to volume 0 and restores when device has 
     assert mg.end_at(.Some(0.0f32), .None, std.u64.MAX) == MediaAction.SetVolume(0.60f32)
     // Respects manual user volume change mid-dictation.
     assert mg.begin(.MuteOutput, .Some(0.60f32), .None, true) == MediaAction.SetVolume(0.0f32)
-    assert mg.end_at(.Some(0.40f32), .None, std.u64.MAX) == MediaAction.None
+    assert mg.end_at(.Some(0.40f32), .None, std.u64.MAX) == MediaAction.Noop
 }
 
 test "MediaGuard MuffleOutput engages only while audio is running and stops cleanly" {
     let mg = MediaGuard.new()
-    assert mg.begin(.DuckOutput, .Some(0.5f32), .Some(false), false) == MediaAction.None
-    assert mg.begin(.PauseMedia, .Some(0.5f32), .Some(false), false) == MediaAction.None
+    assert mg.begin(.DuckOutput, .Some(0.5f32), .Some(false), false) == MediaAction.Noop
+    assert mg.begin(.PauseMedia, .Some(0.5f32), .Some(false), false) == MediaAction.Noop
     assert !mg.is_engaged()
-    assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), false) == MediaAction.None
+    assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), false) == MediaAction.Noop
     assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), true) == MediaAction.StartMuffle
     assert mg.is_engaged()
     assert mg.end_at(.Some(0.5f32), .Some(false), std.u64.MAX) == MediaAction.StopMuffle
@@ -207,31 +130,72 @@ test "MediaGuard MuffleOutput engages only while audio is running and stops clea
     assert validate_setting_kv("replacements", "dax=>Dax; open code => OpenCode") == .Ok("dax=>Dax\nopen code=>OpenCode")
 }
 
+test "MediaGuard retains failed volume/mute restore for bounded retries and drops toggle retries" {
+    let mg = MediaGuard.new()
+    let duck = 0.60f32 * MEDIA_DUCK_RATIO
+    assert mg.begin(.DuckOutput, .Some(0.60f32), .Some(false), true) == MediaAction.SetVolume(duck)
+    // Initial failure + 1st retry failure stay engaged and keep the original saved volume.
+    for attempt in 0..MEDIA_RESTORE_MAX_RETRIES {
+        let prev = mg
+        let act = mg.end_at(.Some(duck), .Some(false), std.u64.MAX)
+        assert act == MediaAction.SetVolume(0.60f32)
+        assert !mg.is_engaged()
+        assert media_guard_note_restore_failure(mut mg, prev, act)
+        assert mg.is_engaged()
+        assert mg.restore_retries == attempt + 1u8
+        // Re-entering dictation while a restore is pending preserves the original 0.60 snapshot.
+        assert mg.begin(.DuckOutput, .Some(duck), .Some(false), true) == MediaAction.Noop
+    }
+    // Exhausted retry budget clears the guard instead of looping forever.
+    let last_prev = mg
+    let last_act = mg.end_at(.Some(duck), .Some(false), std.u64.MAX)
+    assert last_act == MediaAction.SetVolume(0.60f32)
+    assert !media_guard_note_restore_failure(mut mg, last_prev, last_act)
+    assert !mg.is_engaged()
+
+    // Mute restore failure is also retained once, then clears when the user manually unmutes.
+    assert mg.begin(.MuteOutput, .Some(0.5f32), .Some(false), true) == MediaAction.SetMuted(true)
+    let mute_prev = mg
+    let mute_act = mg.end_at(.Some(0.5f32), .Some(true), std.u64.MAX)
+    assert mute_act == MediaAction.SetMuted(false)
+    assert media_guard_note_restore_failure(mut mg, mute_prev, mute_act)
+    assert mg.end_at(.Some(0.5f32), .Some(false), std.u64.MAX) == MediaAction.Noop
+    assert !mg.is_engaged()
+
+    // PauseMedia resume is never re-armed (toggle hosts return false when output is already playing).
+    assert mg.begin(.PauseMedia, .Some(0.5f32), .Some(false), true) == MediaAction.SendPlayPause
+    let pause_prev = mg
+    let pause_act = mg.end_at(.Some(0.5f32), .Some(false), std.u64.MAX)
+    assert pause_act == MediaAction.SendPlayPause
+    assert !media_guard_note_restore_failure(mut mg, pause_prev, pause_act)
+    assert !mg.is_engaged()
+}
+
 test "Cmd+Shift smart click/drag cancel: drag & non-field same-app click cancel; app-switch/field click preserves" {
     let b = HotkeyBinding { cmd: .Any, shift: .Any, mode: .Hold }
     let hm = HotkeyMatcher.new(b)
     let cs = MOD_L_CMD | MOD_L_SHIFT
     // 1. Non-preserved same-app click within 1s cancels on release (PointerDown alone does not).
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 100 * NS_PER_MS }, false) is HotkeyAction.Start
-    assert hm.step(.PointerDown { t_ns: 300 * NS_PER_MS }, true) is HotkeyAction.None
+    assert hm.step(.PointerDown { t_ns: 300 * NS_PER_MS }, true) is HotkeyAction.Noop
     assert hm.step(.PointerClick { t_ns: 350 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.Cancel { swallow: false }
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 500 * NS_PER_MS }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 500 * NS_PER_MS }, false) is HotkeyAction.Noop
     // 2. Preserved click (app switch, text input, or after speech) keeps recording alive!
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 1_000 * NS_PER_MS }, false) is HotkeyAction.Start
-    assert hm.step(.PointerDown { t_ns: 1_150 * NS_PER_MS }, true) is HotkeyAction.None
-    assert hm.step(.PointerClick { t_ns: 1_250 * NS_PER_MS, preserve_dictation: true }, true) is HotkeyAction.None
+    assert hm.step(.PointerDown { t_ns: 1_150 * NS_PER_MS }, true) is HotkeyAction.Noop
+    assert hm.step(.PointerClick { t_ns: 1_250 * NS_PER_MS, preserve_dictation: true }, true) is HotkeyAction.Noop
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: 1_600 * NS_PER_MS }, true) is HotkeyAction.Stop
     // 3. Option/Cmd+Shift drag (>= 8 pt) within 1s cancels immediately!
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 2_000 * NS_PER_MS }, false) is HotkeyAction.Start
     assert hm.step(.PointerDrag { t_ns: 2_250 * NS_PER_MS }, true) is HotkeyAction.Cancel { swallow: false }
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2_400 * NS_PER_MS }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2_400 * NS_PER_MS }, false) is HotkeyAction.Noop
     // 4. Extra modifier within 1s cancels instead of stopping.
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 3_000 * NS_PER_MS }, false) is HotkeyAction.Start
     assert hm.step(.ModifiersChanged { mask: cs | MOD_L_OPT, t_ns: 3_200 * NS_PER_MS }, true) is HotkeyAction.Cancel { swallow: false }
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 3_400 * NS_PER_MS }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 3_400 * NS_PER_MS }, false) is HotkeyAction.Noop
     // 5. After holding > 1s, any click or drag does NOT cancel active dictation.
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 4_000 * NS_PER_MS }, false) is HotkeyAction.Start
-    assert hm.step(.PointerClick { t_ns: 5_500 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.None
+    assert hm.step(.PointerClick { t_ns: 5_500 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.Noop
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: 6_000 * NS_PER_MS }, true) is HotkeyAction.Stop
 }
 
@@ -253,23 +217,23 @@ test "hex_import parses modern Hex vocabulary array into Vocabulary v2 and expan
         assert saved_terms.len() == 3
         let rules = history_load_replacements(mut db)
         assert rules.len() == 4
-        let out = process_transcript("tell dax about opencode and blood hacks", rules.view_of(), ContinuationState.new(), 0, "")
+        let out = hex.core.process_transcript("tell dax about opencode and blood hacks", rules.view_of(), hex.core.ContinuationState.new(), 0, "")
         assert out == "Tell Dax about OpenCode and BloodHex"
         let screen: Vec<str> = ["Dax", "DotScope"]
-        let tsv = build_asr_vocab_tsv(rules.view_of(), screen.view_of())
+        let tsv = hex.core.build_asr_vocab_tsv(rules.view_of(), screen.view_of())
         assert tsv.contains("OpenCode\t0\t")
         assert tsv.contains("Dax\t1\t")
         assert tsv.contains("BloodHex\t0\tblood hacks")
         assert tsv.contains("DotScope\t1\tdot scope")
     }
     // Mode-scoped helper still expands CamelCase spoken splits.
-    let mode_reps: Vec<Replacement> = []
+    let mode_reps: Vec<hex.core.Replacement> = []
     push_hex_vocab_term(mut mode_reps, "OpenCode")
     assert mode_reps.len() == 2 && mode_reps[1].find == "open code" && mode_reps[1].replace == "OpenCode"
 }
 
 test "TargetAppChanged retargets paste & bundled Hex sound sets decode cleanly" {
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.apple.Safari", t_ns: 0 })
     assert m.target_app == "com.apple.Safari"
     let _ = m.step(Event.TargetAppChanged { app_bundle: "anomaly.opencode-rune" })

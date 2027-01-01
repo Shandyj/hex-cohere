@@ -100,5 +100,5 @@ priv fn toggle_live_cleanup(mut app: LiveRuntime, mut db: bsqlite.Database) -> b
     let next = !app.settings.cleanup_enabled
     if save_live_setting_checked(mut app, "cleanup_enabled", bool_setting_val(next), mut db) is .Some { return false }
     app.history.status_note = ""
-    apply_live_bool(mut app, "cleanup_enabled", next, false, mut db)
+    apply_live_bool(mut app, "cleanup_enabled", next, .MemoryOnly, mut db)
 }

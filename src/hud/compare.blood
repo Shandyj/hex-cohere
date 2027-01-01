@@ -265,7 +265,7 @@ priv fn cell_glass_slot_code(slot: u64, r: ui.Rect, alpha: f32, style: u64, tint
     needs { hex.host.StatusHost }
 {
     let radius = (if r.w < r.h { r.w } else { r.h }) * 0.5
-    host_hud_set_glass_slot_code(slot, r.x, r.y, r.w, r.h, radius, alpha, style, tint, 0.0, 0.0, 0.0, 0.0, 0)
+    host_hud_set_glass_slot_code(HudGlassSlot { slot, style, rect: r, radius, alpha, tint_alpha: tint })
 }
 
 /// Holds the Live Words orb steady while listening and applies a restrained symmetric exit tuck
@@ -330,7 +330,8 @@ priv fn paint_live_hud(
 ) -> bool needs { hex.host.StatusHost } {
     let dirty = paint_hud_content(mut fb, mut tb, hud, scope, pose, u, controls, cap, want_cap, bottom_cy)
     if controls.reveal.x > 0.005 {
-        draw_hud_pill_controls(mut fb, mut tb, controls, ui.Rect.new(0.0, 0.0, hud.w.to_f32(), hud.h.to_f32()), Palette.dark(), hud.has_word_glass(), hud.shader_ready)
+        let ctrl_surface = HudControlsSurface { word_glass: hud.has_word_glass(), shader_ready: hud.shader_ready }
+        draw_hud_pill_controls(mut fb, mut tb, controls, ui.Rect.new(0.0, 0.0, hud.w.to_f32(), hud.h.to_f32()), Palette.dark(), ctrl_surface)
     }
     dirty
 }
@@ -401,13 +402,17 @@ priv fn paint_hud_content(
         ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     }
     let radius = (if pw < ph { pw } else { ph }) * 0.5
-    let pills_rc = host_hud_set_glass_pills_code(
-        pill.x, pill.y, pw, ph, radius, pill_a, words.x, words.y, words.w, words.h, words.h * 0.5, cap_a,
-    )
+    let pills_rc = host_hud_set_glass_pills_code(HudGlassPills {
+        px: pill.x, py: pill.y, pw, ph, pr: radius, pa: pill_a,
+        cx: words.x, cy: words.y, cw: words.w, ch: words.h, cr: words.h * 0.5, ca: cap_a,
+    })
     let native_words = pills_rc != 0u64
     let surface = if hud.caption_above { PillSurface.OverlayCaptionAbove } else { PillSurface.OverlayCaptionBelow }
     let err_txt: str = if hud.mode is .Error { hud.shown_text } else { "" }
-    build_single_pill_frame_ex(mut fb, mut tb, scope, hud.scope_style, w, h, hud.scale, surface, err_txt, native_words, extra, hud.pill_bottom_inset_pt)
+    build_single_pill_frame_ex(mut fb, mut tb, scope, hud.scope_style, err_txt, HudPillFrameSpec {
+        w_pt: w, h_pt: h, backing_scale: hud.scale, surface,
+        native_glass: native_words, extra_w: extra, bottom_inset_pt: hud.pill_bottom_inset_pt,
+    })
     if hud.shader_ready && native_words {
         fb.quads.push(glass_material_pulsed(pill, full, GLASS_OBSIDIAN_CLEAN, optic_v, optic_p, hud.pulse_phase, 1.0, pill_a, pal))
         if show_words {
@@ -416,7 +421,7 @@ priv fn paint_hud_content(
     }
     if show_words {
         let backdrop = if native_words { GlassBackdrop.NativeLiquidGlass } else { GlassBackdrop.MetalFallback }
-        draw_live_caption_ribbon_lens(mut fb, mut tb, cap, optic_v, backdrop, cphase, w, bottom_cy, half_h, hud.caption_above, cap_a, full, pal, 2u32, hud.shader_ready)
+        draw_live_caption_ribbon_lens(mut fb, mut tb, cap, LiveCaptionLens { voice_energy: optic_v, backdrop, phase: cphase, w_pt: w, cy: bottom_cy, pill_half_h: half_h, caption_above: hud.caption_above, cap_a, full, lens_mode: 2u32, shader_ready: hud.shader_ready }, pal)
     }
     pills_rc == 2u64
 }

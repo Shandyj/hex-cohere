@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.43.16"
-priv const RELEASE_NOTES_BUILD: u64 = 16
-priv const RELEASE_NOTES_BODY: str = "Cohere Metal loads faster with cached GPU shaders, lazy pipelines, zero-copy precomputed tables and parallel tokenizer setup.\nBackground read-ahead and bounded Metal residency warm Cohere Metal weights while you speak without running a dummy silence decode.\nStock GGUF models on macOS now issue cancellable background read-ahead on load to cut cold first-clip wait after push-to-talk."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.44.17"
+priv const RELEASE_NOTES_BUILD: u64 = 17
+priv const RELEASE_NOTES_BODY: str = "With Hold or Double Tap, holding the second press no longer locks dictation. A quick second tap still locks it.\nPasting now handles Mac keyboard layouts with dead keys more reliably.\nCorrections using words from the screen preserve spaces, tabs and line breaks.\nFile and annotation pastes wait for the previous paste to finish before changing the clipboard."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

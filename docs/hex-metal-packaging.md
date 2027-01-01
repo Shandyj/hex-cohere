@@ -1,8 +1,12 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.43.16 (build 16) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.44.17 (build 17) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
+
+Build 17 fixes double-tap locking, keyboard layout handling for dead keys,
+and spacing for words picked up from the screen. File and annotation pastes wait for
+the clipboard to settle. The Swift engine and prefetch settings are unchanged.
 
 Build 16 accelerates Cohere Metal startup with persistent Metal binary archives,
 lazy pipeline compilation, auto-cached zero-copy fastload tables in Caches,
@@ -173,8 +177,8 @@ the exact text.
 
 The base is the published Blood desktop beta 43
 (`2ca4c9ee0807cba89fbdae8e8d9934a6a45b5a11`) with the fork’s source changes.
-The macOS toolchain uses Blood 0.0.29, packages from
-`e81cbcb1b714fe58b5f7105029795fb684385674`, and the arm64 transcribe.cpp
+The macOS toolchain uses Blood 0.0.30, packages from
+`c28f09053cb2fdabfd3bd6ee6aa8222ad3614309`, and the arm64 transcribe.cpp
 0.6.0 prebuilt SDK `7547c1c`. Use the repository installer and bootstrap
 on a new checkout with Rust 1.85 or later for the pinned TinyASR library
 `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. Prepare the pinned engine once, or set

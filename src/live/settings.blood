@@ -9,7 +9,7 @@ priv const MAX_TYPING_WPM: u64 = 10_000
 priv fn sync_matcher_flags(mut ls: LiveSettings) {
     ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
     ls.matcher.escape_cancels = ls.cancel_uses_escape
-    ehk_sync_flags(mut ls.extra_hotkeys, ls.labs.cancel_any_mode, ls.cancel_uses_escape)
+    ehk_sync_flags(mut ls.extra_hotkeys, HotkeyCancelFlags { cancel_any_mode: ls.labs.cancel_any_mode, escape_cancels: ls.cancel_uses_escape })
 }
 
 /// Mutable live settings the companion window edits (persisted in SQLite).
@@ -26,7 +26,7 @@ priv struct LiveSettings {
     live_preview: bool = false
     hud_visible: bool = true
     live_words_available: bool = true
-    live_words_note: LiveWordsNote = LiveWordsNote.None
+    live_words_note: LiveWordsNote = LiveWordsNote.Hidden
     live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     hud_hovering_pill: bool = false
     model_path: str
@@ -84,9 +84,9 @@ priv struct LiveSettings {
     commands_enabled: bool = true
     spoken_symbols_enabled: bool = false
     stop_phrase_enabled: bool = false
-    stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    stop_phrase_text: str = hex.core.DEFAULT_STOP_PHRASE
     dictation_transform: str = ""
-    stop_detector: StopPhraseDetector = StopPhraseDetector.new()
+    stop_detector: hex.core.StopPhraseDetector = hex.core.StopPhraseDetector.new()
     stop_phrase_armed_gen: Option<u64> = .None
     stop_phrase_armed_text: str = ""
     pause: ShortcutPauseMachine = ShortcutPauseMachine.new()
@@ -97,7 +97,7 @@ priv struct LiveSettings {
     hk_wake: HotkeyWakeFilter = HotkeyWakeFilter {}
     hk_swallow: HotkeySwallowChords = HotkeySwallowChords {}
     ax_continuation_enabled: bool = true
-    snippets: Vec<VoiceSnippet> = []
+    snippets: Vec<hex.core.VoiceSnippet> = []
     recordings_dir: str = ""
     save_audio_enabled: bool = false
     avoid_bt_hfp: bool = true
@@ -357,11 +357,11 @@ priv fn load_live_startup_settings(
         stop_phrase_enabled: load_bool_setting(mut db, "stop_phrase_enabled", false),
         caps_lock_dictation: load_bool_setting(mut db, "caps_lock_dictation", false),
         middle_mouse_dictation: load_bool_setting(mut db, "middle_mouse_dictation", false),
-        stop_phrase_text: match load_text_setting(mut db, "stop_phrase_text") { .Some(v) => stop_phrase_accepted(v), .None => DEFAULT_STOP_PHRASE.clone() },
+        stop_phrase_text: match load_text_setting(mut db, "stop_phrase_text") { .Some(v) => hex.core.stop_phrase_accepted(v), .None => hex.core.DEFAULT_STOP_PHRASE.clone() },
         dictation_transform: load_text_setting(mut db, "dictation_transform") ?? "",
         ax_continuation_enabled: load_bool_setting(mut db, "ax_continuation_enabled", true),
         snippets: match load_text_setting(mut db, "snippets") {
-            .Some(raw) => parse_snippets_setting(raw)
+            .Some(raw) => hex.core.parse_snippets_setting(raw)
             .None => []
         },
         recordings_dir: recordings_dir.clone(),
@@ -470,7 +470,7 @@ priv fn apply_live_bool_setting(mut ls: LiveSettings, key: str, enabled: bool) -
 
 /// Applies a pure boolean setting, persists it quietly, and marks affected UI surfaces dirty.
 priv fn set_live_bool_setting(mut app: LiveRuntime, key: str, enabled: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
-    let _ = apply_live_bool(mut app, key, enabled, true, mut db)
+    let _ = apply_live_bool(mut app, key, enabled, .Persist, mut db)
 }
 
 /// True while any feature actively needs the microphone input stream open.
@@ -480,7 +480,7 @@ priv fn live_mic_active(app: LiveRuntime) -> bool {
     let mtg_rec = app.meetings.menu_state is .Recording
     let annot_rec = app.annot.phase is .Recording
     let cap_mic_rec = cap_phase_rec_active(app.capture.phase) && app.capture.rec_hud_mic_on
-    audio_wants_mic(false, is_rec, mtg_rec, annot_rec, cap_mic_rec)
+    audio_wants_mic(MicDemand { is_rec, mtg_rec, annot_rec, cap_mic_rec })
 }
 
 /// Updates `avoid_bt_hfp` in settings and audio pipeline, rebinding the default mic when idle.
@@ -511,8 +511,8 @@ priv fn dock_icon_supported(caps: ui.Capabilities) -> bool {
 /// With no window open, the icon stays visible when `show_dock_icon` is enabled or when no
 /// menu-bar status item is installed.
 @budget(max_heap_allocs: 0)
-priv fn dock_icon_visible(show_dock_icon: bool, window_open: bool, status_item_available: bool) -> bool {
-    window_open || show_dock_icon || !status_item_available
+priv fn dock_icon_visible(inputs: DockIconInputs) -> bool {
+    inputs.window_open || inputs.show_dock_icon || !inputs.status_item_available
 }
 
 /// Applies `visible` to the host Dock icon policy only when it differs from the last applied value.
@@ -528,7 +528,7 @@ priv fn set_live_dock_icon_visible(mut app: LiveRuntime, visible: bool) needs { 
 /// menu-bar status item availability.
 priv fn sync_live_dock_icon(mut app: LiveRuntime) needs { ui.WindowHost } {
     let window_open = app.history_open && app.companion.is_open()
-    let want = dock_icon_visible(app.settings.show_dock_icon, window_open, app.status != 0)
+    let want = dock_icon_visible(DockIconInputs { show_dock_icon: app.settings.show_dock_icon, window_open, status_item_available: app.status != 0 })
     set_live_dock_icon_visible(mut app, want)
 }
 

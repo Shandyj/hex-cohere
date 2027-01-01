@@ -75,7 +75,7 @@ priv fn uk_date(s: str, start: u64, end: u64) -> Option<(u64, str)> {
             return .Some((day.0, "${word} ${day.1}"))
         }
     }
-    if matches_ci_at(s, start, "on the ") {
+    if hex.core.matches_ci_at(s, start, "on the ") {
         let at = start + 7
         if uk_day(s, at, false) is .Some(day) {
             if day.0 == s.len() || (hex.core.is_punct(std.text.scalar_at(s, day.0)) && s.byte(day.0) != ':') {
@@ -84,9 +84,9 @@ priv fn uk_date(s: str, start: u64, end: u64) -> Option<(u64, str)> {
         }
     }
     // Do not accept the tail alone of an invalid day such as "thirty second".
-    if start >= 7 && (matches_ci_at(s, start - 7, "thirty ") || matches_ci_at(s, start - 7, "thirty-")
-        || matches_ci_at(s, start - 7, "twenty ") || matches_ci_at(s, start - 7, "twenty-")) { return .None }
-    if uk_day(s, start, false) is .Some(day) && matches_ci_at(s, day.0, " of ") && uk_is_month_ci(s, day.0 + 4) {
+    if start >= 7 && (hex.core.matches_ci_at(s, start - 7, "thirty ") || hex.core.matches_ci_at(s, start - 7, "thirty-")
+        || hex.core.matches_ci_at(s, start - 7, "twenty ") || hex.core.matches_ci_at(s, start - 7, "twenty-")) { return .None }
+    if uk_day(s, start, false) is .Some(day) && hex.core.matches_ci_at(s, day.0, " of ") && uk_is_month_ci(s, day.0 + 4) {
         return .Some((day.0 + 4, "${day.1} of "))
     }
     .None
@@ -103,7 +103,7 @@ priv fn uk_amount(s: str, start: u64, end: u64) -> Option<(u64, str)> {
             if before == 0xa3u32 || before == 0x24u32 || before == 0x20acu32 { return .None }
         }
     }
-    if matches_ci_at(s, end, " pence") && !uk_word_at(s, end + 6) {
+    if hex.core.matches_ci_at(s, end, " pence") && !uk_word_at(s, end + 6) {
         return .Some((end + 6, "${s[start..end]}p"))
     }
     let stop = end
@@ -113,11 +113,11 @@ priv fn uk_amount(s: str, start: u64, end: u64) -> Option<(u64, str)> {
         }
         stop += 3
     }
-    if !matches_ci_at(s, stop, " pound") { return .None }
+    if !hex.core.matches_ci_at(s, stop, " pound") { return .None }
     let after = stop + 6
     if after < s.len() && std.text.ascii_lower(s.byte(after)) == 's' { after += 1 }
     if uk_word_at(s, after) { return .None }
-    if matches_ci_at(s, after, " of") && !uk_word_at(s, after + 3) { return .None }
+    if hex.core.matches_ci_at(s, after, " of") && !uk_word_at(s, after + 3) { return .None }
     .Some((after, "£${s[start..stop]}"))
 }
 

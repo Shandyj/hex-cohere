@@ -11,7 +11,7 @@ test "draft cancellation interrupts only speculation, preserving same-generation
             assert false
             return
         }
-        defer AsrWorker.close(move w)
+        defer Worker.close(move w)
         gates.with { g => g.wait_abort_in_transcribe.store(true, .Release) }
         assert w.submit_draft(11, [0.1f32])
         assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
@@ -51,14 +51,14 @@ test "draft cancellation interrupts only speculation, preserving same-generation
 }
 
 test "drafts refuse stock models and preserve backend and result codes" {
-    assert AsrBackend.from_u64(3) == .CohereMetal && AsrBackend.CohereMetal.to_u64() == 3
-    assert AsrResultKind.DraftFinal.to_u64() == 8 && AsrResultKind.DraftError.to_u64() == 9
+    assert Backend.from_u64(3) == .CohereMetal && Backend.CohereMetal.to_u64() == 3
+    assert ResultKind.DraftFinal.to_u64() == 8 && ResultKind.DraftError.to_u64() == 9
     provide { std.sys.Host, std.sys.Threads.Live, StatelessEngine } {
-        let .Ok(w) = AsrWorker.load(ModelConfig { path: "stock.gguf" }) else {
+        let .Ok(w) = Worker.load(ModelConfig { path: "stock.gguf" }) else {
             assert false
             return
         }
-        defer AsrWorker.close(move w)
+        defer Worker.close(move w)
         assert !w.submit_draft(1, [0.1f32])
     }
 }
@@ -74,7 +74,7 @@ test "Cohere cancelled pause retries at key-up and cancel-all leaves later reque
             assert false
             return
         }
-        defer AsrWorker.close(move w)
+        defer Worker.close(move w)
         gates.with { g => g.wait_abort_in_transcribe.store(true, .Release) }
         assert w.submit_draft(1, [0.1f32])
         assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }

@@ -97,7 +97,7 @@ test "UK style follows the selected mode and precedes personal commands exactly 
     // Lowercase "may" is no longer a month after Casual style.
     assert apply_live_dictation_mode_gated(rt, "May third.", target, english) == "may third"
     assert apply_live_dictation_mode_gated(rt, raw, target, english) == "cancelled for £4"
-    rt.commands.push(PersonalTextCommand { id: "test", trigger: "cancelled for £4", replacement: "Traveling for 8 pounds." })
+    rt.commands.push(hex.core.PersonalTextCommand { id: "test", trigger: "cancelled for £4", replacement: "Traveling for 8 pounds." })
     assert apply_live_dictation_mode_gated(rt, " Canceled for 4 pounds.", target, english) == " Traveling for 8 pounds."
     rt.modes[0].style = .Verbatim
     assert apply_live_dictation_mode_gated(rt, raw, target, english) == raw

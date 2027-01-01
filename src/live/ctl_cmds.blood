@@ -28,20 +28,20 @@ priv fn ctl_mic_auth_tag(m: MicAuth) -> str {
     }
 }
 
-priv fn ctl_hotkey_tap_tag(handle: u64, active: bool, has_keys: bool) -> str {
+priv fn ctl_hotkey_tap_tag(handle: u64, tap: HotkeyTapFlags) -> str {
     if handle == 0 {
         "none"
-    } else if active {
-        if has_keys { "active" } else { "active_no_keys" }
-    } else if has_keys {
+    } else if tap.active {
+        if tap.has_keys { "active" } else { "active_no_keys" }
+    } else if tap.has_keys {
         "listen_only"
     } else {
         "listen_only_no_keys"
     }
 }
 
-priv fn ctl_render_permissions_line(mic: MicAuth, ax: bool, listen: bool, screen: bool, tap: str, secure_input: bool) -> str {
-    "mic=${ctl_mic_auth_tag(mic)} ax=${ax} listen=${listen} screen=${screen} hotkey_tap=${tap} secure_input=${secure_input}\n"
+priv fn ctl_render_permissions_line(mic: MicAuth, perms: CtlPermissionFlags, tap: str) -> str {
+    "mic=${ctl_mic_auth_tag(mic)} ax=${perms.ax} listen=${perms.listen} screen=${perms.screen} hotkey_tap=${tap} secure_input=${perms.secure_input}\n"
 }
 
 /// Strictly non-prompting permission and hotkey-tap diagnostic line for `ctl permissions`.
@@ -49,14 +49,16 @@ priv fn ctl_format_permissions_line(app: LiveRuntime) -> str
     needs { hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost }
 {
     let hk = app.hotkey_handle
-    let tap = ctl_hotkey_tap_tag(hk, host_hotkey_is_active(hk), host_hotkey_has_key_events(hk))
+    let tap = ctl_hotkey_tap_tag(hk, HotkeyTapFlags { active: host_hotkey_is_active(hk), has_keys: host_hotkey_has_key_events(hk) })
     ctl_render_permissions_line(
         host_mic_auth(),
-        host_paste_ax_trusted(),
-        host_hotkey_listen_access(),
-        host_screen_cap_auth(),
+        CtlPermissionFlags {
+            ax: host_paste_ax_trusted(),
+            listen: host_hotkey_listen_access(),
+            screen: host_screen_cap_auth(),
+            secure_input: host_hotkey_secure_input_active(),
+        },
         tap,
-        host_hotkey_secure_input_active(),
     )
 }
 
@@ -179,11 +181,11 @@ priv fn ctl_set_setting(
     }
     if key == "hotkey" {
         if HotkeyBinding.from_preset(canon) is .Some(b) {
-            apply_live_primary_hotkey(mut app.settings, b, active, false, mut db)
+            apply_live_primary_hotkey(mut app.settings, b, active, .MemoryOnly, mut db)
         }
     } else if key == "extra_dictation_hotkeys" {
         let parsed = parse_extra_hotkeys_setting(canon)
-        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape)
+        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, HotkeyCancelFlags { cancel_any_mode: app.settings.labs.cancel_any_mode, escape_cancels: app.settings.cancel_uses_escape })
         app.settings.hk_wake.valid = false
         app.settings.hk_swallow.valid = false
     } else if key == "paste_last_hotkey" {
@@ -213,14 +215,14 @@ priv fn ctl_set_setting(
         apply_live_hud_visibility(mut app, .None, .Some(canon == "1"), false, mut db)
     } else if key == "hud_visible" {
         apply_live_hud_visibility(mut app, .Some(canon == "1"), .None, false, mut db)
-    } else if apply_live_bool(mut app, key, canon == "1", false, mut db) {
+    } else if apply_live_bool(mut app, key, canon == "1", .MemoryOnly, mut db) {
         ()
     } else if key == "avoid_bt_hfp" {
-        set_live_avoid_bt_hfp(mut app, canon == "1", false, mut db)
+        set_live_avoid_bt_hfp(mut app, canon == "1", .MemoryOnly, mut db)
     } else if key == "keep_mic_open" {
-        set_live_keep_mic_open(mut app, canon == "1", false, mut db)
+        set_live_keep_mic_open(mut app, canon == "1", .MemoryOnly, mut db)
     } else if key == "show_dock_icon" {
-        set_live_show_dock_icon(mut app, canon == "1", false, mut db)
+        set_live_show_dock_icon(mut app, canon == "1", .MemoryOnly, mut db)
     } else if key == "dictation_transform" {
         app.settings.dictation_transform = canon.clone()
     } else if key == "stop_phrase_text" {
@@ -244,10 +246,10 @@ priv fn ctl_set_setting(
     } else if key == "live_words_rim" {
         if LiveWordsRim.from_slug(canon) is .Some(r) { apply_live_words_rim(mut app, r, false, mut db) }
     } else if key == "snippets" {
-        app.settings.snippets = parse_snippets_setting(canon)
-        app.history.snippets = parse_snippets_setting(canon)
+        app.settings.snippets = hex.core.parse_snippets_setting(canon)
+        app.history.snippets = hex.core.parse_snippets_setting(canon)
     } else if key == "replacements" {
-        app.history.rules = parse_replacements_setting(canon)
+        app.history.rules = hex.core.parse_replacements_setting(canon)
         reload_rules = true
     } else if key == "appearance" {
         if ThemeMode.from_slug(canon) is .Some(tm) { apply_live_theme_mode(mut app, tm, false, mut db) }
@@ -424,8 +426,8 @@ priv fn ctl_import_hex(
 }
 
 priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
-    let parsed = parse_snippets_setting(raw)
-    let enc = serialize_snippets_setting(parsed.view_of())
+    let parsed = hex.core.parse_snippets_setting(raw)
+    let enc = hex.core.serialize_snippets_setting(parsed.view_of())
     let saved: Result<(), str> = try {
         history_set_setting(mut db, "snippets", enc)?
         .Ok(())
@@ -434,7 +436,7 @@ priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Databas
         .Err(msg) => "err sqlite: ${msg}\n"
         .Ok(()) => {
             let count = parsed.len()
-            app.history.snippets = parse_snippets_setting(enc)
+            app.history.snippets = hex.core.parse_snippets_setting(enc)
             app.history.dirty = true
             app.settings.snippets = move parsed
             "ok snippets=${count}\n"
@@ -513,10 +515,10 @@ priv fn ctl_retranscribe_entry(
     }
 }
 
-priv fn ctl_take_48k(mut app: LiveRuntime, arm: bool, active: bool, audio_sr: u32) -> str {
+priv fn ctl_take_48k(mut app: LiveRuntime, action: Take48kAction, active: bool, audio_sr: u32) -> str {
     if active {
         "err dictation in progress\n"
-    } else if !arm {
+    } else if action is .Disarm {
         app.audio.take.reset()
         "ok normal archive\n"
     } else if !app.settings.save_audio_enabled || app.settings.retention.is_disabled() {

@@ -4,7 +4,7 @@ namespace hex
 priv const COHERE_TEST_NS: u64 = 1_100 * NS_PER_MS
 
 priv fn adaptive_take(mut app: LiveRuntime, full: bool) {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     assert !cfg.adaptive_cohere_drafts
     cfg.adaptive_cohere_drafts = true
     cfg.streaming_enabled = false

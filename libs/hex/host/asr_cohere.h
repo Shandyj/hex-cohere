@@ -24,7 +24,7 @@ uint64_t hex_asr_shim_load_cohere(const uint8_t *path, size_t len, uint64_t use_
             if (!reason) {
                 memset(caps, 0, 7 * sizeof(*caps));
                 caps[2] = 35000;
-                caps[6] = 3; // hex.asr.AsrBackend.CohereMetal
+                caps[6] = 3; // hex.asr.Backend.CohereMetal
                 hex_asr_shim_set_error(NULL, 0);
                 return (uint64_t)(uintptr_t)s;
             }

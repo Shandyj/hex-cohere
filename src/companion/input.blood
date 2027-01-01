@@ -131,9 +131,9 @@ pub struct HistoryUiState {
     priv backup_menu: BackupMenuState = BackupMenuState {}
     /// Vocabulary: active rules, snippets, mode, and add bar.
     priv vocab_mode: VocabMode = VocabMode.Replacements
-    priv rules: Vec<Replacement> = []
-    priv snippets: Vec<VoiceSnippet> = []
-    priv vocab_terms: Vec<VocabTerm> = []
+    priv rules: Vec<hex.core.Replacement> = []
+    priv snippets: Vec<hex.core.VoiceSnippet> = []
+    priv vocab_terms: Vec<hex.core.VocabTerm> = []
     priv vocab_spoken: ui.TextField = ui.TextField {}
     priv vocab_replace: ui.TextField = ui.TextField {}
     priv vocab_focus: VocabField = VocabField.Spoken
@@ -159,7 +159,7 @@ pub struct HistoryUiState {
     priv shortcuts: ShortcutsSheetState = ShortcutsSheetState {}
     priv labs_ui: LabsUiState = LabsUiState {}
     priv onboarding: OnboardingState = OnboardingState {}
-    priv stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    priv stop_phrase_text: str = hex.core.DEFAULT_STOP_PHRASE
     priv app_name: str = "Blood Hex"
     priv app_version: str = HEX_VERSION
     priv drop_hovering: bool = false
@@ -434,7 +434,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     if ev.kind == ui.engine.EV_MOVE {
         track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
         if st.pointer.mouse_down {
-            if !(st.scroll_drag.target is .None) {
+            if !(st.scroll_drag.target is .Idle) {
                 let drag_y = if ev.b < 0i32 { 0.0 } else { ev.b.to_f32() / 16.0 }
                 companion_scrollbar_drag(mut st, drag_y)
                 return .None
