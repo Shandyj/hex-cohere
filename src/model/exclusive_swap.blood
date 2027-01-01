@@ -55,8 +55,8 @@ priv fn advance_exclusive_swap(mut app: LiveRuntime) needs { hex.host.AsrHost, s
         fail_exclusive_swap(mut app)
         return
     }
-    let gpu = !app.models.staging_retried_cpu && app.models.staging_device.use_gpu()
-    let next = host_asr_load_async(path, gpu, 0)
+    let device = if app.models.staging_retried_cpu { ComputeDevice.Cpu } else { app.models.staging_device }
+    let next = host_asr_load_async_device(path, device, 0)
     if next == 0 {
         fail_exclusive_swap(mut app)
         return

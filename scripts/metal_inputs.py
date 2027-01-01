@@ -20,11 +20,11 @@ TINY_FILES = {
     "silero_vad.onnx": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
     "tinyasr.h": "56637eb7785bbe79e38f97dc445ff47773f4f24ae1aa18bf379d1aec177962d5",
 }
-COMPILER = ROOT / ".toolchain/live-c3b7430d1/bin"
+COMPILER = ROOT / ".toolchain/live-e81cbcb1b/bin"
 ENGINE = "7751b76f18fb2db27aea3417a72740ee1e74e704"
-BLOOD_ARCHIVE = "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
-BLOOD_BINARY = "b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef"
-PKG = "1004814e753203bdeeb361ab4690c6cddc5efb3bf5113372dfdafad3b815afd7"
+BLOOD_ARCHIVE = "f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86"
+BLOOD_BINARY = "35f0db7266cd6dc1ffde7cace64f7223c98fa2ed9daa71ffd3661e1b618c04b2"
+PKG = "8c7b94a2ef618acce5038afb06e45febab2f4dbcc59334dab5fad7ab16da2312"
 IMAGE = "0d83675981d46edb7e17a044a049739e587a789d70c78e747b2deac888c7854c"
 TRANSCRIBE = "fe8ca3da27a4ae2bf35d510fd5e190a46e21615a793d646954af4db0d497be82"
 SDK = {
@@ -130,8 +130,8 @@ def inputs():
         "tinyasr": TINY_REV, "tinyasr_sha256": sha(TINY / "lib/libtinyasr.a"),
         "source_sha256": source,
         "checkout_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip(),
-        "blood": "0.0.28", "blood_sha256": BLOOD_BINARY, "blood_archive_sha256": BLOOD_ARCHIVE,
-        "pkg_commit": "c3b7430d145ebedb7248e0b92a86780d14c8c211", "pkg_sha256": PKG, "image_sha256": IMAGE,
+        "blood": "0.0.29", "blood_sha256": BLOOD_BINARY, "blood_archive_sha256": BLOOD_ARCHIVE,
+        "pkg_commit": "e81cbcb1b714fe58b5f7105029795fb684385674", "pkg_sha256": PKG, "image_sha256": IMAGE,
         "transcribe": "7547c1c", "transcribe_archive_sha256": TRANSCRIBE, "cohere_metal": ENGINE,
     }
 
@@ -140,7 +140,7 @@ def prepare(stage, blood):
     require(blood.is_file() and blood.samefile(COMPILER / "blood"), "Run install-toolchain.sh and bootstrap.sh")
     receipt = inputs()
     version = subprocess.check_output([blood, "--version"])
-    require(re.search(rb"\b0\.0\.28\b", version), "Expected Blood 0.0.28")
+    require(re.search(rb"\b0\.0\.29\b", version), "Expected Blood 0.0.29")
     receipt["swift"] = subprocess.check_output(["xcrun", "swiftc", "--version"]).decode().splitlines()[0]
     receipt["sdk"] = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"]).decode().strip()
     repo = os.environ.get("COHERE_METAL_REPO", ROOT / ".toolchain/cohere-metal")

@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.41.14"
-priv const RELEASE_NOTES_BUILD: u64 = 14
-priv const RELEASE_NOTES_BODY: str = "Choose from eight TinyASR language packs alongside the existing Metal and stock models.\nIn Labs, turn on Transcribe in one pass to wait until you finish speaking before splitting long dictations.\nCleanup now keeps spoken numbers as words when number formatting is disabled.\nNew profiles start with Live Words and auto-submit off. Your saved choices still apply."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.43.15"
+priv const RELEASE_NOTES_BUILD: u64 = 15
+priv const RELEASE_NOTES_BODY: str = "With compute set to Auto, stock speech models can retry once on the CPU after repeated GPU errors.\nMeeting detection handles browser tab switches and muted calls with incoming audio more reliably.\nModes settings now group related controls and use switches. Search Settings for Updates to find the update controls.\nThe annotation pen cursor now appears as soon as you hover over the canvas."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

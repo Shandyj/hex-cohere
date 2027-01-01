@@ -1,10 +1,15 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.41.14 (build 14) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.43.15 (build 15) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
 
-Build 14 adds eight optional TinyASR packs on Mac, a one-pass option for long
+Build 15 improves meeting detection for muted calls and browser tab changes,
+groups the Modes controls and makes Updates searchable. The annotation pen
+cursor appears on hover. In Auto mode, stock models can retry once on the
+CPU after repeated GPU errors. Swift Metal Full and Nano stay on the GPU.
+
+Build 14 introduced eight optional TinyASR packs on Mac, a one-pass option for long
 dictations in Labs, an idle Unloaded indicator and shortcut delivery warnings.
 New profiles start with Live Words and auto-submit off. Existing explicit
 choices are preserved. Full and Nano retain Swift Metal drafts and Silero.
@@ -159,10 +164,10 @@ for `RELEASE_NOTES_BUILD`. The build validates these notes against the bundle
 metadata. Packaging checks the signed executable and both archived copies for
 the exact text.
 
-The base is the published Blood desktop beta 41
-(`632a9165790089295aff496b9731793b17af0577`) with the fork’s source changes.
-The macOS toolchain uses Blood 0.0.28, packages from
-`c3b7430d145ebedb7248e0b92a86780d14c8c211`, and the arm64 transcribe.cpp
+The base is the published Blood desktop beta 43
+(`2ca4c9ee0807cba89fbdae8e8d9934a6a45b5a11`) with the fork’s source changes.
+The macOS toolchain uses Blood 0.0.29, packages from
+`e81cbcb1b714fe58b5f7105029795fb684385674`, and the arm64 transcribe.cpp
 0.6.0 prebuilt SDK `7547c1c`. Use the repository installer and bootstrap
 on a new checkout with Rust 1.85 or later for the pinned TinyASR library
 `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. Prepare the pinned engine once, or set

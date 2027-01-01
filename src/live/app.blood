@@ -164,7 +164,7 @@ priv fn router_deliver_pending(rt: RouterRuntime) -> bool {
 
 /// Runs the live menu-bar dictation application until `Quit`.
 priv fn run_live_app(launch: LiveLaunchOptions) -> u8
-    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc }
 {
     let db_path = launch.db_path
     let sock_path = launch.sock_path
@@ -266,7 +266,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                 0
             }
             .Ok(_) => {
-                let ah = host_asr_load_async(model_path, model_device(model_path, ls.compute_device).use_gpu(), 0)
+                let ah = host_asr_load_async_device(model_path, model_device(model_path, ls.compute_device), 0)
                 if ah == 0 { std.sys.Stdio.eprintln("error: failed to start ASR loader for ${model_path}: ${host_asr_last_error()}") }
                 else { let _ = host_asr_set_language(ah, runtime_language_for_model(model_path, ls.model_lang)) }
                 ah

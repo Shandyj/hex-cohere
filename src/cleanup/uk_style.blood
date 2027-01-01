@@ -17,14 +17,14 @@ priv fn live_speech_transform_spec(spec: str) -> str {
 priv fn uk_word_at(s: str, at: u64) -> bool {
     if at >= s.len() { return false }
     let b = s.byte(at)
-    if b < 128 { return dst_is_ascii_alnum_byte(b) || b == '_' }
+    if b < 128 { return std.text.is_ascii_alnum(b) || b == '_' }
     let cp = std.text.scalar_at(s, at)
     hex.core.bpe_is_letter(cp) || hex.core.bpe_is_number(cp) || (cp >= 0x300u32 && cp <= 0x36fu32)
 }
 
 priv fn uk_word_end(s: str, at: u64) -> u64 {
     let i = at
-    while i < s.len() && dst_is_ascii_alnum_byte(s.byte(i)) { i += 1 }
+    while i < s.len() && std.text.is_ascii_alnum(s.byte(i)) { i += 1 }
     i
 }
 
@@ -42,14 +42,14 @@ priv fn uk_is_month_ci(s: str, at: u64) -> bool {
 /// as a unit so a non-date like "twenty second floor" is never shortened.
 priv fn uk_day(s: str, at: u64, match_case: bool) -> Option<(u64, str)> {
     if at >= s.len() { return .None }
-    let first = dst_ascii_lower_byte(s.byte(at))
+    let first = std.text.ascii_lower(s.byte(at))
     if first != 'e' && first != 'f' && first != 'n' && first != 's' && first != 't' { return .None }
     let end = uk_word_end(s, at)
     if end == at || end - at > 11 || uk_word_at(s, end) { return .None }
     let word = std.text.lower(s[at..end])
     if match_case && word != s[at..end] { return .None }
-    if hex.core.itn_ordinal(word) is .Some(day) && day.0 <= 31 {
-        return .Some((end, "${day.0}${day.1}"))
+    if hex.core.itn_ordinal(word) is .Some(day) && day <= 31 {
+        return .Some((end, "${day}${hex.core.itn_ordinal_suffix(day)}"))
     }
     if (word != "twenty" && word != "thirty") || end == s.len() { return .None }
     if s.byte(end) != '-' && s.byte(end) != ' ' { return .None }
@@ -60,8 +60,8 @@ priv fn uk_day(s: str, at: u64, match_case: bool) -> Option<(u64, str)> {
     if match_case && unit != s[last..finish] { return .None }
     let .Some(ord) = hex.core.itn_ordinal(unit) else { return .None }
     let tens: u64 = if word == "twenty" { 20 } else { 30 }
-    if ord.0 > 9 || tens + ord.0 > 31 { return .None }
-    .Some((finish, "${tens + ord.0}${ord.1}"))
+    if ord > 9 || tens + ord > 31 { return .None }
+    .Some((finish, "${tens + ord}${hex.core.itn_ordinal_suffix(ord)}"))
 }
 
 priv fn uk_date(s: str, start: u64, end: u64) -> Option<(u64, str)> {
@@ -69,31 +69,31 @@ priv fn uk_date(s: str, start: u64, end: u64) -> Option<(u64, str)> {
     let word = s[start..end]
     // Month-first requires a capitalised month. Lowercase "may" and "march"
     // can be verbs. The other two contexts are case-insensitive.
-    if dst_is_ascii_upper_byte(s.byte(start)) && end < s.len() && s.byte(end) == ' ' && uk_month(word) {
-        let at = if hex.core.cleanup_starts_with(s, end, " the ") { end + 5 } else { end + 1 }
+    if std.text.is_ascii_upper(s.byte(start)) && end < s.len() && s.byte(end) == ' ' && uk_month(word) {
+        let at = if std.text.matches_at(s, end, " the ") { end + 5 } else { end + 1 }
         if uk_day(s, at, true) is .Some(day) {
             return .Some((day.0, "${word} ${day.1}"))
         }
     }
-    if dst_match_ci(s, start, "on the ") {
+    if matches_ci_at(s, start, "on the ") {
         let at = start + 7
         if uk_day(s, at, false) is .Some(day) {
-            if day.0 == s.len() || (hex.core.itn_is_end_punct_cp(std.text.scalar_at(s, day.0)) && s.byte(day.0) != ':') {
+            if day.0 == s.len() || (hex.core.is_punct(std.text.scalar_at(s, day.0)) && s.byte(day.0) != ':') {
                 return .Some((day.0, "${s[start..at]}${day.1}"))
             }
         }
     }
     // Do not accept the tail alone of an invalid day such as "thirty second".
-    if start >= 7 && (dst_match_ci(s, start - 7, "thirty ") || dst_match_ci(s, start - 7, "thirty-")
-        || dst_match_ci(s, start - 7, "twenty ") || dst_match_ci(s, start - 7, "twenty-")) { return .None }
-    if uk_day(s, start, false) is .Some(day) && dst_match_ci(s, day.0, " of ") && uk_is_month_ci(s, day.0 + 4) {
+    if start >= 7 && (matches_ci_at(s, start - 7, "thirty ") || matches_ci_at(s, start - 7, "thirty-")
+        || matches_ci_at(s, start - 7, "twenty ") || matches_ci_at(s, start - 7, "twenty-")) { return .None }
+    if uk_day(s, start, false) is .Some(day) && matches_ci_at(s, day.0, " of ") && uk_is_month_ci(s, day.0 + 4) {
         return .Some((day.0 + 4, "${day.1} of "))
     }
     .None
 }
 
 priv fn uk_amount(s: str, start: u64, end: u64) -> Option<(u64, str)> {
-    if !hex.core.itn_is_digits(s[start..end]) { return .None }
+    if !hex.core.is_digits(s[start..end]) { return .None }
     if start > 0 {
         if s.byte(start - 1) == '.' || s.byte(start - 1) == ',' { return .None }
         let prev = start
@@ -103,7 +103,7 @@ priv fn uk_amount(s: str, start: u64, end: u64) -> Option<(u64, str)> {
             if before == 0xa3u32 || before == 0x24u32 || before == 0x20acu32 { return .None }
         }
     }
-    if dst_match_ci(s, end, " pence") && !uk_word_at(s, end + 6) {
+    if matches_ci_at(s, end, " pence") && !uk_word_at(s, end + 6) {
         return .Some((end + 6, "${s[start..end]}p"))
     }
     let stop = end
@@ -113,11 +113,11 @@ priv fn uk_amount(s: str, start: u64, end: u64) -> Option<(u64, str)> {
         }
         stop += 3
     }
-    if !dst_match_ci(s, stop, " pound") { return .None }
+    if !matches_ci_at(s, stop, " pound") { return .None }
     let after = stop + 6
-    if after < s.len() && dst_ascii_lower_byte(s.byte(after)) == 's' { after += 1 }
+    if after < s.len() && std.text.ascii_lower(s.byte(after)) == 's' { after += 1 }
     if uk_word_at(s, after) { return .None }
-    if dst_match_ci(s, after, " of") && !uk_word_at(s, after + 3) { return .None }
+    if matches_ci_at(s, after, " of") && !uk_word_at(s, after + 3) { return .None }
     .Some((after, "£${s[start..stop]}"))
 }
 
@@ -139,17 +139,17 @@ priv fn uk_rewrite_word(s: str, start: u64, end: u64) -> Option<(u64, str)> {
 priv fn uk_name_end(s: str, start: u64) -> Option<u64> {
     let i = start
     let words: u64 = 0
-    while words < 3 && i < s.len() && dst_is_ascii_upper_byte(s.byte(i)) {
+    while words < 3 && i < s.len() && std.text.is_ascii_upper(s.byte(i)) {
         words += 1
         i += 1
         while i < s.len() {
             let b = s.byte(i)
-            if dst_is_ascii_alnum_byte(b) || b == '_' || b == '-' || b == '\'' { i += 1 }
-            else if hex.core.cleanup_starts_with(s, i, "’") { i += 3 }
+            if std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '\'' { i += 1 }
+            else if std.text.matches_at(s, i, "’") { i += 3 }
             else { break }
         }
         if i == s.len() { return .None }
-        if s.byte(i) == '"' || hex.core.cleanup_starts_with(s, i, "”") { return .Some(i) }
+        if s.byte(i) == '"' || std.text.matches_at(s, i, "”") { return .Some(i) }
         if s.byte(i) != ' ' { return .None }
         i += 1
     }

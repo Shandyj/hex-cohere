@@ -21,13 +21,13 @@ priv fn number_pieces(line: str) -> Vec<NumberPiece> {
         let token = i
         while i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { i += 1 }
         let start = token
-        while start < i && itn_is_open_qb_cp(std.text.scalar_at(line, start)) {
+        while start < i && is_opener(std.text.scalar_at(line, start)) {
             start += std.text.decode_char(line, start).len
         }
         let end = i
         while end > start {
             let k = std.text.char_start_before(line, end)
-            if !itn_is_close_punct_cp(std.text.scalar_at(line, k)) { break }
+            if !is_trail(std.text.scalar_at(line, k)) { break }
             end = k
         }
         let wrapped = start != token
@@ -59,7 +59,7 @@ priv struct NumberItem {
 }
 
 priv fn number_written(at: u64, digits: str, ordinal: bool) -> Option<NumberItem> {
-    if !itn_is_digits(digits) { return .None }
+    if !is_digits(digits) { return .None }
     let value = try { std.num.parse_u64(digits)? } catch {
         std.Malformed => return .None
         std.Overflow => return .None
@@ -72,7 +72,7 @@ priv fn number_written(at: u64, digits: str, ordinal: bool) -> Option<NumberItem
 priv fn number_cardinal(p: [NumberPiece], at: u64, allow_thousand: bool) -> Option<NumberItem> {
     if at >= p.len() { return .None }
     let word = p[at].word
-    if itn_is_digits(word) { return number_written(at, word, false) }
+    if is_digits(word) { return number_written(at, word, false) }
     let .Some(base) = itn_spoken_cardinal_99(word) else { return .None }
     let total: u64 = 0
     let current = base.0
@@ -111,10 +111,10 @@ priv fn number_ordinal(p: [NumberPiece], at: u64) -> Option<NumberItem> {
     let w = p[at].word
     if w.len() > 2 && (w.ends_with("st") || w.ends_with("nd") || w.ends_with("rd") || w.ends_with("th")) {
         let digits = w[0..(w.len() - 2)]
-        if itn_is_digits(digits) { return number_written(at, digits, true) }
+        if is_digits(digits) { return number_written(at, digits, true) }
     }
     if itn_ordinal(w) is .Some(ord) {
-        return .Some(NumberItem { first: at, next: at + 1, value: ord.0, ordinal: true })
+        return .Some(NumberItem { first: at, next: at + 1, value: ord, ordinal: true })
     }
     let next = at + 1
     let tens: u64 = 0
@@ -122,14 +122,14 @@ priv fn number_ordinal(p: [NumberPiece], at: u64) -> Option<NumberItem> {
     if itn_tens(w) is .Some(t) && number_follows(p, next) {
         let .Some(ord) = itn_ordinal(p[next].word) else { return .None }
         tens = t
-        unit = ord.0
+        unit = ord
         next += 1
     } else if w.contains("-") {
         let dash = try { w.find("-")? } catch { NotFound => return .None }
         let .Some(t) = itn_tens(w[0..dash]) else { return .None }
         let .Some(ord) = itn_ordinal(w[(dash + 1)..w.len()]) else { return .None }
         tens = t
-        unit = ord.0
+        unit = ord
     } else { return .None }
     if unit > 9 { return .None }
     .Some(NumberItem { first: at, next, value: tens + unit, ordinal: true })
@@ -139,7 +139,7 @@ priv fn number_decimal(p: [NumberPiece], base: NumberItem) -> NumberItem {
     let pt = base.next
     if !number_follows(p, pt) || p[pt].word != "point" { return base }
     let next = pt + 1
-    while number_follows(p, next) && (itn_is_digit_word(p[next].word) || itn_is_single_digit(p[next].word)) {
+    while number_follows(p, next) && itn_digit(p[next].word).is_some() {
         next += 1
     }
     if next == pt + 1 { return base }
