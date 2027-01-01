@@ -1,6 +1,7 @@
 // Thin synchronous C11 shim over anomalyco/transcribe.cpp (macOS, Linux, Windows),
 // plus TinyASR for .tzf packs (macOS, asr_tiny.c).
 // Zero business logic, threads, queues, or vocab parsing; see libs/hex/asr/.
+#include "asr_prefetch.h"
 #include "hex_host.h"
 #include "transcribe.h"
 #include "transcribe/parakeet.h"
@@ -43,6 +44,7 @@ typedef struct {
     struct transcribe_model   *model;
     struct transcribe_session *session;
     HexTiny                   *tiny;  // set instead of model/session for TinyASR packs
+    HexAsrPrefetch            *prefetch;
     atomic_bool                abort_flag;
     const char                *last_text;
     uint64_t                   last_text_len;
@@ -455,6 +457,7 @@ uint64_t hex_asr_shim_load(const uint8_t *path, size_t path_len, uint64_t use_gp
     h->session = session;
     atomic_init(&h->abort_flag, false);
     transcribe_set_abort_callback(session, on_asr_abort, h);
+    h->prefetch = hex_asr_prefetch_start(cpath);
 
     if (out_caps && caps_cap >= 6u) {
         struct transcribe_capabilities caps;
@@ -495,6 +498,7 @@ void hex_asr_shim_free(uint64_t handle) {
     if (s->cohere_engine) close_cohere(s);
     hex_tiny_free(s->tiny);
 #endif
+    hex_asr_prefetch_free(s->prefetch);
     if (s->session) transcribe_session_free(s->session);
     if (s->model) {
 #ifdef __APPLE__
@@ -620,6 +624,7 @@ int64_t hex_asr_shim_transcribe(
         return stash_text(s, tt, len, out, out_cap);
     }
 #endif
+    hex_asr_prefetch_stop(s->prefetch);
     int st = transcribe_run(s->session, pcm, (int)n_samples, &rp);
     if (transcribe_was_aborted(s->session)) return -2;
     if (st != TRANSCRIBE_OK) return fail_meta(out_meta, meta_cap, out, out_cap, st, NULL);

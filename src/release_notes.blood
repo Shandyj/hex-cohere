@@ -1,9 +1,9 @@
 /// This build's text is part of the signed executable. No feed or network is needed.
 namespace hex
 
-priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.43.15"
-priv const RELEASE_NOTES_BUILD: u64 = 15
-priv const RELEASE_NOTES_BODY: str = "With compute set to Auto, stock speech models can retry once on the CPU after repeated GPU errors.\nMeeting detection handles browser tab switches and muted calls with incoming audio more reliably.\nModes settings now group related controls and use switches. Search Settings for Updates to find the update controls.\nThe annotation pen cursor now appears as soon as you hover over the canvas."
+priv const RELEASE_NOTES_VERSION: str = "4.0.0-beta.43.16"
+priv const RELEASE_NOTES_BUILD: u64 = 16
+priv const RELEASE_NOTES_BODY: str = "Cohere Metal loads faster with cached GPU shaders, lazy pipelines, zero-copy precomputed tables and parallel tokenizer setup.\nBackground read-ahead and bounded Metal residency warm Cohere Metal weights while you speak without running a dummy silence decode.\nStock GGUF models on macOS now issue cancellable background read-ahead on load to cut cold first-clip wait after push-to-talk."
 
 priv const SETTING_NOTES_BUILD: str = "metal_release_notes_build"
 

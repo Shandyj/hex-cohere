@@ -54,10 +54,10 @@ private final class CohereBridgeState {
         return gpu
     }
 
-    func registerAndWarm(_ engine: Engine) {
+    func register(_ engine: Engine, warmAtLoad: Bool = false) {
         lock.withLock {
             currentEngine = engine
-            enqueueWarm(engine)
+            if warmAtLoad { enqueueWarm(engine) }
         }
     }
 
@@ -118,6 +118,7 @@ private final class CohereBridgeState {
         if let command = weightTouch, command.status != .completed && command.status != .error {
             return
         }
+        engine.model.touchResidency()
         // A four-byte blit into a cached private buffer keeps the mapping active
         // without waiting for the GPU to finish.
         weightTouch = prefetchWeights(engine.model.buffer, on: engine.gpu.queue, scratch: scratchBuf)
@@ -193,8 +194,23 @@ public func hexCohereMetalLoad(
     return cohereQueue.sync {
         autoreleasepool {
             do {
+                var preDetok: Detokenizer? = nil
+                var detokErr: Error? = nil
+                let detokGroup = DispatchGroup()
+                let overlapDetok = ProcessInfo.processInfo.environment["SW_FASTLOAD"] != "0"
+                if overlapDetok {
+                    detokGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        defer { detokGroup.leave() }
+                        do { preDetok = try Detokenizer(folder: folderURL) } catch { detokErr = error }
+                    }
+                }
                 let gpu = try cohereState.sharedGPU()
-                let engine = try Engine(folder: folderURL, decoderPrecision: .int4, gpu: gpu)
+                if overlapDetok {
+                    detokGroup.wait()
+                    if let err = detokErr { throw err }
+                }
+                let engine = try Engine(folder: folderURL, decoderPrecision: .int4, gpu: gpu, detok: preDetok)
                 // The bridge accepts only the two pinned packs. A renamed
                 // Nano or all-q8 export must never stand in for mixed Full.
                 let full = folderURL.lastPathComponent == "cohere-metal-full-q8q4-head-q8"
@@ -210,7 +226,7 @@ public func hexCohereMetalLoad(
                     throw EngineError.badModel("missing English clean prompt")
                 }
                 let handle = Unmanaged.passRetained(engine).toOpaque()
-                cohereState.registerAndWarm(engine)
+                cohereState.register(engine, warmAtLoad: ProcessInfo.processInfo.environment["SW_KEEPWARM"] == "1")
                 return handle
             } catch {
                 writeError(error, to: errorOutput)

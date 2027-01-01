@@ -8,7 +8,7 @@
 ///   blood-hex --version | --help
 namespace hex
 
-priv const HEX_VERSION: str = "4.0.0-beta.43.15"
+priv const HEX_VERSION: str = "4.0.0-beta.43.16"
 priv const METAL_BUNDLE_ID: str = "com.shandyj.hex-metal.blood"
 priv const METAL_PROFILE: str = "Library/Application Support/Hex Metal"
 

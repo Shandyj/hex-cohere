@@ -165,7 +165,7 @@ def prepare(stage, blood):
     (stage / LICENSE).write_bytes(git("cat-file", "blob", ENGINE + ":LICENSE"))
     for name in ("Draft.swift", "bridge.swift", "bundle_module.swift", "weight_mapping.swift"):
         shutil.copyfile(BRIDGE / name, bridge / name)
-    subprocess.run([sys.executable, "-B", BRIDGE / "stage_engine.py", engine / "Engine.swift"], check=True)
+    subprocess.run([sys.executable, "-B", BRIDGE / "stage_engine.py", engine], check=True)
     receipt["swift_sources_sha256"] = tree_sha(stage, ("engine", "bridge"))
     write_json(stage / RECEIPT, receipt)
 

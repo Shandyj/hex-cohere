@@ -1,8 +1,15 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.43.15 (build 15) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.43.16 (build 16) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
+
+Build 16 accelerates Cohere Metal startup with persistent Metal binary archives,
+lazy pipeline compilation, auto-cached zero-copy fastload tables in Caches,
+parallel tokenizer setup, bounded Metal residency and cancellable background
+read-ahead (`F_RDADVISE` + `MADV_WILLNEED`), removing the GPU-burning dummy
+silence warm-up at load. Stock GGUF models on macOS also issue cancellable
+background read-ahead on load to reduce cold push-to-talk first-clip wait.
 
 Build 15 improves meeting detection for muted calls and browser tab changes,
 groups the Modes controls and makes Updates searchable. The annotation pen
