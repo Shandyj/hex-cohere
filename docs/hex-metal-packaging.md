@@ -1,8 +1,12 @@
 # Hex Metal for macOS
 
-Hex Metal 4.0.0-beta.44.17 (build 17) is an arm64 menu bar app for macOS
+Hex Metal 4.0.0-beta.45.18 (build 18) is an arm64 menu bar app for macOS
 26 or later. Use an M3 or newer Mac for the Swift engine (Apple GPU family 9
 or later). Its bundle identifier is `com.shandyj.hex-metal.blood`.
+
+Build 18 improves sentence endings and capitalisation in speech cleanup, lets
+you hold Option to dictate during annotation, and keeps Mac text sharp at
+fractional window sizes. The Metal engine and prefetch policy are unchanged.
 
 Build 17 fixes double-tap locking, keyboard layout handling for dead keys,
 and spacing for words picked up from the screen. File and annotation pastes wait for
